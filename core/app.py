@@ -4310,6 +4310,7 @@ def create_app():
                 if not isinstance(pj, dict):
                     raise ValueError('Некорректный формат полей таблицы проектов')
                 known = {_amap._norm(f['name']): f for f in _amap.project_fields(db)}
+                choices = _amap.project_choices(db)
                 cur_pj = _amap.project_of(row['map_project_json'])
                 new_pj = dict(cur_pj)
                 for k, x in pj.items():
@@ -4327,7 +4328,7 @@ def create_app():
                         x = int(x) if x == int(x) else round(x, 4)
                     else:
                         x = str(x).strip()[:2000]
-                    new_pj[f['name']] = x
+                    new_pj[f['name']] = _amap.validate_project_choice(f['name'], x, choices)
                 if new_pj != cur_pj:
                     sets['map_project_json'] = json.dumps(new_pj, ensure_ascii=False) if new_pj else ''
                     before['project'], after['project'] = cur_pj, new_pj

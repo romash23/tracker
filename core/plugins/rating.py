@@ -83,6 +83,8 @@ from datetime import datetime, date, time as dtime, timedelta
 from pathlib import Path
 
 from flask import request, jsonify
+from rating_values import (normalize_project_value, normalize_project_rows,
+                           project_choices, validate_project_choice)
 
 SHEET_NAME = 'Рейтинг QlikSense'
 LOAD_SHEET = 'Вовлечённость и загрузка ТБ.ПР'
@@ -429,7 +431,7 @@ def _tx_projects(tx):
             rows.append([None] * len(cols))
             cur = rp
         if cp < len(cols):
-            rows[-1][cp] = json.loads(v)
+            rows[-1][cp] = normalize_project_value(cols[cp], json.loads(v))
     return cols, rows
 
 
@@ -946,7 +948,8 @@ def _write_data(tx, data):
         # Unique logical names retain identity; ambiguous or new rows receive fresh IDs.
         old_ids = [x[0] for x in tx.exec('SELECT DISTINCT row_pos FROM rating_project_cells ORDER BY row_pos').fetchall()]
         old_name_col = next((i for i, c in enumerate(old_cols) if _norm(c) == 'название проекта'), None)
-        new_cols, new_rows = pr.get('columns') or [], pr.get('rows') or []
+        new_cols = pr.get('columns') or []
+        new_rows = normalize_project_rows(new_cols, pr.get('rows') or [])
         new_name_col = next((i for i, c in enumerate(new_cols) if _norm(c) == 'название проекта'), None)
 
         def name_key(cells, cp):
@@ -1083,7 +1086,7 @@ def _read_db(db, stt):
             cur_i = r['row_pos']
             ppos.append(cur_i)
         if r['col_pos'] < len(cols):
-            prow[-1][r['col_pos']] = json.loads(r['value'])
+            prow[-1][r['col_pos']] = normalize_project_value(cols[r['col_pos']], json.loads(r['value']))
     perr = stt.get('projects_error') or ''
     banks = [x['bank'] for x in rows] or [b for b, _ in DEFAULT_STAFF]
     staff = {q: {} for q in quarters}
@@ -1096,6 +1099,7 @@ def _read_db(db, stt):
             'default_staff': dict(DEFAULT_STAFF), 'projects_sheet': stt.get('projects_sheet') or '',
             'load': {'rows': load_rows, 'duplicates': dups, 'error': stt.get('load_error') or ''},
             'projects': {'columns': cols, 'rows': prow, 'row_pos': ppos,
+                         'choices': project_choices(db, cols, prow),
                          'total': int(stt.get('projects_total') or 0), 'error': perr},
             'version': str(stt['version']), 'updated_at': _fmt_ts(stt.get('activated_at')),
             'source_file': stt.get('file_name') or '', 'activated_by': stt.get('activated_by') or '',
@@ -1103,7 +1107,7 @@ def _read_db(db, stt):
 
 
 def _staff_quarter(db, day):
-    """Период, содержащий дату; вне диапазона — ближайший прошлый, затем будущий."""
+    """Последний начавшийся период; будущая численность не подставляется."""
     periods = []
     for r in db.query('SELECT DISTINCT quarter AS name FROM rating_staff'):
         key = _season_key(r['name'])
@@ -1115,7 +1119,7 @@ def _staff_quarter(db, day):
                 continue
             periods.append((start, r['name']))
     past = [p for p in periods if p[0] <= day]
-    return (max(past) if past else min(periods) if periods else (None, ''))[1]
+    return max(past)[1] if past else ''
 
 
 def _map_load(db, details=False, as_of=None):
@@ -1132,14 +1136,32 @@ def _map_load(db, details=False, as_of=None):
     staff = {r['bank']: r['value'] for r in db.query(
         'SELECT bank, value FROM rating_staff WHERE quarter=?', (quarter,))}
     banks += sorted(b for b in c['total'] if b not in banks)
+    # Same capacity contract as Gantt: sum(headcount_direction * expert_coef_direction).
+    # Directory values are current settings, not reconstructed historical headcounts.
+    capacity = {}
+    for dep in db.query('SELECT * FROM departments ORDER BY id'):
+        abbr = amap.tb_banks.dep_abbr(dep)
+        terms = []
+        missing = False
+        for direction in ('retail', 'corp'):
+            count, coef = dep.get('headcount_' + direction), dep.get('expert_coef_' + direction)
+            if isinstance(count, (int, float)) and count >= 0:
+                if count == 0:
+                    continue
+                if isinstance(coef, (int, float)) and coef >= 0:
+                    terms.append(count * coef)
+                else:
+                    missing = True
+        if abbr and abbr not in capacity:
+            capacity[abbr] = sum(terms) if terms and not missing else None
     rows = []
     for i, bank in enumerate(banks):
         total, lead = c['total'].get(bank, 0.0), c['lead'].get(bank, 0.0)
         n = staff.get(bank)
         norm = total / n if isinstance(n, (int, float)) and n > 0 else None
         rows.append({'pos': i, 'bank': bank, 'lead': round(lead, 6),
-                     'member': round(total - lead, 6), 'norm': norm})
-    out = dict(metadata, rows=rows, source='map', tasks=c['tasks'], quarter=quarter)
+                     'member': round(total - lead, 6), 'norm': norm, 'capacity': capacity.get(bank)})
+    out = dict(metadata, rows=rows, capacity=capacity, source='map', tasks=c['tasks'], quarter=quarter)
     if details:
         out.update(items=c.get('items') or [], staff=staff, coef=dict(amap.LOAD_COEF))
     return out
@@ -1537,7 +1559,7 @@ MAX_NEW_ROWS = 500
 MAX_DEL_ROWS = 5000
 
 
-def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
+def _apply_projects(items, new_rows=(), warnings=None, deleted=(), strict_choices=False):
     """Правки ячеек (items: {row, col, value}), новые строки (new_rows: [{номер столбца: значение}]) и
     удаление строк (deleted: [row_pos]) «Таблицы текущих проектов». Новая строка встаёт в конец таблицы
     (на экране таблица показана от последней строки к первой); полностью пустая — пропускается.
@@ -1548,6 +1570,12 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
         cols = {r[0]: r[1] for r in tx.exec('SELECT pos, name FROM rating_project_columns').fetchall()}
         old = {(r[0], r[1]): json.loads(r[2]) for r in
                tx.exec('SELECT row_pos, col_pos, value FROM rating_project_cells').fetchall()}
+        choices = project_choices(tx) if strict_choices else None
+
+        def edit_value(cp, raw):
+            value = normalize_project_value(cols[cp], _edit_cell(raw))
+            return validate_project_choice(cols[cp], value, choices) if strict_choices else value
+
         rows = {k[0] for k in old}
         changes = []
         dels = []
@@ -1562,7 +1590,7 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
             rp, cp = _int(it.get('row'), 'номер строки'), _int(it.get('col'), 'номер столбца')
             if rp not in rows or cp not in cols:
                 raise ValueError('Строка или столбец не найдены — обновите данные')
-            v = _edit_cell(it.get('value'))
+            v = edit_value(cp, it.get('value'))
             if rp in dels or old.get((rp, cp)) == v:
                 continue
             # пустая ячейка хранится как JSON null: строка не пропадает, даже если очищены все ячейки
@@ -1579,7 +1607,7 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
                 cp = _int(k, 'номер столбца')
                 if cp not in cols:
                     raise ValueError('Столбец не найден — обновите данные')
-                vals[cp] = _edit_cell(raw)
+                vals[cp] = edit_value(cp, raw)
             if not any(v is not None for v in vals.values()):
                 continue
             nxt = _next_project_row(tx, 1)
@@ -1763,6 +1791,8 @@ def _tpl_load(ws, data):
     численность ТБ последнего квартала, «Загрузка нормативная» — из БД."""
     r0, c0 = LOAD_ANCHOR[0] + 1, LOAD_ANCHOR[1] + 1
     width = max(1, _tpl_extent(ws, r0, c0, False))
+    ws.cell(row=r0, column=c0 + width, value='Нормативная нагрузка')
+    width += 1
     old_h = _tpl_extent(ws, r0 + 1, c0)
     heads = [_norm(ws.cell(row=r0, column=c0 + k).value) for k in range(width)]
     body_ref = [copy.copy(ws.cell(row=r0 + 1, column=c0 + k)._style) for k in range(width)]
@@ -1773,7 +1803,9 @@ def _tpl_load(ws, data):
     for i, r in enumerate(rows, r0 + 1):
         tot = (r['lead'] or 0) + (r['member'] or 0)
         for k, h in enumerate(heads):
-            if h == 'тб':
+            if h == 'нормативная нагрузка':
+                v = r.get('capacity')
+            elif h == 'тб':
                 v = r['bank']
             elif h == _norm(LOAD_FIELDS['lead']):
                 v = r['lead']
@@ -1917,8 +1949,8 @@ def _export_sheet(ws, kind, data, Font, get_column_letter):
         r0, c0 = LOAD_ANCHOR[0] + 1, LOAD_ANCHOR[1] + 1
         q0 = (data.get('load') or {}).get('quarter')
         st0 = (data.get('load') or {}).get('staff') or (data.get('staff') or {}).get(q0) or {}
-        header = ['ТБ', LOAD_FIELDS['lead'], LOAD_FIELDS['member'], 'Нагрузка общ', 'Нормативная численность', LOAD_FIELDS['norm']]
-        body = [[r['bank'], r['lead'], r['member'], (r['lead'] or 0) + (r['member'] or 0), st0.get(r['bank']), r.get('norm')]
+        header = ['ТБ', LOAD_FIELDS['lead'], LOAD_FIELDS['member'], 'Нагрузка общ', 'Нормативная численность', LOAD_FIELDS['norm'], 'Нормативная нагрузка']
+        body = [[r['bank'], r['lead'], r['member'], (r['lead'] or 0) + (r['member'] or 0), st0.get(r['bank']), r.get('norm'), r.get('capacity')]
                 for r in (data.get('load') or {}).get('rows') or []]
         fmt[6] = '0.0%'
     else:
@@ -2265,7 +2297,7 @@ def register(app, db, hooks):
                 raise ValueError('Некорректный формат новых строк')
             if len(deleted) > MAX_DEL_ROWS:
                 raise ValueError('Слишком много строк для удаления за раз')
-            version, changes = _edit(db, u, body.get('version'), _apply_projects(items, new_rows, warn, deleted))
+            version, changes = _edit(db, u, body.get('version'), _apply_projects(items, new_rows, warn, deleted, strict_choices=True))
         except EditConflict:
             return jsonify({'success': False, 'error': EDIT_CONFLICT_MSG, 'code': 'conflict'}), 409
         except ValueError as e:
@@ -2356,7 +2388,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
     var s = document.createElement('style');
     s.id = 'trkRatingCss';
     s.textContent = [
-      '#panel-rating .rt-wrap{max-width:1500px;margin:0 auto;padding:4px 0 24px}',
+      '#panel-rating .rt-wrap{max-width:none;margin:0 auto;padding:4px 0 24px}',
       '#panel-rating .rt-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}',
       '@media (max-width:1100px){#panel-rating .rt-cols{grid-template-columns:1fr}}',
       '#panel-rating .rt-card-title{font-weight:700;color:var(--trk-text);margin-bottom:6px}',
@@ -2520,7 +2552,14 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rl-line polyline{fill:none;stroke:var(--ui-data-2, #f08c00);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}',
       '#panel-rating .rl-legend i.rl-lg-line{height:3px;width:18px;border-radius:2px;vertical-align:3px;background:var(--ui-data-2, #f08c00)}',
       /* кнопки элементов: «Выгрузить в Excel» и карандаш правки (admin) — в правом верхнем углу карточки */
-      '#panel-rating .rt-cols > .rt-card{position:relative}',
+      '#panel-rating .rt-cols > .rt-card{position:relative;min-width:0;box-sizing:border-box}',
+      '#panel-rating .rt-wrap{width:100%;min-width:0;box-sizing:border-box}',
+      '#panel-rating .rt-chart{min-width:0;grid-template-columns:max-content minmax(0,1fr)}',
+      '#panel-rating .rp-scroll{max-width:100%;min-width:0}',
+      '#panel-rating select.rp-inp{width:100%;min-width:0;box-sizing:border-box;background:var(--trk-card-bg);color:var(--trk-text);border:1px solid var(--trk-border);border-radius:4px;padding:4px;font:inherit}',
+      '#panel-rating .rl-cap-dot{position:absolute;left:50%;width:8px;height:8px;transform:translate(-50%,50%);background:var(--ui-data-3,#a855f7);border:1px solid var(--trk-card-bg,#fff);border-radius:50%;z-index:3}',
+      '#panel-rating .rl-line polyline.rl-capacity-line{stroke:var(--ui-data-3,#a855f7);stroke-dasharray:6 3}',
+      '#panel-rating .rl-legend i.rl-capacity-legend{background:var(--ui-data-3,#a855f7);height:3px;width:18px;vertical-align:3px}',
       '#panel-rating .rt-card-tools{position:absolute;top:12px;right:12px;display:flex;gap:6px;z-index:4}',
       '#panel-rating .rt-cols > .rt-card > .rt-card-title{padding-right:84px}',
       '#panel-rating .rt-ibtn.busy{opacity:.6;cursor:progress}',
@@ -2789,12 +2828,27 @@ function viewRows(){
 }
 function colCls(j){ return 'rp-w' + proj.width[j] + (proj.kinds[j] === 'number' ? ' rp-num' : ''); }
 function cellText(r, j){ return r.text[j]; }
+function projectInput(j, val, attrs){
+    var keys = { 'квартал': 'quarter', 'quarter': 'quarter', 'направление': 'direction', 'direction': 'direction',
+        'вид проекта': 'project_type', 'тип проекта': 'project_type', 'project_type': 'project_type',
+        'карман': 'pocket', 'pocket': 'pocket', 'инициатива ува по тб?': 'initiative',
+        'инициатива ува по тб': 'initiative', 'initiative': 'initiative' };
+    var field = keys[String(proj.cols[j]).replace(/\s+/g, ' ').trim().toLowerCase()], choices = proj.src && proj.src.choices;
+    if (field && choices && choices[field]) {
+        var values = [''].concat(choices[field]);
+        if (val !== '' && values.indexOf(val) < 0) values.push(val);
+        return '<select' + attrs + '>' + values.map(function(v){
+            return '<option value="' + esc(v) + '"' + (v === val ? ' selected' : '') + '>' + esc(v || '—') + '</option>';
+        }).join('') + '</select>';
+    }
+    return '<textarea' + attrs + ' rows="1" spellcheck="false">' + esc(val) + '</textarea>';
+}
 function cellInner(r, j){
     if (proj.editing) {
         var key = r.i + ':' + j, val = key in proj.edits ? proj.edits[key] : r.text[j];
         var attrs = ' class="rp-inp" data-i="' + r.i + '" data-j="' + j + '" aria-label="' + esc(proj.cols[j]) + '"' +
             (proj.deleted[r.i] ? ' disabled' : '');
-        return '<textarea' + attrs + ' rows="1" spellcheck="false">' + esc(val) + '</textarea>';
+        return projectInput(j, val, attrs);
     }
     var t = cellText(r, j), lim = proj.cut[j], lw = proj.cutW[j];
     if (!lim && !lw) return esc(t);
@@ -2831,7 +2885,7 @@ function newRowsHtml(vis){  // новые строки (режим редакт�
             var attrs = ' class="rp-inp" data-n="' + n + '" data-j="' + j + '" aria-label="Новая строка: ' + esc(proj.cols[j]) + '"';
             var del = k ? '' : '<button type="button" class="rp-rowdel" data-n="' + n + '" title="Убрать новую строку" aria-label="Убрать новую строку">✕</button>';
             return '<td data-c="' + j + '" class="' + colCls(j) + '">' + del +
-                '<textarea' + attrs + ' rows="1" spellcheck="false">' + esc(val) + '</textarea></td>';
+                projectInput(j, val, attrs) + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
@@ -3244,6 +3298,10 @@ document.addEventListener('change', function(e){
     if (t.checked) sel[v.t] = true; else delete sel[v.t];
     setValues(m.name, sel);
 });
+document.addEventListener('change', function(e){
+    var t = e.target;
+    if (t && t.matches && t.matches('#ratingProjects select.rp-inp')) onProjInput(t);
+});
 document.addEventListener('input', function(e){
     var t = e.target;
     if (!t) return;
@@ -3604,13 +3662,14 @@ function renderLoad(){
     if (L.error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(L.error) + '</div>'; return; }
     var rows = (L.rows || []).map(function(r){
         var lead = Number(r.lead) || 0, member = Number(r.member) || 0;
-        return { bank: r.bank, lead: lead, member: member, total: lead + member, norm: isNum(r.norm) ? r.norm : null };
+        return { bank: r.bank, lead: lead, member: member, total: lead + member, norm: isNum(r.norm) ? r.norm : null, capacity: isNum(r.capacity) ? r.capacity : null };
     }).sort(function(a, b){ return b.total - a.total || a.bank.localeCompare(b.bank, 'ru'); });
     var caption = '<div class="rl-caption" id="ratingLoadCaption" role="status">На ' + esc(displayLoadDate(d.load_as_of)) +
         (L.source === 'map' ? ' · учтено проверок — ' + esc(L.tasks || 0) : '') + '</div>';
     if (!rows.length) { box.innerHTML = caption + '<div class="rt-empty">Нет данных о проверках</div>'; return; }
     var H = 300;
-    var max = Math.max(0, rows[0].total);
+    var max = Math.max.apply(null, [0].concat(rows.map(function(r){return Math.max(r.total, r.capacity == null ? 0 : r.capacity);})));
+    var hasCapacity = rows.some(function(r){return r.capacity != null;});
     var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
     var ticks = []; for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
     // «Загрузка нормативная» — линия по правой оси, в процентах (1 = 100 %)
@@ -3637,9 +3696,10 @@ function renderLoad(){
             esc(r.bank + ' — загрузка нормативная: ' + pct(r.norm)) + '"></span>';
         html += '<div class="rl-col"><div class="rl-stack" style="height:' + (Math.max(0, r.total) / top * 100) + '%">' +
             seg('lead', r.lead, r.total, 'Руководитель') + seg('member', r.member, r.total, 'Участник') +
-            (r.total > 0 ? '<span class="rl-total" title="' + esc(r.bank + ': ' + fmt2(r.total)) + '">' + fmt2(r.total) + '</span>' : '') + '</div>' + dot + '</div>';
+            (r.total > 0 ? '<span class="rl-total" title="' + esc(r.bank + ': ' + fmt2(r.total)) + '">' + fmt2(r.total) + '</span>' : '') + '</div>' + dot +
+            (r.capacity == null ? '' : '<span class="rl-cap-dot" style="bottom:' + (r.capacity / top * 100) + '%" title="' + esc(r.bank + ' — нормативная нагрузка: ' + fmt2(r.capacity) + ' (штат × коэффициент по направлениям из справочника банков)') + '"></span>') + '</div>';
     });
-    if (hasNorm) html += '<svg class="rl-line" aria-hidden="true" focusable="false"><polyline points=""/></svg>';
+    if (hasNorm || hasCapacity) html += '<svg class="rl-line" aria-hidden="true" focusable="false"></svg>';
     html += '</div>';
     if (hasNorm) {
         html += '<div class="rl-yticks rl-yticks2">' + nTicks.map(function(t){
@@ -3651,7 +3711,8 @@ function renderLoad(){
     html += '<div class="rl-xaxis-label">Банк</div>';
     html += '<div class="rl-legend"><span><i style="background:var(--ui-forest, #2563eb)"></i>В качестве руководителя</span>' +
         '<span><i style="background:var(--ui-lime, #14b8a6)"></i>В качестве участника</span>' +
-        (hasNorm ? '<span><i class="rl-lg-line"></i>Загрузка нормативная</span>' : '') + '</div>';
+        (hasNorm ? '<span><i class="rl-lg-line"></i>Загрузка нормативная, %</span>' : '') +
+        '<span title="Штатная численность × экспертный коэффициент, сумма по направлениям. Текущие настройки справочника банков; при отсутствии данных линия имеет разрыв."><i class="rl-capacity-legend"></i>Нормативная нагрузка' + (hasCapacity ? '' : ' — нет данных') + '</span></div>';
     if (L.source === 'map') html += '<div class="rl-src" title="Нагрузка по этапам, действующим на выбранную дату. Данные карты имеют приоритет; при их отсутствии используются назначения банков и доли участия. Это не восстановление прошлой версии БД.' +
         (L.quarter ? ' Нормативная — на численность за «' + esc(L.quarter) + '».' : ' Для этой даты нет численности: нормативная не рассчитана.') + '">По этапам на дату · карта или назначения банков' +
         ' <button type="button" class="rl-hist-btn" id="ratingLoadHistOpen" title="Версии графика: кто и когда изменил данные, формулы расчёта">🕘 История</button></div>';
@@ -3669,14 +3730,27 @@ function drawLoadLine(){
         loadRO = new ResizeObserver(function(){ requestAnimationFrame(drawLoadLine); });
     }
     if (loadRO && loadRO.__plot !== plot) { loadRO.disconnect(); loadRO.observe(plot); loadRO.__plot = plot; }
-    var pr = plot.getBoundingClientRect(), pts = [];
+    var pr = plot.getBoundingClientRect();
     if (!pr.width) return;
-    plot.querySelectorAll('.rl-dot').forEach(function(dt){
-        var r = dt.getBoundingClientRect();
-        pts.push((r.left + r.width / 2 - pr.left).toFixed(1) + ',' + (r.top + r.height / 2 - pr.top).toFixed(1));
-    });
     svg.setAttribute('viewBox', '0 0 ' + pr.width.toFixed(1) + ' ' + pr.height.toFixed(1));
-    svg.querySelector('polyline').setAttribute('points', pts.join(' '));
+    svg.innerHTML = '';
+    [['.rl-dot',''],['.rl-cap-dot','rl-capacity-line']].forEach(function(series){
+        var pts = [];
+        function flush(){
+            if (pts.length > 1) {
+                var line = document.createElementNS('http://www.w3.org/2000/svg','polyline');
+                line.setAttribute('class',series[1]); line.setAttribute('points',pts.join(' '));svg.appendChild(line);
+            }
+            pts = [];
+        }
+        plot.querySelectorAll('.rl-col').forEach(function(col){
+            var dt = col.querySelector(series[0]);
+            if (!dt) { flush(); return; }
+            var r = dt.getBoundingClientRect();
+            pts.push((r.left+r.width/2-pr.left).toFixed(1)+','+(r.top+r.height/2-pr.top).toFixed(1));
+        });
+        flush();
+    });
 }
 
 var ICON_UPLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V4"/><path d="M7 9l5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>';

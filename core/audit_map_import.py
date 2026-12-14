@@ -21,6 +21,8 @@
     map_scores_json × вес этапа на дату; без карты — доля участия × коэффициент руководителя
     из существующего плана. Статусы завершения/отмены обрабатываются как на Ганте.
 """
+from rating_values import normalize_project_value, project_choices, project_field, validate_project_choice
+
 import os
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
@@ -532,7 +534,7 @@ def project_of(js):
         d = json.loads(js) if js else {}
     except (ValueError, TypeError):
         return {}
-    return {str(k): v for k, v in d.items()} if isinstance(d, dict) else {}
+    return {str(k): normalize_project_value(str(k), v) for k, v in d.items()} if isinstance(d, dict) else {}
 
 
 def task_banks(db, task_id, row=None):
@@ -561,28 +563,9 @@ def project_fields(db):
         cols = []
     banks = {_norm(b) for b in tb_banks.ABBRS}
     names = [c for c in cols if _norm(c) not in PROJECT_AUTO and _norm(c) not in banks] or list(PROJECT_DEFAULT)
-    opts = {}
-    try:
-        opts['квартал'] = [r['name'] for r in db.query('SELECT name FROM rating_quarters ORDER BY pos')]
-    except Exception:
-        pass
-    opts['инициатива ува по тб?'] = ['да', 'нет']
-    try:
-        pos = {_norm(r['name']): r['pos'] for r in db.query('SELECT pos, name FROM rating_project_columns')}
-        if 'вид проекта' in pos:
-            seen = {}
-            for r in db.query('SELECT value FROM rating_project_cells WHERE col_pos=?', (pos['вид проекта'],)):
-                try:
-                    v = json.loads(r['value'])
-                except (ValueError, TypeError):
-                    v = None
-                if isinstance(v, str) and v.strip():
-                    seen.setdefault(_norm(v), v.strip())
-            opts['вид проекта'] = sorted(seen.values(), key=lambda x: x.lower())
-    except Exception:
-        pass
+    opts = project_choices(db)
     return [{'name': n, 'required': _norm(n) in PROJECT_REQUIRED, 'numeric': _norm(n) in PROJECT_NUMERIC,
-             'options': opts.get(_norm(n)) or []} for n in names]
+             'options': opts.get(project_field(n)) or []} for n in names]
 
 
 def _filled(v):
@@ -616,6 +599,7 @@ def rating_rows(db):
                 'Карман': r['pocket'] or None}
         for k, v in proj.items():
             vals[k] = v if _filled(v) else None
+        vals = {k: normalize_project_value(k, v) for k, v in vals.items()}
         for b in tb_banks.ABBRS:
             vals[b] = pts.get(b)
         out[r['id']] = {'name': r['name'], 'eligible': not miss['banks'] and not miss['fields'], 'values': vals,
