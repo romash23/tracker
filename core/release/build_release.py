@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""build_release.py — собрать релиз трекера и выложить его в сетевую папку.
+r"""build_release.py — собрать релиз трекера и выложить его в сетевую папку.
 
-Запуск (Windows): tools\publish_release.bat  или
-    runtime\embedded\python313\python.exe tools\build_release.py [параметры]
+Запуск (Windows): core\release\publish_release.bat  или
+    runtime\embedded\python313\python.exe core\release\build_release.py [параметры]
 
 Параметры:
     --share ПАПКА   папка релизов; по умолчанию как у core/self_update.py:
@@ -14,8 +14,8 @@
     --out ПАПКА     только собрать архив в эту папку, на шару не выкладывать
     --yes           не спрашивать подтверждение
 
-Что попадает в архив: файлы под Git (если есть git и .git), иначе все файлы
-проекта, кроме защищённых (self_update.is_protected: config.json, базы,
+Что попадает в архив: исходники Git и неигнорируемые новые файлы (без Git —
+исходники из папки), только разрешённые расширения, кроме защищённых (self_update.is_protected: config.json, базы,
 runtime, логи, __pycache__, _update) и служебных папок. В архив добавляется
 core/release.json со списком файлов — по нему клиент удаляет файлы,
 исчезнувшие из новой версии.
@@ -27,6 +27,8 @@ import argparse
 import hashlib
 import json
 import os
+os.environ['OPENBLAS_NUM_THREADS'] = '1'
+import re
 import shutil
 import subprocess
 import sys
@@ -36,12 +38,25 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(os.path.dirname(os.path.abspath(__file__))).parent
+ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / 'core'
 sys.path.insert(0, str(CORE))
 import self_update as su  # noqa: E402
 
-BUILD_EXCLUDE_PREFIX = ('core/uploads/', 'core/patch_backups/', 'backups/', 'share/', 'reports/')
+BUILD_EXCLUDE_PREFIX = (
+    'core/uploads/', 'core/patch_backups/', 'backups/', 'share/', 'reports/',
+    'tables/', 'core/final_docs/', 'final_docs/', 'dist/', 'build/',
+)
+BUILD_SOURCE_SUFFIXES = {
+    '.py', '.js', '.css', '.html', '.svg', '.png', '.ico', '.jpg', '.jpeg',
+    '.gif', '.woff', '.woff2', '.ttf', '.otf', '.md', '.txt', '.sql', '.json', '.bat',
+}
+SENSITIVE_NAME = re.compile(
+    r'(^|[._-])(credentials?|secrets?|passwords?|tokens?|private[-_]?key|id_rsa|id_ed25519)([._-]|$)',
+    re.IGNORECASE,
+)
+SENSITIVE_KEYS = {'password', 'passwd', 'secret', 'secret_key', 'token',
+                  'access_token', 'refresh_token', 'api_key', 'private_key', 'client_secret'}
 BUILD_EXCLUDE_FILES = {su.RELEASE_REL, 'core/plugins/.plugins_state.json', 'core/.updater.lock'}
 
 
@@ -49,7 +64,7 @@ def git_files():
     if not (ROOT / '.git').exists():
         return None
     try:
-        p = subprocess.run(['git', 'ls-files', '-z'], cwd=str(ROOT), capture_output=True, timeout=30)
+        p = subprocess.run(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=str(ROOT), capture_output=True, timeout=30)
         if p.returncode != 0:
             return None
         return [f for f in p.stdout.decode('utf-8').split('\0') if f]
@@ -62,7 +77,7 @@ def walk_files():
     for dp, dns, fns in os.walk(str(ROOT)):
         rel_dir = os.path.relpath(dp, str(ROOT)).replace('\\', '/')
         rel_dir = '' if rel_dir == '.' else rel_dir + '/'
-        dns[:] = [d for d in dns if not su.is_protected(rel_dir + d + '/')]
+        dns[:] = [d for d in dns if not build_excluded(rel_dir + d + '/')]
         for fn in fns:
             out.append(rel_dir + fn)
     return out
@@ -79,6 +94,42 @@ def git_commit():
         return ''
 
 
+def build_excluded(rel):
+    path = Path(rel)
+    return (su.safe_rel(rel) != rel.rstrip('/') or su.is_protected(rel)
+            or rel.lower() == 'core/config.json'
+            or rel in BUILD_EXCLUDE_FILES
+            or rel.lower().startswith(BUILD_EXCLUDE_PREFIX)
+            or any(part.startswith('.') and part not in {'.gitignore', '.gitattributes'}
+                   for part in path.parts)
+            or any(SENSITIVE_NAME.search(part) for part in path.parts))
+
+
+def has_credentials(value):
+    if isinstance(value, dict):
+        return any((str(k).lower() in SENSITIVE_KEYS and bool(v)) or has_credentials(v)
+                   for k, v in value.items())
+    if isinstance(value, list):
+        return any(has_credentials(v) for v in value)
+    return False
+
+
+def source_file(rel):
+    path = ROOT / rel
+    if build_excluded(rel) or path.suffix.lower() not in BUILD_SOURCE_SUFFIXES:
+        if rel not in {'.gitignore', '.gitattributes'}:
+            return False
+    if not path.is_file() or path.is_symlink() or ROOT not in path.resolve().parents:
+        return False
+    if path.suffix.lower() == '.json':
+        try:
+            if has_credentials(json.loads(path.read_text(encoding='utf-8-sig'))):
+                return False
+        except (ValueError, UnicodeError):
+            raise SystemExit('[!] Некорректный JSON: %s' % rel)
+    return True
+
+
 def collect():
     files = git_files()
     source = 'git'
@@ -87,7 +138,7 @@ def collect():
     res = []
     for f in sorted(set(files)):
         f = f.replace('\\', '/')
-        if su.is_protected(f) or f in BUILD_EXCLUDE_FILES or f.startswith(BUILD_EXCLUDE_PREFIX):
+        if not source_file(f):
             continue
         if not (ROOT / f).is_file():
             continue          # удалён в рабочей копии, но ещё в индексе git
@@ -105,6 +156,7 @@ def build_zip(files, version, notes, dst_dir):
         'notes': notes or '',
         'files': sorted(files + [su.RELEASE_REL]),
     }
+    Path(dst_dir).mkdir(parents=True, exist_ok=True)
     zpath = Path(dst_dir) / ('tracker_%s.zip' % version)
     with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for f in files:
@@ -144,9 +196,11 @@ def main():
     a = ap.parse_args()
 
     version = a.version or datetime.now().strftime('%Y.%m.%d.%H%M')
-    if not su.vtuple(version):
+    if not re.fullmatch(r'[0-9][0-9A-Za-z._-]*', version):
         raise SystemExit('[!] Номер версии должен содержать цифры: %s' % version)
-    share = Path(a.share) if a.share else su.resolve_share(su.load_config())
+    share = None
+    if not a.out:
+        share = Path(a.share) if a.share else su.resolve_share(su.load_config())
     if not a.out and share is None:
         raise SystemExit('[!] Папка релизов не задана: укажите --share или auto_update.share_path в core/config.json')
 

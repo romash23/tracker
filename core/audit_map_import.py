@@ -13,18 +13,23 @@
   * Участники объединяются: банки из файла добавляются, имеющиеся не удаляются.
   * Поля самой карты (№, тип активности, статус АП, план. завершение, баллы, исходный текст ТБ)
     хранятся в колонках map_* и при каждой загрузке берутся из файла.
-  * Статус трекера ставится из файла только у новых задач.
+  * Статус трекера синхронизируется со статусом карты при загрузке и правке карты.
   * Банк из файла, которого нет в справочнике, добавляется в справочник (core/tb_banks.py).
   * «Статус АП» хранится в единой записи (canon_status: «отмена» -> «Отмена»). Выбрать в трекере
     можно только статус, который уже есть у проверок, то есть пришёл из файла (statuses()).
   * calc_load() — нагрузка ТБ по карте для графика «Количество текущих проектов ТБ» (rating.py):
-    «Загрузка ТБ» (map_scores_json) × коэффициент этапа из «Статус АП» (LOAD_COEF).
+    map_scores_json × вес этапа на дату; без карты — доля участия × коэффициент руководителя
+    из существующего плана. Статусы завершения/отмены обрабатываются как на Ганте.
 """
+import os
+os.environ['OPENBLAS_NUM_THREADS'] = '1'
+
 import io
 import json
+import math
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, date, timezone, timedelta
 
 import tb_banks
 
@@ -166,33 +171,84 @@ def scores_of(js):
             if isinstance(x, (int, float)) and not isinstance(x, bool) and x}
 
 
-def calc_load(db):
-    """Нагрузка ТБ по карте проверок, как формулы листа «Вовлечённость и загрузка ТБ.ПР»:
-      общая[банк]        = Σ «Загрузка ТБ»[банк] × коэффициент статуса АП по всем проверкам;
-      руководитель[банк] = то же только по проверкам, где банк — руководитель (lead_department,
-                           если пусто — первый банк из «Отв. ТБ» файла);
-      участник = общая − руководитель.
-    -> {'lead': {банк: x}, 'total': {банк: x}, 'tasks': число учтённых проверок}"""
+def samara_today():
+    return datetime.now(timezone(timedelta(hours=4))).date()
+
+
+def load_date(as_of=None):
+    today = samara_today()
+    if as_of is None or as_of == '':
+        return today
+    try:
+        if isinstance(as_of, datetime):
+            value = as_of.date()
+        elif isinstance(as_of, date):
+            value = as_of
+        elif re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(as_of)):
+            value = date.fromisoformat(as_of)
+        else:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError('Некорректная дата as_of: ожидается ГГГГ-ММ-ДД')
+    return min(value, today)
+
+
+def calc_load(db, as_of=None):
+    """Нагрузка на дату по тем же границам и весам этапов, что на Ганте."""
+    from db import _compute_task_stages
+    from plugins.gantt import _g_zero_from
+    day = load_date(as_of).isoformat()
+    today = samara_today().isoformat()
     deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
+    relationships = {}
+    share_col = 'share' in {c['name'] for c in db.query('PRAGMA table_info(task_departments)')}
+    for rel in db.query('SELECT task_id, department_id, ' + ('share' if share_col else '100 AS share') +
+                        ' FROM task_departments'):
+        relationships.setdefault(rel['task_id'], []).append(rel)
     lead, total, n, items = {}, {}, 0, []
-    for r in db.query("SELECT id, name, lead_department, map_lead_tb, map_status, map_scores_json FROM tasks "
-                      "WHERE map_scores_json<>'' AND map_status<>''"):
-        k = load_coef(r['map_status'])
-        sc = scores_of(r['map_scores_json'])
+    for r in db.query("SELECT * FROM tasks WHERE COALESCE(task_kind,'audit')<>'other'"):
+        zero = _g_zero_from(r, today)
+        if zero and day >= zero:
+            continue
+        stages = [st for st in _compute_task_stages(r) if st['start'] and
+                  st['start'] <= day <= (st['end'] or r.get('deadline') or st['start'])]
+        stage = max(stages, key=lambda st: float(st.get('weight') or 0), default=None)
+        k = float(stage['weight'] or 0) if stage else 0.0
+        raw_scores = r.get('map_scores_json')
+        sc = scores_of(raw_scores)
+        if not str(raw_scores or '').strip():
+            if not any(st['start'] for st in _compute_task_stages(r)):
+                start = r.get('start_date') or ''
+                end = r.get('deadline') or start
+                if start and start <= day <= end:
+                    stage = {'key': 'plan', 'label': 'Проверка', 'start': start, 'end': end, 'weight': 1.0}
+                    k = 1.0
+            # Existing plan: participation share times the lead multiplier, not a synthetic map.
+            for rel in relationships.get(r['id'], []):
+                bank = deps.get(rel['department_id'])
+                if not bank:
+                    continue
+                share = _num(rel['share'])
+                if share is None or not math.isfinite(share) or share <= 0:
+                    share = 100.0
+                multiplier = ({'розничная': 2.0, 'корпоративная': 1.5}.get(r.get('task_type'), 1.0)
+                              if rel['department_id'] == r.get('lead_department') else 1.0)
+                sc[bank] = sc.get(bank, 0.0) + (share or 0.0) / 100.0 * multiplier
         if not k or not sc:
             continue
         n += 1
-        lb = deps.get(r['lead_department'] or '') or ''
+        lb = deps.get(r.get('lead_department') or '') or ''
         if not lb:
-            ab, _rest = split_banks(r['map_lead_tb'])
+            ab, _rest = split_banks(r.get('map_lead_tb'))
             lb = ab[0] if ab else ''
-        for b, x in sc.items():
-            total[b] = total.get(b, 0.0) + x * k
-            if b == lb:
-                lead[b] = lead.get(b, 0.0) + x * k
-        # v1.17: слагаемые формулы — для окна истории графика
-        items.append({'id': r['id'], 'name': r['name'] or '', 'status': r['map_status'], 'k': k, 'lead': lb, 'scores': sc})
-    return {'lead': lead, 'total': total, 'tasks': n, 'items': items}
+        for bank, x in sc.items():
+            total[bank] = total.get(bank, 0.0) + x * k
+            if bank == lb:
+                lead[bank] = lead.get(bank, 0.0) + x * k
+        items.append({'id': r['id'], 'name': r['name'] or '', 'status': r.get('map_status') or '',
+                      'stage': stage['key'], 'stage_label': stage['label'], 'start': stage['start'],
+                      'end': stage['end'], 'k': k, 'lead': lb, 'scores': sc})
+    return {'lead': lead, 'total': total, 'tasks': n, 'items': items, 'as_of': day}
 
 
 def split_banks(text):
@@ -546,11 +602,11 @@ def missing_for_rating(db, task_id, points, project, row=None):
 
 def rating_rows(db):
     """Строки для «Таблицы текущих проектов» по карте: {task_id: {'name', 'eligible', 'values': {заголовок: значение}}}.
-    eligible — «Статус АП» Реализация/Завершено, баллы выставлены всем банкам проверки, обязательные поля заполнены."""
+    eligible — карта и трекер подтверждают полное завершение (не конец планового этапа); баллы выставлены всем банкам проверки, обязательные поля заполнены."""
     out = {}
-    for r in db.query("SELECT id, name, task_type, pocket, lead_department, map_lead_tb, map_participants, map_status, "
+    for r in db.query("SELECT id, name, status, task_type, pocket, lead_department, map_lead_tb, map_participants, map_status, "
                       "map_points_json, map_project_json FROM tasks WHERE COALESCE(task_kind,'audit')<>'other'"):
-        if not in_rating(r['map_status']):
+        if _norm(r['map_status']) not in STATUS_DONE or r['status'] != 'done':
             out[r['id']] = {'name': r['name'], 'eligible': False, 'values': {}}
             continue
         pts, proj = points_of(r['map_points_json']), project_of(r['map_project_json'])
