@@ -30,7 +30,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
-cd /d "%CORE%"
+rem Обновление из сетевой папки: core\self_update.py сверяет версию с release.json на шаре
+rem и при новой версии копирует один архив с полосой прогресса. Ошибки не мешают запуску.
+if exist "%CORE%\self_update.py" "%PY%" "%CORE%\self_update.py"
+
+rem pushd вместо cd: на сетевой папке (\\server\share) временно подключает её как диск
+pushd "%CORE%"
 
 echo.
 echo =============================================
@@ -62,6 +67,7 @@ echo   Ctrl+C для остановки сервера
 echo.
 
 "%PY%" "%CORE%\run.py"
+popd
 
 echo.
 echo Сервер остановлен.

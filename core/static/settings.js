@@ -118,7 +118,7 @@ function renderUsers(){
         html += '<div class="settings-user' + (u.is_active ? '' : ' inactive') + '" data-id="' + u.id + '">'
             + '<div class="su-main">'
             +   '<div class="su-name">' + esc(u.display_name || u.username)
-            +     (u.is_active ? '' : ' <span style="color:#e74c3c;font-size:0.75rem;">(отключён)</span>')
+            +     (u.is_active ? '' : ' <span style="color:var(--uix-ec7063, #e74c3c);font-size:0.75rem;">(отключён)</span>')
             +   '</div>'
             +   '<div class="su-sub">Логин: <b>' + esc(u.username) + '</b>'
             +     (empName ? ' · Сотрудник: ' + esc(empName) : '')
@@ -326,7 +326,7 @@ function loadDbInfo(){
         var plugins = d.plugins || [];
         if (!plugins.length) { el.innerHTML = '<i>Плагины не загружены</i>'; return; }
         el.innerHTML = plugins.map(function(p){
-            var mark = p.enabled ? '' : ' <span style="color:#e74c3c;">(отключён)</span>';
+            var mark = p.enabled ? '' : ' <span style="color:var(--uix-ec7063, #e74c3c);">(отключён)</span>';
             return '<div>📦 <b>' + esc(p.name) + '</b> v' + esc(p.version)
                 + (p.description ? ' — ' + esc(p.description) : '') + mark + '</div>';
         }).join('');
@@ -353,7 +353,7 @@ function loadPluginsManager(){
         if (!d.success) throw new Error(d.error || 'Ошибка');
         renderPluginsManager(d.plugins || []);
     }).catch(function(e){
-        if (wrap) wrap.innerHTML = '<div class="dict-empty" style="color:#e74c3c;">' + esc(e.message || 'Ошибка') + '</div>';
+        if (wrap) wrap.innerHTML = '<div class="dict-empty" style="color:var(--uix-ec7063, #e74c3c);">' + esc(e.message || 'Ошибка') + '</div>';
     });
 }
 
@@ -419,7 +419,7 @@ function loadAudit(){    var kind = $('auditKindFilter') ? $('auditKindFilter').
         renderAuditV2(d.items || []);
     }).catch(function(e){
         var wrap = $('auditList');
-        if (wrap) wrap.innerHTML = '<div class="dict-empty" style="color:#e74c3c;">❌ ' + esc(e.message || 'Ошибка') + '</div>';
+        if (wrap) wrap.innerHTML = '<div class="dict-empty" style="color:var(--uix-ec7063, #e74c3c);">❌ ' + esc(e.message || 'Ошибка') + '</div>';
     });
 }
 

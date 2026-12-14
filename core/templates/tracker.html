@@ -12,6 +12,10 @@
             <span id="trkMaskLabel">Маска ФИО</span>
         </button>
         {% endif %}
+        <button class="theme-toggle-btn" id="trkSkinToggle" type="button" data-skin-toggle title="Стиль интерфейса">
+            <span id="trkSkinIcon">🎨</span>
+            <span id="trkSkinLabel" class="skin-label">Новый стиль</span>
+        </button>
         <button class="theme-toggle-btn" id="trkThemeToggle" title="Переключить тему">
             <span id="trkThemeIcon">☀️</span>
             <span id="trkThemeLabel">Светлая</span>
@@ -71,7 +75,39 @@
         </div>
         {# PATCH: кнопка «Свод» убрана из верхнего ряда — теперь пункт меню «Статистика» (панель #panel-summary остаётся в DOM). #}
         {% if P.get('tab.stats') %}<button class="tracker-tab{% if AT == 'stats' %} active{% endif %}" data-tab="stats"><span>📈</span><span>Статистика</span></button>{% endif %}
+        {% if 'rating' in (loaded_plugins or []) %}<button class="tracker-tab{% if AT == 'rating' %} active{% endif %}" data-tab="rating" id="ratingTabBtn"><span>🏆</span><span>Рейтинг и загрузка ТБ</span></button>{% endif %}
     </div>
+
+    <!-- ============================== РЕЙТИНГ ============================== -->
+    {% if 'rating' in (loaded_plugins or []) %}
+    <div class="tracker-panel{% if AT == 'rating' %} active{% endif %}" id="panel-rating">
+        <div class="rt-wrap">
+            <div class="rt-head">
+                <div class="rt-title">🏆 Рейтинг и загрузка ТБ</div>
+                <div class="rt-meta" id="ratingMeta"></div>
+                <div class="rt-tools" id="ratingTools"></div>
+            </div>
+            <div class="rt-cols">
+                <div class="rt-card">
+                    <div class="rt-card-tools" id="ratingScoresTools"></div>
+                    <div id="ratingChart"><div class="rt-empty">Загрузка…</div></div>
+                </div>
+                <div class="rt-card">
+                    <div class="rt-card-title">Количество текущих проектов ТБ</div>
+                    <div class="rt-card-tools" id="ratingLoadTools"></div>
+                    <div id="ratingLoadChart"><div class="rt-empty">Загрузка…</div></div>
+                </div>
+            </div>
+            <div class="rt-card rp-card">
+                <div class="rp-top">
+                    <button type="button" class="rp-collapse" id="rpCollapse" aria-expanded="true" aria-controls="ratingProjects" title="Свернуть таблицу"><span class="rp-chev" aria-hidden="true"></span><span class="rt-card-title">Таблица текущих проектов</span><span class="rp-sum" id="rpCollapsedSum" hidden></span></button>
+                    <div class="rp-tools" id="ratingProjectsTools"></div>
+                </div>
+                <div id="ratingProjects"><div class="rt-empty">Загрузка…</div></div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
 
     <!-- ============================== ДАШБОРДЫ ============================== -->
     <div class="tracker-panel{% if AT == 'dashboards' %} active{% endif %}" id="panel-dashboards">
@@ -200,57 +236,15 @@
     {% if P.get('tab.tasks') %}
     <div class="tracker-panel{% if AT == 'tasks' %} active{% endif %}" id="panel-tasks">
         <div class="sum-toolbar">
-            <label class="sum-filter" title="Банк"><span>🏢</span>
-                <select id="tskDeptFilter"><option value="">Банки</option></select>
-            </label>
-            <label class="sum-filter" title="Куратор ЦА"><span>👤</span>
-                <select id="tskCuratorFilter">
-                    <option value="">Куратор ЦА</option>
-                    <option value="Куратор1">Куратор1</option>
-                    <option value="Куратор2">Куратор2</option>
-                    <option value="Куратор3">Куратор3</option>
-                    <option value="нет">нет</option>
-                </select>
-            </label>
-            <label class="sum-filter" title="Карман"><span>🗂</span>
-                <select id="tskPocketFilter"><option value="">Карман</option></select>
-            </label>
-            <div class="tsk-dir-seg" id="tskDirSeg" role="group" aria-label="Направление" title="Направление проверки">
-                <button type="button" data-v="">Все</button>
-                <button type="button" data-v="розничная">Розничное</button>
-                <button type="button" data-v="корпоративная">Корпоративное</button>
-            </div>
-            <label class="sum-filter tsk-search-wrap" title="Поиск по названию, описанию, приказу и комментариям">
-                <span>🔍</span>
-                <input type="text" id="tskSearchInput" placeholder="Поиск…" autocomplete="off">
-                <button type="button" class="tsk-search-clear" id="tskSearchClear" title="Очистить (Esc)" style="display:none;">×</button>
-            </label>
-            <span class="tsk-search-count" id="tskSearchCount"></span>
-            <label class="sum-filter" title="Сортировка"><span>⇅</span>
-                <select id="tskSortSelect" class="sort-select">
-                    <option value="deadline_asc">Дедлайн ↑</option>
-                    <option value="deadline_desc">Дедлайн ↓</option>
-                    <option value="created_desc">Новые сверху</option>
-                    <option value="created_asc">Старые сверху</option>
-                    <option value="name_asc">Имя A→Я</option>
-                    <option value="name_desc">Имя Я→A</option>
-                    <option value="status">По статусу</option>
-                    <option value="overdue_first">Просрочка сверху</option>
-                </select>
-            </label>
             <div class="segmented" id="tskViewSeg" title="Вид отображения задач">
                 <button type="button" data-view="list" title="Список: одна задача в строке">📋 Список</button>
                 <button type="button" data-view="tile" title="Плитка">▢ Плитка</button>
             </div>
-            <div class="segmented" id="tskViewMode" style="margin-left:auto;">
-                <button class="active" data-mode="all">Все</button>
-                <button data-mode="planning">Планирование</button>
-                <button data-mode="approved">Утверждена</button>
-                <button data-mode="active">Активна</button>
-                <button data-mode="done">Завершена</button>
-                <button data-mode="cancelled">Отменена</button>
-                <button data-mode="attention" class="tsk-attention-btn" title="Проблемные проверки">🚨 Проблемные</button>
-            </div>
+            <div class="kp-tools" id="kpTools" aria-label="Таблица карты проверок"></div>
+            <span class="kp-tools-gap"></span>
+            {% if current_user and current_user.role == 'admin' %}
+            <button class="dict-add-btn" id="mapImportBtn" type="button" title="Загрузить лист «Карта проверок» из banks_by_season.xlsx">📥 Загрузить из таблицы</button>
+            {% endif %}
             {% if P.get('action.task.create') %}
             <button class="dict-add-btn" id="addTaskBtn2">➕ Новая</button>
             {% endif %}
@@ -485,8 +479,8 @@
     <h2 id="departmentModalTitle">Новый банк</h2>
     <input type="hidden" id="dep_id">
     <div class="dep-name-row" style="display:flex;gap:10px;align-items:flex-end;">
-        <div class="form-group" style="flex:1 1 auto;min-width:0;"><label>Название *</label><input type="text" id="dep_name" maxlength="80"></div>
-        <div class="form-group" style="flex:0 0 118px;"><label title="Краткое обозначение для узких таблиц и осей «Плана 2027»">🔤 Кратко</label><input type="text" id="dep_short_name" maxlength="8" placeholder="ПБ" title="Например: ПБ, ВВБ, СибБ"></div>
+        <div class="form-group" style="flex:0 0 140px;"><label title="Так банк обозначается во всём трекере">Аббревиатура *</label><input type="text" id="dep_name" maxlength="20" placeholder="ПБ"></div>
+        <div class="form-group" style="flex:1 1 auto;min-width:0;"><label>Полное название</label><input type="text" id="dep_full_name" maxlength="120" placeholder="Поволжский банк"></div>
     </div>
     <div class="form-group"><label>Цвет</label><input type="color" id="dep_color" value="#00897b" style="height:38px;padding:2px;width:80px;"></div>
     <div class="form-group"><label>👥 Штатная численность (розничное направление)</label>
@@ -494,7 +488,7 @@
     </div>
     <div class="form-group"><label>🏢 Штатная численность (корпоративное направление)</label>
         <input type="number" id="dep_headcount_corp" min="0" step="0.5" placeholder="например: 3.5">
-        <small style="color:#64748b;">Общая штатная численность = розн + корп и должна быть целой. Пусто — не задано.</small>
+        <small style="color:var(--uix-6e6e6e, #64748b);">Общая штатная численность = розн + корп и должна быть целой. Пусто — не задано.</small>
     </div>
     <div class="form-group"><label>👤 Начальник банка</label>
         <select id="dep_head"><option value="">— не указан —</option></select>
@@ -517,6 +511,19 @@
     <div class="modal-actions">
         <button class="btn btn-primary" id="saveTeamBtn">💾 Сохранить</button>
         <button class="btn btn-secondary" data-close="teamModal">Закрыть</button>
+    </div>
+</div></div>
+<div class="modal" id="mapImportModal"><div class="modal-content map-imp-box" role="dialog" aria-modal="true" aria-labelledby="mapImportTitle">
+    <h2 id="mapImportTitle">Загрузка карты проверок</h2>
+    <label class="map-imp-drop" id="mapImportDrop">
+        <input type="file" id="mapImportFile" accept=".xlsx" hidden>
+        <span id="mapImportFileName">Выберите файл .xlsx с листом «Карта проверок»</span>
+    </label>
+    <div class="map-imp-status" id="mapImportStatus" aria-live="polite"></div>
+    <div class="map-imp-plan" id="mapImportPlan"></div>
+    <div class="modal-actions">
+        <button class="btn btn-secondary" type="button" data-close="mapImportModal">Закрыть</button>
+        <button class="btn btn-primary" type="button" id="mapImportGo" disabled>Загрузить</button>
     </div>
 </div></div>
 <div class="modal" id="taskKindModal"><div class="modal-content" style="max-width:420px;">
@@ -547,7 +554,8 @@
     <input type="hidden" id="task_other_subkind" value="">
     <input type="hidden" id="task_parent_id" value="">
     <div class="tk-other-only tk-other-info" id="taskOtherInfo"></div>
-    <div class="form-row">
+    <div class="form-row task-row-icon-name" id="taskHeadRow">
+        <div class="form-group tk-audit-only"><label for="task_km">🔢 КМ</label><input type="text" id="task_km" maxlength="8" inputmode="numeric" placeholder="12-34567" pattern="\d{2}-\d{5}" autocomplete="off" aria-describedby="taskKmHint"><div class="assignees-hint" id="taskKmHint">Формат XX-XXXXX, только цифры.</div></div>
         <div class="form-group"><label>Завершение</label>
             <select id="task_icon" class="task-quarter-select">
                 <option value="">—</option>
@@ -566,8 +574,7 @@
         </div>
     </div>
     <div class="form-row task-row-2" id="taskDescFolderRow">
-        <div class="form-group"><label>Описание</label><textarea id="task_description" rows="4"></textarea></div>
-        <div class="form-group"><label>📁 Комментарии</label><textarea id="task_folder" rows="4" maxlength="2000" placeholder="Текущий комментарий по статусу. Дата добавится автоматически при сохранении."></textarea><div class="assignees-hint">Новая строка сохраняется с датой: «10.11.2026 — скинуть первый драфт». Последняя запись видна в колонке «Комментарий».</div></div>
+        <div class="form-group"><label>📁 Комментарии</label><textarea id="task_folder" rows="4" maxlength="2000" placeholder="Текущий комментарий по статусу. Дата добавится автоматически при сохранении."></textarea><div class="assignees-hint">Новая строка сохраняется с датой: «10.11.2026 — скинуть первый драфт».</div></div>
     </div>
     <div class="form-group" id="taskOrdersGroup">
         <label>📄 Документы</label>
@@ -621,7 +628,18 @@
         <input type="number" id="task_load_coef" min="0" step="0.1" inputmode="decimal" placeholder="например: 1.5" autocomplete="off">
         <div class="assignees-hint">Задаётся пользователем, на этапы не делится. Для доп. задачи в проверке добавляется каждому выбранному банку проверки, для остальных — назначенным сотрудникам.</div>
     </div>
+    <div class="form-group tk-audit-only" id="taskFinalDocGroup">
+        <label for="task_final_doc_no">📎 Итоговый документ</label>
+        <input type="text" id="task_final_doc_no" maxlength="100" placeholder="Номер документа" autocomplete="off">
+    </div>
     <div class="form-row tk-audit-only">
+        <div class="form-group"><label for="task_audit_type">🏷 Тип</label>
+            <select id="task_audit_type">
+                <option value="">— не указан —</option>
+                <option value="АП">АП</option>
+                <option value="Другое">Другое</option>
+            </select>
+        </div>
         <div class="form-group"><label>🧭 Направление</label>
             <select id="task_type">
                 <option value="">— не указан —</option>
@@ -881,6 +899,6 @@
 {% for _pl in ['updater', 'task_audit', 'my_week', 'pulse', 'gantt'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {# «Загрузка сотрудников» (capacity) и «Статистика по командам» (stats_teams) убраны из меню «Статистика»; страницы плагинов остались #}
-{% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets'] %}{% if _pl in LP %}
+{% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets', 'rating'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {% endblock %}

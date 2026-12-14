@@ -1,14 +1,20 @@
 """Standalone launcher трекера задач."""
 import json
+import os
 import sys
 import webbrowser
 import threading
 from pathlib import Path
 
 # --- FIX: embedded Python не добавляет папку скрипта в sys.path ---
-_HERE = Path(__file__).parent.resolve()
+# abspath, а не resolve(): с сетевой папки resolve() может упасть (WinError 59).
+_HERE = Path(os.path.dirname(os.path.abspath(__file__)))
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
+
+# Запуск с сетевой папки: Path.resolve() с запасным путём для всего приложения.
+import netpath  # noqa: E402
+netpath.install()
 
 BASE_DIR = Path(__file__).parent
 CONFIG_PATH = BASE_DIR / 'config.json'

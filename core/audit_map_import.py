@@ -1,0 +1,567 @@
+"""Синхронизация «Карты проверок» трекера с листом «Карта проверок» книги banks_by_season.xlsx.
+
+Два шага, как у загрузки рейтинга:
+  inspect(raw, db)          -> план: что будет создано / дополнено, предупреждения. БД не меняется.
+  apply(raw, db, user, ...) -> выполняет тот же план в одной транзакции.
+
+Правила (подробно — core/SPEC.md, раздел «Карта проверок: загрузка из таблицы»):
+  * Строка файла сопоставляется с задачей трекера по ключу map_key (сохраняется при прошлой загрузке),
+    затем по «Наименование АП» + карман, затем по уникальному «Наименование АП». Сравнение без учёта
+    регистра, ё/е, лишних пробелов, кавычек и конечной точки. Совпавшая задача не дублируется.
+  * Поля трекера (направление, карман, куратор ЦА, руководитель, тип) заполняются из файла, только если
+    в трекере они пустые. Непустые значения трекера не перезаписываются: расхождения показываются в плане.
+  * Участники объединяются: банки из файла добавляются, имеющиеся не удаляются.
+  * Поля самой карты (№, тип активности, статус АП, план. завершение, баллы, исходный текст ТБ)
+    хранятся в колонках map_* и при каждой загрузке берутся из файла.
+  * Статус трекера ставится из файла только у новых задач.
+  * Банк из файла, которого нет в справочнике, добавляется в справочник (core/tb_banks.py).
+  * «Статус АП» хранится в единой записи (canon_status: «отмена» -> «Отмена»). Выбрать в трекере
+    можно только статус, который уже есть у проверок, то есть пришёл из файла (statuses()).
+  * calc_load() — нагрузка ТБ по карте для графика «Количество текущих проектов ТБ» (rating.py):
+    «Загрузка ТБ» (map_scores_json) × коэффициент этапа из «Статус АП» (LOAD_COEF).
+"""
+import io
+import json
+import re
+import secrets
+from datetime import datetime
+
+import tb_banks
+
+SHEET = 'Карта проверок'
+BANKS = list(tb_banks.ABBRS)
+MAP_COLS = (('map_no', "TEXT DEFAULT ''"), ('map_key', "TEXT DEFAULT ''"), ('map_activity', "TEXT DEFAULT ''"),
+            ('map_status', "TEXT DEFAULT ''"), ('map_lead_tb', "TEXT DEFAULT ''"),
+            ('map_participants', "TEXT DEFAULT ''"), ('map_plan_end', "TEXT DEFAULT ''"),
+            ('map_scores_json', "TEXT DEFAULT ''"), ('map_synced_at', "TEXT DEFAULT ''"),
+            # v1.17: баллы рейтинга банкам-участникам и поля строки «Таблицы текущих проектов»; в файле карты их нет
+            ('map_points_json', "TEXT DEFAULT ''"), ('map_project_json', "TEXT DEFAULT ''"))
+# Заголовок -> поле. Ищется по началу нормализованного заголовка.
+HEADERS = (('номер', 'no'), ('направление', 'direction'), ('тип активности', 'activity'), ('карман', 'pocket'),
+           ('ответственный', 'responsible'), ('наименование ап', 'name'), ('статус ап', 'status'),
+           ('отв. тб', 'lead'), ('отв тб', 'lead'), ('участники', 'participants'),
+           ('дата планируемого завершения', 'plan_end'), ('дата', 'plan_end'))
+STATUS_DONE = ('завершено', 'завершена', 'завершен')
+STATUS_CANCEL = ('отмена', 'отменено', 'отменена')
+MAX_ROWS = 5000
+# Коэффициент этапа для нагрузки ТБ: «Статус АП» -> множитель. Другие статусы в нагрузку не входят.
+LOAD_COEF = {'проверка': 1.0, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1.0}
+# порядок статусов в списке выбора; неизвестные — после них по алфавиту
+STATUS_ORDER = ('подготовка', 'проверка', 'в работе', 'оценка', 'реализация', 'завершено', 'отмена')
+
+
+def _norm(v):
+    return re.sub(r'\s+', ' ', str(v if v is not None else '')).strip().lower().replace('ё', 'е')
+
+
+def norm_name(v):
+    s = _norm(v)
+    s = re.sub(r'[«»"“”„\']', '', s)
+    s = re.sub(r'\s+', ' ', s).strip().rstrip('.').strip()
+    return s
+
+
+def _txt(v):
+    if v is None:
+        return ''
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    if isinstance(v, datetime):
+        return v.strftime('%d.%m.%Y')
+    return re.sub(r'[ \t]+', ' ', str(v)).strip()
+
+
+def _num(v):
+    if v is None or v == '':
+        return None
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip().replace('\xa0', '').replace(' ', '').replace(',', '.')
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def ensure_columns(db):
+    cols = {r['name'] for r in db.query('PRAGMA table_info(tasks)')}
+    # audit_type обычно добавляет миграция app.py; здесь — на случай старой БД
+    for c, ddl in MAP_COLS + (('audit_type', "TEXT DEFAULT ''"),):
+        if c not in cols:
+            db.exec('ALTER TABLE tasks ADD COLUMN %s %s' % (c, ddl))
+            print('[INIT] tasks.%s добавлено' % c)
+    # «Статус АП» из прежних загрузок: «отмена» и «Отмена» — один статус
+    fix = [(canon_status(r['map_status']), r['id']) for r in db.query("SELECT id, map_status FROM tasks WHERE map_status<>''")
+           if canon_status(r['map_status']) != r['map_status']]
+    if fix:
+        with db.transaction() as tx:
+            for v, tid in fix:
+                tx.exec('UPDATE tasks SET map_status=? WHERE id=?', (v, tid))
+        print('[INIT] «Статус АП» приведён к единой записи у %d проверок' % len(fix))
+    # список статусов для выбора: при первом запуске берётся из уже загруженных проверок
+    if db.get_setting(STATUSES_KEY) is None:
+        remember_statuses(db, [r['map_status'] for r in db.query("SELECT DISTINCT map_status FROM tasks WHERE map_status<>''")])
+
+
+def canon_status(v):
+    """Единая запись статуса: лишние пробелы убраны, «отмена» -> «Отмена» (строчная первая буква -> прописная)."""
+    s = re.sub(r'\s+', ' ', str(v if v is not None else '')).strip()
+    return s[:1].upper() + s[1:] if s[:1].islower() else s
+
+
+def _status_rank(v):
+    k = _norm(v)
+    return (STATUS_ORDER.index(k), '') if k in STATUS_ORDER else (len(STATUS_ORDER), k)
+
+
+STATUSES_KEY = 'audit_map.statuses'   # settings: все статусы АП, встречавшиеся в загруженных файлах карты
+
+
+def _saved_statuses(db):
+    try:
+        v = json.loads(db.get_setting(STATUSES_KEY) or '[]')
+        return [canon_status(x) for x in v if canon_status(x)] if isinstance(v, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def remember_statuses(db, vals):
+    """Добавляет статусы файла в список выбора. Список только растёт: статус не пропадает,
+    когда его сменили у последней проверки, иначе вернуть прежнее значение было бы нельзя."""
+    seen = {_norm(x): x for x in _saved_statuses(db)}
+    n = len(seen)
+    for v in vals:
+        v = canon_status(v)
+        if v:
+            seen.setdefault(_norm(v), v)
+    if len(seen) != n or db.get_setting(STATUSES_KEY) is None:
+        db.set_setting(STATUSES_KEY, json.dumps(sorted(seen.values(), key=_status_rank), ensure_ascii=False))
+
+
+def statuses(db):
+    """Статусы АП, которые можно выбрать: все, что приходили из файлов карты (settings),
+    плюс те, что сейчас есть у проверок."""
+    seen = {}
+    for v in _saved_statuses(db):
+        seen.setdefault(_norm(v), v)
+    for r in db.query("SELECT DISTINCT map_status FROM tasks WHERE map_status<>''"):
+        v = canon_status(r['map_status'])
+        seen.setdefault(_norm(v), v)
+    return sorted(seen.values(), key=_status_rank)
+
+
+def load_coef(status):
+    return LOAD_COEF.get(_norm(status), 0.0)
+
+
+def scores_of(js):
+    """map_scores_json -> {банк: число}; битый JSON — пусто."""
+    try:
+        o = json.loads(js) if js else {}
+    except (TypeError, ValueError):
+        return {}
+    return {str(b): float(x) for b, x in (o.items() if isinstance(o, dict) else ())
+            if isinstance(x, (int, float)) and not isinstance(x, bool) and x}
+
+
+def calc_load(db):
+    """Нагрузка ТБ по карте проверок, как формулы листа «Вовлечённость и загрузка ТБ.ПР»:
+      общая[банк]        = Σ «Загрузка ТБ»[банк] × коэффициент статуса АП по всем проверкам;
+      руководитель[банк] = то же только по проверкам, где банк — руководитель (lead_department,
+                           если пусто — первый банк из «Отв. ТБ» файла);
+      участник = общая − руководитель.
+    -> {'lead': {банк: x}, 'total': {банк: x}, 'tasks': число учтённых проверок}"""
+    deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
+    lead, total, n, items = {}, {}, 0, []
+    for r in db.query("SELECT id, name, lead_department, map_lead_tb, map_status, map_scores_json FROM tasks "
+                      "WHERE map_scores_json<>'' AND map_status<>''"):
+        k = load_coef(r['map_status'])
+        sc = scores_of(r['map_scores_json'])
+        if not k or not sc:
+            continue
+        n += 1
+        lb = deps.get(r['lead_department'] or '') or ''
+        if not lb:
+            ab, _rest = split_banks(r['map_lead_tb'])
+            lb = ab[0] if ab else ''
+        for b, x in sc.items():
+            total[b] = total.get(b, 0.0) + x * k
+            if b == lb:
+                lead[b] = lead.get(b, 0.0) + x * k
+        # v1.17: слагаемые формулы — для окна истории графика
+        items.append({'id': r['id'], 'name': r['name'] or '', 'status': r['map_status'], 'k': k, 'lead': lb, 'scores': sc})
+    return {'lead': lead, 'total': total, 'tasks': n, 'items': items}
+
+
+def split_banks(text):
+    """«ПБ, ЦЧБ / ВВБ. СЗБ и УБ» -> ['ПБ','ЦЧБ','ВВБ','СЗБ','УБ'] (только известные аббревиатуры) и остаток."""
+    known, rest = [], []
+    for p in re.split(r'[,;/.\n]+|\s+и\s+', str(text or '')):
+        p = p.strip().upper()
+        if not p:
+            continue
+        if p in BANKS:
+            if p not in known:
+                known.append(p)
+        else:
+            rest.append(p)
+    return known, rest
+
+
+# ---------------- чтение файла ----------------
+def read_rows(raw):
+    """bytes xlsx -> (rows: list[dict], warnings). ValueError — если лист/шапка не найдены."""
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    except Exception as e:
+        raise ValueError('Не удалось открыть файл как .xlsx (%s)' % type(e).__name__)
+    try:
+        ws = None
+        for sn in wb.sheetnames:
+            if _norm(sn) == _norm(SHEET):
+                ws = wb[sn]
+                break
+        if ws is None:
+            raise ValueError('В файле нет листа «%s»' % SHEET)
+        it = ws.iter_rows(values_only=True)
+        head, hidx = None, 0
+        for i, r in enumerate(it):
+            if i > 15:
+                break
+            if any(_norm(c).startswith('наименование ап') for c in (r or ())):
+                head, hidx = list(r), i
+                break
+        if head is None:
+            raise ValueError('На листе «%s» не найдена шапка со столбцом «Наименование АП»' % SHEET)
+        cmap, banks = {}, {}
+        for j, c in enumerate(head):
+            h = _norm(c)
+            if not h:
+                continue
+            up = str(c).strip().upper()
+            if up in BANKS:
+                banks[up] = j
+                continue
+            for pref, key in HEADERS:
+                if h.startswith(pref) and key not in cmap:
+                    cmap[key] = j
+                    break
+        rows, warns = [], []
+        for n, r in enumerate(it, start=hidx + 2):
+            r = list(r or ())
+            g = lambda k: r[cmap[k]] if k in cmap and cmap[k] < len(r) else None
+            name = _txt(g('name'))
+            if not name:
+                if any(_txt(x) for x in r):
+                    warns.append('Строка %d: нет «Наименование АП», пропущена' % n)
+                continue
+            if len(rows) >= MAX_ROWS:
+                raise ValueError('Слишком много строк (больше %d)' % MAX_ROWS)
+            scores = {}
+            for b, j in banks.items():
+                v = r[j] if j < len(r) else None
+                x = _num(v)
+                if x is None and _txt(v):
+                    warns.append('Строка %d, %s: «%s» не число, балл не учтён' % (n, b, _txt(v)))
+                if x:
+                    scores[b] = x
+            rows.append({'row': n, 'no': _txt(g('no')), 'direction': _txt(g('direction')),
+                         'activity': _txt(g('activity')), 'pocket': _txt(g('pocket')),
+                         'responsible': _txt(g('responsible')), 'name': name[:200],
+                         'status': canon_status(_txt(g('status'))), 'lead': _txt(g('lead')),
+                         'participants': _txt(g('participants')), 'plan_end': _txt(g('plan_end')),
+                         'scores': scores})
+        if not rows:
+            raise ValueError('На листе «%s» нет строк с проверками' % SHEET)
+        return rows, warns
+    finally:
+        wb.close()
+
+
+# ---------------- план ----------------
+def _direction(v):
+    s = _norm(v)
+    if s.startswith('к'):
+        return 'корпоративная'
+    if s.startswith('р'):
+        return 'розничная'
+    return ''
+
+
+def _pocket(v):
+    s = _txt(v)
+    return '' if _norm(s) in ('вне кармана', '-', '—', '') else s[:200]
+
+
+def _status(v):
+    s = _norm(v)
+    if s in STATUS_DONE:
+        return 'done'
+    if s in STATUS_CANCEL:
+        return 'cancelled'
+    return 'active'
+
+
+def map_key(name, pocket):
+    return norm_name(name) + '|' + norm_name(_pocket(pocket))
+
+
+def build_plan(db, rows):
+    ensure_columns(db)
+    tasks = db.query('SELECT * FROM tasks')
+    tdeps = {}
+    for r in db.query('SELECT task_id, department_id FROM task_departments'):
+        tdeps.setdefault(r['task_id'], set()).add(r['department_id'])
+    bank_id = tb_banks.bank_ids(db)
+    _dep_ids = {d['id'] for d in db.query('SELECT id FROM departments')}
+    new_banks = []
+    by_key, by_name_pocket, by_name = {}, {}, {}
+    for t in tasks:
+        if t.get('map_key'):
+            by_key.setdefault(t['map_key'], []).append(t)
+        nn = norm_name(t.get('name'))
+        by_name_pocket.setdefault((nn, norm_name(t.get('pocket'))), []).append(t)
+        by_name.setdefault(nn, []).append(t)
+    file_names = {}
+    for r in rows:
+        file_names[norm_name(r['name'])] = file_names.get(norm_name(r['name']), 0) + 1
+    used, items, warns = set(), [], []
+    seen_keys = {}
+    for r in rows:
+        key = map_key(r['name'], r['pocket'])
+        if key in seen_keys:
+            warns.append('Строка %d повторяет строку %d (то же наименование и карман), пропущена'
+                         % (r['row'], seen_keys[key]))
+            continue
+        seen_keys[key] = r['row']
+        nn = norm_name(r['name'])
+        cand = [t for t in by_key.get(key, []) if t['id'] not in used]
+        how = 'ключ прошлой загрузки'
+        if not cand:
+            cand = [t for t in by_name_pocket.get((nn, norm_name(_pocket(r['pocket']))), []) if t['id'] not in used]
+            how = 'наименование и карман'
+        if not cand and file_names.get(nn) == 1:
+            c2 = [t for t in by_name.get(nn, []) if t['id'] not in used and not t.get('map_key')]
+            if len(c2) == 1:
+                cand, how = c2, 'наименование'
+            elif len(c2) > 1:
+                warns.append('Строка %d «%s»: в трекере %d задачи с таким наименованием, создана новая'
+                             % (r['row'], r['name'], len(c2)))
+        task = cand[0] if cand else None
+        if len(cand) > 1:
+            warns.append('Строка %d «%s»: подходит %d задач трекера, взята первая' % (r['row'], r['name'], len(cand)))
+        lead_ab, lead_rest = split_banks(r['lead'])
+        part_ab, part_rest = split_banks(r['participants'])
+        for ab in lead_ab + part_ab:
+            if ab not in bank_id:
+                # банка нет в справочнике: он будет добавлен при загрузке (аббревиатура + полное название)
+                did = tb_banks.new_id(ab, _dep_ids)
+                _dep_ids.add(did)
+                bank_id[ab] = did
+                new_banks.append({'id': did, 'name': ab, 'full_name': tb_banks.FULL.get(ab, '')})
+        for x in lead_rest + part_rest:
+            warns.append('Строка %d: «%s» не распознан как ТБ, остался только текстом' % (r['row'], x))
+        lead_id = bank_id.get(lead_ab[0]) if lead_ab else ''
+        dep_ids = [bank_id[a] for a in ([lead_ab[0]] if lead_ab else []) + part_ab if a in bank_id]
+        audit_type = 'АП' if _norm(r['activity']) in ('ап', 'аудиторская проверка') else ('Другое' if r['activity'] else '')
+        want = {'task_type': _direction(r['direction']), 'pocket': _pocket(r['pocket']),
+                'curator': r['responsible'][:100], 'lead_department': lead_id or '', 'audit_type': audit_type}
+        mp = {'map_no': r['no'][:20], 'map_key': key, 'map_activity': r['activity'][:200],
+              'map_status': r['status'][:100], 'map_lead_tb': r['lead'][:200],
+              'map_participants': r['participants'][:500], 'map_plan_end': r['plan_end'][:50],
+              'map_scores_json': json.dumps(r['scores'], ensure_ascii=False) if r['scores'] else ''}
+        it = {'row': r['row'], 'name': r['name'], 'map': mp}
+        if task is None:
+            it.update(action='create', fields=dict(want, status=_status(r['status'])), add_deps=sorted(set(dep_ids)))
+        else:
+            used.add(task['id'])
+            fill, conflicts = {}, []
+            for f, v in want.items():
+                cur = str(task.get(f) or '').strip()
+                if not v:
+                    continue
+                if not cur or (f == 'curator' and cur == 'нет'):
+                    fill[f] = v
+                elif cur != v:
+                    conflicts.append({'field': f, 'tracker': cur, 'file': v})
+            have = tdeps.get(task['id'], set())
+            add = sorted(set(dep_ids) - have)
+            map_changed = any(str(task.get(k) or '') != str(v) for k, v in mp.items())
+            it.update(action='update' if (fill or add or map_changed) else 'same', task_id=task['id'],
+                      match=how, fields=fill, add_deps=add, conflicts=conflicts)
+        items.append(it)
+    summary = {k: sum(1 for i in items if i['action'] == k) for k in ('create', 'update', 'same')}
+    summary['conflicts'] = sum(len(i.get('conflicts') or []) for i in items)
+    summary['rows'] = len(rows)
+    summary['new_banks'] = len(new_banks)
+    return {'items': items, 'warnings': warns, 'summary': summary, 'new_banks': new_banks}
+
+
+def apply_plan(db, plan, now=None):
+    """Выполняет план в одной транзакции. Возвращает {created: [ids], updated: [ids]}."""
+    now = now or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    created, updated = [], []
+    with db.transaction() as tx:
+        for b in plan.get('new_banks') or []:
+            tb_banks.insert_bank(tx, b['id'], b['name'])
+        for it in plan['items']:
+            mp = dict(it['map'], map_synced_at=now)
+            if it['action'] == 'create':
+                tid = 'map_' + secrets.token_hex(5)
+                f = it['fields']
+                cols = ['id', 'name', 'icon', 'status', 'task_type', 'pocket', 'curator', 'task_kind',
+                        'lead_department', 'audit_type', 'created_at'] + list(mp)
+                vals = [tid, it['name'], '📋', f['status'], f['task_type'], f['pocket'], f['curator'], 'audit',
+                        f['lead_department'], f['audit_type'], now] + list(mp.values())
+                tx.exec('INSERT INTO tasks (%s) VALUES (%s)' % (','.join(cols), ','.join('?' * len(cols))), vals)
+                created.append(tid)
+            elif it['action'] == 'update':
+                tid = it['task_id']
+                sets = dict(it['fields'], **mp)
+                if mp.get('map_status'):  # v1.17: статус трекера следует за «Статусом АП»
+                    sets['status'] = _status(mp['map_status'])
+                tx.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets),
+                        list(sets.values()) + [tid])
+                updated.append(tid)
+            else:
+                continue
+            for d in it['add_deps']:
+                tx.exec('INSERT OR IGNORE INTO task_departments (task_id, department_id, share) VALUES (?,?,100)',
+                        (tid, d))
+    remember_statuses(db, [(it.get('map') or {}).get('map_status') for it in plan['items']])
+    return {'created': created, 'updated': updated, 'new_banks': [b['name'] for b in plan.get('new_banks') or []]}
+
+
+# ---------------- v1.17: баллы участников и связь с «Таблицей текущих проектов» ----------------
+# «Статус АП» -> статус трекера (одна колонка «Статус АП» в карте; статус трекера нужен календарю, статистике и т.п.)
+def tracker_status(map_status):
+    return _status(map_status)
+
+
+# Проверка с таким «Статусом АП» попадает в «Таблицу текущих проектов» (раздел «Рейтинг и загрузка ТБ»).
+IN_RATING = ('реализация', 'завершено')
+# переход в эти статусы требует выставить баллы всем банкам-участникам и заполнить поля строки проектов
+NEEDS_POINTS = IN_RATING
+# столбцы таблицы проектов, которые трекер заполняет сам (ключи — нормализованные заголовки)
+PROJECT_AUTO = ('№', 'название проекта', 'направление', 'карман', 'номер', 'дата обновления')
+PROJECT_REQUIRED = ('квартал', '№ и дата исх.', 'вид проекта', 'инициатива ува по тб?')
+PROJECT_DEFAULT = ('№ и дата исх.', 'Квартал', 'Вид проекта', 'Инициатива УВА по ТБ?', 'Результаты',
+                   'Руководство', 'Технологичность', 'Срочность, объемы', 'Комментарий')
+PROJECT_NUMERIC = ('результаты', 'руководство', 'технологичность', 'срочность, объемы')
+MAX_POINTS = 1000
+
+
+def in_rating(map_status):
+    return _norm(map_status) in IN_RATING
+
+
+def points_of(js):
+    """map_points_json -> {банк: число}; 0 — допустимое значение (банку выставлено 0 баллов)."""
+    try:
+        d = json.loads(js) if js else {}
+    except (ValueError, TypeError):
+        return {}
+    out = {}
+    for b, x in (d.items() if isinstance(d, dict) else ()):
+        if isinstance(x, (int, float)) and not isinstance(x, bool) and x == x:
+            out[str(b)] = float(x)
+    return out
+
+
+def project_of(js):
+    try:
+        d = json.loads(js) if js else {}
+    except (ValueError, TypeError):
+        return {}
+    return {str(k): v for k, v in d.items()} if isinstance(d, dict) else {}
+
+
+def task_banks(db, task_id, row=None):
+    """Банки проверки в порядке справочника: руководитель + участники (task_departments);
+    если в трекере банков нет — из «Отв. ТБ» и «Участники» файла карты."""
+    row = row or db.query_one('SELECT lead_department, map_lead_tb, map_participants FROM tasks WHERE id=?', (task_id,)) or {}
+    deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
+    ids = [r['department_id'] for r in db.query('SELECT department_id FROM task_departments WHERE task_id=?', (task_id,))]
+    if row.get('lead_department'):
+        ids.append(row['lead_department'])
+    got = {deps.get(i) or '' for i in ids} - {''}
+    if not got:
+        for f in ('map_lead_tb', 'map_participants'):
+            got |= set(split_banks(row.get(f) or '')[0])
+    order = list(tb_banks.ABBRS)
+    return sorted(got, key=lambda b: (order.index(b) if b in order else len(order), b))
+
+
+def project_fields(db):
+    """Поля строки «Таблицы текущих проектов», которые вводятся вручную при переходе в «Реализацию»:
+    [{'name', 'required', 'numeric', 'options'}]. Набор — по столбцам таблицы проектов рейтинга
+    (без автоматических и столбцов банков); если таблицы ещё нет — PROJECT_DEFAULT."""
+    try:
+        cols = [r['name'] for r in db.query('SELECT name FROM rating_project_columns ORDER BY pos')]
+    except Exception:
+        cols = []
+    banks = {_norm(b) for b in tb_banks.ABBRS}
+    names = [c for c in cols if _norm(c) not in PROJECT_AUTO and _norm(c) not in banks] or list(PROJECT_DEFAULT)
+    opts = {}
+    try:
+        opts['квартал'] = [r['name'] for r in db.query('SELECT name FROM rating_quarters ORDER BY pos')]
+    except Exception:
+        pass
+    opts['инициатива ува по тб?'] = ['да', 'нет']
+    try:
+        pos = {_norm(r['name']): r['pos'] for r in db.query('SELECT pos, name FROM rating_project_columns')}
+        if 'вид проекта' in pos:
+            seen = {}
+            for r in db.query('SELECT value FROM rating_project_cells WHERE col_pos=?', (pos['вид проекта'],)):
+                try:
+                    v = json.loads(r['value'])
+                except (ValueError, TypeError):
+                    v = None
+                if isinstance(v, str) and v.strip():
+                    seen.setdefault(_norm(v), v.strip())
+            opts['вид проекта'] = sorted(seen.values(), key=lambda x: x.lower())
+    except Exception:
+        pass
+    return [{'name': n, 'required': _norm(n) in PROJECT_REQUIRED, 'numeric': _norm(n) in PROJECT_NUMERIC,
+             'options': opts.get(_norm(n)) or []} for n in names]
+
+
+def _filled(v):
+    return v is not None and not (isinstance(v, str) and not v.strip())
+
+
+def missing_for_rating(db, task_id, points, project, row=None):
+    """Чего не хватает, чтобы проверка попала в таблицу проектов: {'banks': [...], 'fields': [...]}."""
+    banks = task_banks(db, task_id, row)
+    mb = [b for b in banks if b not in points]
+    if not banks:
+        mb = ['—']  # у проверки нет ни одного банка
+    proj = {_norm(k): v for k, v in (project or {}).items()}
+    mf = [f['name'] for f in project_fields(db) if f['required'] and not _filled(proj.get(_norm(f['name'])))]
+    return {'banks': mb, 'fields': mf}
+
+
+def rating_rows(db):
+    """Строки для «Таблицы текущих проектов» по карте: {task_id: {'name', 'eligible', 'values': {заголовок: значение}}}.
+    eligible — «Статус АП» Реализация/Завершено, баллы выставлены всем банкам проверки, обязательные поля заполнены."""
+    out = {}
+    for r in db.query("SELECT id, name, task_type, pocket, lead_department, map_lead_tb, map_participants, map_status, "
+                      "map_points_json, map_project_json FROM tasks WHERE COALESCE(task_kind,'audit')<>'other'"):
+        if not in_rating(r['map_status']):
+            out[r['id']] = {'name': r['name'], 'eligible': False, 'values': {}}
+            continue
+        pts, proj = points_of(r['map_points_json']), project_of(r['map_project_json'])
+        miss = missing_for_rating(db, r['id'], pts, proj, r)
+        vals = {'Название проекта': r['name'] or '',
+                'Направление': 'К' if r['task_type'] == 'корпоративная' else ('Р' if r['task_type'] == 'розничная' else None),
+                'Карман': r['pocket'] or None}
+        for k, v in proj.items():
+            vals[k] = v if _filled(v) else None
+        for b in tb_banks.ABBRS:
+            vals[b] = pts.get(b)
+        out[r['id']] = {'name': r['name'], 'eligible': not miss['banks'] and not miss['fields'], 'values': vals,
+                        'missing': miss}
+    return out

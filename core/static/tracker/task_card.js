@@ -1219,7 +1219,7 @@ window.trkApplyTaskLockState = function(task){
     }
     if (histBtn) histBtn.style.display = hasId ? 'inline-flex' : 'none';
     var lockHint = isPlanning ? '' : 'Редактирование закрыто: проверка не в статусе «Планирование»' + (canExtend ? '. Для сдвига сроков используйте ⏳ в карточке просмотра' : '');
-    ['task_name', 'task_description', 'task_folder', 'task_curator', 'task_type', 'task_pocket', 'task_start_date', 'task_deadline', 'task_load_coef', 'task_lead_department', 'task_lead_employee'].forEach(function(fid){
+    ['task_name', 'task_km', 'task_audit_type', 'task_folder', 'task_curator', 'task_type', 'task_pocket', 'task_start_date', 'task_deadline', 'task_load_coef', 'task_lead_department', 'task_lead_employee'].forEach(function(fid){
         var el = document.getElementById(fid);
         if (!el) return;
         el.disabled = !isPlanning;
@@ -1240,7 +1240,9 @@ function _fillTaskModal(task){
     _s('task_icon', icon);
     var prev = document.getElementById('taskIconPreview');
     if (prev) prev.textContent = icon;
-    _s('task_description', task.description || '');
+    _s('task_km', task.km || '');
+    _s('task_audit_type', task.audit_type || '');
+    _s('task_final_doc_no', task.final_doc_no || '');
     _s('task_folder', task.folder || '');
     _s('task_curator', task.curator || '');
     _s('task_status', task.status || 'planning');

@@ -633,17 +633,17 @@ def _page_html():
 <script src="/static/plugin_theme.js"></script>
 <style>
 * { box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; padding: 16px; font-size: 14px; background: var(--pg-bg, #0f0f0f); background-attachment: fixed; color: var(--pg-text, #e8e8e8); min-height: 100vh; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; padding: 16px; font-size: 14px; background: var(--pg-bg, #0f0f0f); background-attachment: fixed; color: var(--pg-text, var(--uix-ededed, #e8e8e8)); min-height: 100vh; }
 .w { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
-.head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22)); border-radius: 14px; }
-.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, #f5d76e); }
+.head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22))); border-radius: 14px; }
+.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
 .back { color: var(--pg-desc, #c8c8c8); text-decoration: none; padding: 6px 14px; border: 1px solid var(--pg-card-border); border-radius: 20px; font-size: 0.85rem; }
 .back:hover { background: var(--pg-accent-bg); color: var(--pg-accent); border-color: var(--pg-accent); }
 .version-banner { padding: 20px 24px; background: var(--pg-card-bg); border: 1px solid var(--pg-card-border); border-radius: 16px; display: grid; grid-template-columns: auto 1fr auto auto; gap: 20px; align-items: center; }
-.version-banner.ok { border-left: 5px solid var(--pg-ok, #58d68d); }
+.version-banner.ok { border-left: 5px solid var(--pg-ok, var(--uix-4cc46f, #58d68d)); }
 .version-banner.warn { border-left: 5px solid var(--pg-warn, #f7dc6f); }
-.version-banner.err { border-left: 5px solid var(--pg-err, #ec7063); }
-.version-banner.info { border-left: 5px solid var(--pg-info, #6dc2f0); }
+.version-banner.err { border-left: 5px solid var(--pg-err, var(--uix-f0625f, #ec7063)); }
+.version-banner.info { border-left: 5px solid var(--pg-info, var(--uix-c9f1a0, #6dc2f0)); }
 .vb-icon { font-size: 2.4rem; line-height: 1; }
 .vb-title { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.9px; color: var(--pg-meta); font-weight: 800; }
 .vb-sub { font-size: 1rem; color: var(--pg-text); margin-top: 4px; font-weight: 600; }
@@ -682,8 +682,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .btn-primary { background: linear-gradient(135deg, var(--pg-accent), var(--pg-accent-2)); color: #0a0a0a; }
 .btn-secondary { background: transparent; border: 1px solid var(--pg-card-border); color: var(--pg-desc); }
 .btn-secondary:hover:not(:disabled) { border-color: var(--pg-accent); color: var(--pg-accent); }
-.btn-danger { background: rgba(231,76,60,0.15); border: 1px solid rgba(231,76,60,0.4); color: var(--pg-err); padding: 4px 10px; font-size: 0.75rem; }
-.btn-danger:hover:not(:disabled) { background: rgba(231,76,60,0.25); border-color: var(--pg-err); }
+.btn-danger { background: var(--uix-ra-229-57-53-0p15, rgba(231,76,60,0.15)); border: 1px solid var(--uix-ra-229-57-53-0p4, rgba(231,76,60,0.4)); color: var(--pg-err); padding: 4px 10px; font-size: 0.75rem; }
+.btn-danger:hover:not(:disabled) { background: var(--uix-ra-229-57-53-0p25, rgba(231,76,60,0.25)); border-color: var(--pg-err); }
 .patch-row { display: grid; grid-template-columns: 24px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; background: var(--pg-inner-bg); border-radius: 8px; margin-bottom: 4px; border-left: 3px solid var(--pg-meta); font-size: 0.83rem; }
 .patch-row.ok { border-left-color: var(--pg-ok); }
 .patch-row.err { border-left-color: var(--pg-err); }
@@ -695,7 +695,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .patch-row .err-msg { font-size: 0.72rem; color: var(--pg-err); margin-top: 2px; word-break: break-word; }
 .patch-row .warn-msg { font-size: 0.72rem; color: var(--pg-warn); margin-top: 2px; word-break: break-word; }
 .log-box { margin-top: 10px; padding: 10px 12px; background: #0a0a0a; border-radius: 8px; font-family: monospace; font-size: 0.75rem; color: #c8c8c8; max-height: 260px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--pg-card-border-soft); }
-body.trk-theme-light .log-box { background: #f7f9fa; color: #212121; }
+body.trk-theme-light .log-box { background: #f7f9fa; color: var(--uix-141414, #212121); }
 .log-label { font-size: 0.7rem; text-transform: uppercase; color: var(--pg-meta); font-weight: 700; margin-top: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 table th { text-align: left; padding: 6px 8px; font-size: 0.66rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; color: var(--pg-meta); border-bottom: 1px solid var(--pg-card-border-soft); white-space: nowrap; }
@@ -879,7 +879,7 @@ function renderCheck(data){
     html += '</div>';
     var skipped = data.skipped_files || [];
     if (skipped.length) {
-        html += '<div style="margin:8px 0;padding:8px 10px;background:rgba(231,76,60,0.08);border-left:3px solid var(--pg-err);border-radius:8px;">'
+        html += '<div style="margin:8px 0;padding:8px 10px;background:var(--uix-ra-229-57-53-0p08, rgba(231,76,60,0.08));border-left:3px solid var(--pg-err);border-radius:8px;">'
              + '<div style="font-size:0.75rem;font-weight:800;color:var(--pg-err);text-transform:uppercase;letter-spacing:0.6px;margin-bottom:6px;">⚠ Пропущенные файлы (' + skipped.length + ')</div>';
         skipped.forEach(function(s){
             html += '<div style="font-size:0.78rem;color:var(--pg-desc);padding:2px 0;word-break:break-word;"><b>' + esc(s.file) + '</b> — ' + esc(s.reason) + '</div>';

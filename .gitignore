@@ -5,3 +5,6 @@ core/patch_backups/
 tools/wheels/
 task_tracker.db
 task_tracker.db-journal
+core/uploads/
+_update/
+core/release.json

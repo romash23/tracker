@@ -199,7 +199,7 @@ function fmtVal(v){if(Array.isArray(v))return v.length?v.join(', '):'—';return
 function fmtChange(key,ch){
     var labels={status:'Статус',deadline:'Дедлайн',start_date:'Начало',completed_at:'Завершено',tags:'Теги',assignees:'Исполнители',department_ids:'Отделы',name:'Название'};
     var lbl=labels[key]||key;
-    return '<b>'+lbl+'</b>: <span style="color:#ec7063;">'+esc(fmtVal(ch.old))+'</span> → <span style="color:#58d68d;">'+esc(fmtVal(ch.new))+'</span>';
+    return '<b>'+lbl+'</b>: <span style="color:var(--uix-f0625f, #ec7063);">'+esc(fmtVal(ch.old))+'</span> → <span style="color:var(--uix-4cc46f, #58d68d);">'+esc(fmtVal(ch.new))+'</span>';
 }
 function render(items){
     if(!items.length)return '<div class="tah-empty">Изменений пока нет</div>';

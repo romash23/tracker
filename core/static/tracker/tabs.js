@@ -572,7 +572,7 @@ setTimeout(buildGanttTab, 1500);
     /* локально обновим state, чтобы «возможное число» пересчиталось мгновенно */
     if (dir === 'retail') dep.expert_coef_retail = val; else dep.expert_coef_corp = val;
     var payload = {
-      id: dep.id, name: dep.name, color: dep.color || '#00897b',
+      id: dep.id, name: dep.name, color: dep.color || (window.uiC||String)('#00897b','#1c4415'),
       head_employee_id: dep.head_employee_id || '',
       headcount_retail: (dep.headcount_retail===undefined?null:dep.headcount_retail),
       headcount_corp: (dep.headcount_corp===undefined?null:dep.headcount_corp),
@@ -768,7 +768,7 @@ function bindBankStats(wa){
   });
 }
 function bankColor(bank){
-  return (bank && bank.color) || '#60a5fa';
+  return (bank && bank.color) || (window.uiC||String)('#60a5fa','#c9f1a0');
 }
 function escapeAttr(s){
   return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -1196,14 +1196,14 @@ function renderBankStatsPanel(bank){
         'оценка_тб': 0.0
     };
     var STAGE_COLORS = {
-        'подготовка':'#5dade2',
-        'проверка_нжя':'#48c9b0',
-        'проверка_соглЦА':'#58d68d',
-        'ос_проф':'#f4d03f',
-        'реализация_возражения':'#eb984e',
+        'подготовка':(window.uiC||String)('#5dade2','#c9f1a0'),
+        'проверка_нжя':(window.uiC||String)('#48c9b0','#6fa84a'),
+        'проверка_соглЦА':(window.uiC||String)('#58d68d','#4cc46f'),
+        'ос_проф':(window.uiC||String)('#f4d03f','#b5eb7b'),
+        'реализация_возражения':(window.uiC||String)('#eb984e','#f26a35'),
         'реализация_согласования':'#e59866',
         'запас':'#af7ac5',
-        'оценка_тб':'#ec7063'
+        'оценка_тб':(window.uiC||String)('#ec7063','#f0625f')
     };
     var PLAN_TYPE_MAP = { retail:'розничная', corp:'корпоративная' };
 
@@ -1932,7 +1932,7 @@ function renderBankStatsPanel(bank){
                 var x0 = pctX(s.start);
                 var x1 = pctX(s.end || addDaysISO(s.start, 1));
                 var w = Math.max(1.5, x1 - x0);
-                var col = STAGE_COLORS[s.key] || '#48c9b0';
+                var col = STAGE_COLORS[s.key] || (window.uiC||String)('#48c9b0','#6fa84a');
                 var isDefault = (s.key === DASH_STAGE_KEY_DEFAULT);
                 var tip = stageLabel(s.key) + ': ' + s.start + ' → ' + (s.end || s.start) + ' (вес ' + fmtNum(s.weight) + ')';
                 return '<div class="dash-seg' + (isDefault ? ' dash-seg-lead' : '') + '" data-idx="' + idx + '" title="' + escapeHtml(tip) + '" style="left:' + x0 + '%;width:' + w + '%;background:' + escapeHtml(col) + '">'
@@ -1980,7 +1980,7 @@ function renderBankStatsPanel(bank){
         var stageChips = '<div class="dash-stage-chips"><span class="dash-bank-chips-lbl">\u042d\u0442\u0430\u043f\u044b \u0432 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 (\u043a\u043b\u0438\u043a \u2014 \u0432\u043a\u043b/\u0432\u044b\u043a\u043b):</span>'
             + STAGE_ORDER.map(function(k){
                 var on = !!existing[k];
-                var col = STAGE_COLORS[k] || '#48c9b0';
+                var col = STAGE_COLORS[k] || (window.uiC||String)('#48c9b0','#6fa84a');
                 var isDefault = (k === DASH_STAGE_KEY_DEFAULT);
                 var style = on ? ('style="background:' + col + ';border-color:' + col + ';color:#fff"') : '';
                 return '<button class="dash-stage-chip' + (on ? ' on' : '') + (isDefault ? ' is-default' : '') + '" type="button" data-toggle-stage="' + escapeHtml(k) + '" data-lane="' + laneIdx + '" ' + style + ' title="' + escapeHtml(stageLabel(k) + (isDefault ? ' (\u0431\u0430\u0437\u043e\u0432\u044b\u0439, \u043d\u0435\u043b\u044c\u0437\u044f \u0432\u044b\u043a\u043b\u044e\u0447\u0438\u0442\u044c)' : '') + ' \u00b7 \u0432\u0435\u0441 ' + stageWeight(k)) + '">' + escapeHtml(stageLabel(k)) + '</button>';
@@ -2922,14 +2922,14 @@ function renderBankStatsPanel(bank){
         'оценка_тб': 0.0
     };
     var STAGE_COLORS = {
-        'подготовка':'#5dade2',
-        'проверка_нжя':'#48c9b0',
-        'проверка_соглЦА':'#58d68d',
-        'ос_проф':'#f4d03f',
-        'реализация_возражения':'#eb984e',
+        'подготовка':(window.uiC||String)('#5dade2','#c9f1a0'),
+        'проверка_нжя':(window.uiC||String)('#48c9b0','#6fa84a'),
+        'проверка_соглЦА':(window.uiC||String)('#58d68d','#4cc46f'),
+        'ос_проф':(window.uiC||String)('#f4d03f','#b5eb7b'),
+        'реализация_возражения':(window.uiC||String)('#eb984e','#f26a35'),
         'реализация_согласования':'#e59866',
         'запас':'#af7ac5',
-        'оценка_тб':'#ec7063'
+        'оценка_тб':(window.uiC||String)('#ec7063','#f0625f')
     };
     var PLAN_TYPE_MAP = { retail:'розничная', corp:'корпоративная' };
 
@@ -3714,7 +3714,7 @@ function renderBankStatsPanel(bank){
                 var x0 = Math.max(0, Math.min(100,pctX(s.start)));
                 var x1 = Math.max(0, Math.min(100,pctX(addDaysISO(s.end||s.start,1))));
                 var w = Math.max(0, x1 - x0);
-                var col = STAGE_COLORS[s.key] || '#48c9b0';
+                var col = STAGE_COLORS[s.key] || (window.uiC||String)('#48c9b0','#6fa84a');
                 var isDefault = (s.key === DASH_STAGE_KEY_DEFAULT);
                 var p27Prelim = !d.id || !d.status || d.status === 'planning';
                 var tip = stageLabel(s.key) + ': ' + s.start + ' → ' + (s.end || s.start) + ' (вес ' + fmtNum(s.weight) + ')';
@@ -3740,7 +3740,7 @@ function renderBankStatsPanel(bank){
                 var x0 = Math.max(0, Math.min(100, pctX(s.start)));
                 var x1 = Math.max(0, Math.min(100, pctX(addDaysISO(se, 1))));
                 if (x1 <= x0) return '';
-                var col = STAGE_COLORS[s.key] || '#94a3b8';
+                var col = STAGE_COLORS[s.key] || (window.uiC||String)('#94a3b8','#a0a0a0');
                 var lab = (firstLab ? '2026 · ' : '') + (s.key ? p27StageShort(s.key) : (cy.draft.name || ''));
                 firstLab = false;
                 var tip = 'Переходящая из 2026: «' + (cy.draft.name || 'Проверка') + '»' + (s.key ? ' · ' + stageLabel(s.key) : '') + ': ' + s.start + ' → ' + se + (cy.task.status === 'done' ? ' · завершена' : '') + ' · в план 2027 не входит';
@@ -3783,7 +3783,7 @@ function renderBankStatsPanel(bank){
         var stageChips = '<div class="dash-stage-chips"><span class="dash-bank-chips-lbl" title="Клик по этапу — включить/выключить">Этапы:</span>'
             + STAGE_ORDER.map(function(k){
                 var on = !!existing[k];
-                var col = STAGE_COLORS[k] || '#48c9b0';
+                var col = STAGE_COLORS[k] || (window.uiC||String)('#48c9b0','#6fa84a');
                 var isDefault = (k === DASH_STAGE_KEY_DEFAULT);
                 var style = on ? ('style="background:' + col + ';border-color:' + col + ';color:#fff"') : '';
                 return '<button class="dash-stage-chip' + (on ? ' on' : '') + (isDefault ? ' is-default' : '') + '" type="button" data-toggle-stage="' + escapeHtml(k) + '" data-lane="' + laneIdx + '" ' + style + ' title="' + escapeHtml(stageLabel(k) + (isDefault ? ' (\u0431\u0430\u0437\u043e\u0432\u044b\u0439, \u043d\u0435\u043b\u044c\u0437\u044f \u0432\u044b\u043a\u043b\u044e\u0447\u0438\u0442\u044c)' : '') + ' \u00b7 \u0432\u0435\u0441 ' + stageWeight(k)) + '">' + escapeHtml(p27StageShort(k)) + '</button>';

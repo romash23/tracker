@@ -1,0 +1,311 @@
+/* ui_skin.css — формы и раскладка стиля «Новый» (см. core/static/UI_SPEC.md).
+   Подключается последним в base.html. Каждый селектор ограничен :where(html[data-ui-skin="new"]),
+   поэтому в стиле «Прежний» файл ничего не меняет. :where() не добавляет специфичности, и правила
+   перекрывают app.css так же, как без ограничения. Цвета только из var(--ui-*) (ui_skin_tokens.css). */
+
+@font-face {
+    font-family: "Manrope";
+    src: url("fonts/Manrope-Variable.ttf") format("truetype");
+    font-weight: 200 800;
+    font-style: normal;
+    font-display: swap;
+}
+
+/* ---------- Токены оформления (общие для обеих тем) ---------- */
+:root:where([data-ui-skin="new"]),
+:where(html[data-ui-skin="new"]) body.trk-theme-light {
+    --ui-font: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    --ui-radius-shell: 24px;
+    --ui-radius-card: 18px;
+    --ui-radius-inner: 12px;
+    --ui-radius-pill: 999px;
+    --trk-radius: var(--ui-radius-card);
+    --trk-bg: var(--ui-bg);
+    --trk-shadow: none;
+    --trk-btn-grad: var(--ui-accent);
+    --trk-card-border: var(--ui-border);
+    --trk-input-border: var(--ui-border);
+    --trk-border-strong: var(--ui-border);
+    --trk-border-medium: var(--ui-border);
+    --trk-border-soft: var(--ui-divider);
+    --trk-filter-color: var(--ui-text-2);
+    --trk-filter-active: var(--ui-text);
+    --trk-filter-active-bg: var(--ui-lime);
+    --trk-input-focus: var(--ui-accent);
+}
+:root:where([data-ui-skin="new"]) {
+    --trk-panel-bg: var(--ui-surface);
+    --trk-glass-bg: var(--ui-bg);
+    --trk-card-bg: var(--ui-surface-2);
+    --trk-input-bg: var(--ui-surface-2);
+    --trk-modal-bg: var(--ui-surface);
+    --trk-hover-row: rgba(255,255,255,0.03);
+    --trk-btn-text: var(--ui-on-lime);
+}
+:where(html[data-ui-skin="new"]) body.trk-theme-light {
+    --trk-panel-bg: var(--ui-surface);
+    --trk-glass-bg: var(--ui-bg);
+    --trk-card-bg: #f7f7f7;
+    --trk-input-bg: var(--ui-surface);
+    --trk-modal-bg: var(--ui-surface);
+    --trk-hover-row: #f7f7f7;
+    --trk-btn-text: var(--ui-lime);
+}
+
+/* ---------- Основа ---------- */
+:where(html[data-ui-skin="new"]) body,
+:where(html[data-ui-skin="new"]) body.trk-theme-dark,
+:where(html[data-ui-skin="new"]) body.trk-theme-light {
+    font-family: var(--ui-font);
+    background: var(--ui-bg) !important;
+    color: var(--ui-text);
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "tnum" 1;
+}
+
+/* ---------- Шапка: без подложки, лежит на фоне страницы ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-header {
+    background: var(--ui-bg);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    border: none; box-shadow: none;
+    border-radius: 0;
+    padding: 12px 4px;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-title {
+    background: none;
+    -webkit-text-fill-color: var(--ui-text);
+    color: var(--ui-text);
+    font-weight: 600;
+    letter-spacing: -0.2px;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-header :is(.theme-toggle-btn, .mask-toggle-btn, .user-chip) {
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--ui-radius-pill);
+    color: var(--ui-text);
+    box-shadow: none;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-header :is(.theme-toggle-btn, .mask-toggle-btn, .user-chip):hover {
+    background: var(--ui-surface-2);
+    border-color: var(--ui-border);
+    color: var(--ui-text);
+    transform: none;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .user-avatar {
+    background: var(--ui-lime);
+    color: var(--ui-forest);
+    border-radius: 50%;
+    box-shadow: none;
+    font-weight: 700;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .trk-bell-cnt {
+    background: var(--ui-err);
+    color: #ffffff;
+    box-shadow: none;
+}
+
+/* ---------- Вкладки: активная — лаймовая pill, остальные — текст ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-tabs {
+    background: var(--ui-bg);
+    border: none; box-shadow: none;
+    border-radius: 0;
+    padding: 4px 0 8px;
+    gap: 6px;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-tab {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--ui-radius-pill);
+    color: var(--ui-text-2);
+    font-weight: 500;
+    box-shadow: none;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-tab:hover {
+    color: var(--ui-text);
+    background: var(--ui-surface);
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-tab.active {
+    background: var(--ui-lime);
+    border-color: var(--ui-lime);
+    color: var(--ui-on-lime);
+    box-shadow: none;
+    font-weight: 600;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-tab-dropdown,
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .user-dropdown {
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-border);
+    border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.12);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) :is(.tracker-tab-drop-item, .ud-item) {
+    border-radius: var(--ui-radius-inner);
+    color: var(--ui-text);
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) :is(.tracker-tab-drop-item, .ud-item):hover {
+    background: var(--ui-surface-2);
+    color: var(--ui-text);
+}
+
+/* ---------- Панели разделов: белая карточка без рамки и тени ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tracker-panel {
+    background: var(--ui-surface);
+    border: none;
+    box-shadow: none;
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    border-radius: var(--ui-radius-shell);
+    padding: 20px;
+}
+
+/* ---------- Кнопки: pill, плоская заливка ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn {
+    border-radius: var(--ui-radius-pill);
+    font-weight: 600;
+    box-shadow: none;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-primary {
+    background: var(--ui-accent);
+    color: var(--trk-btn-text);
+    border: 1px solid var(--ui-accent);
+    box-shadow: none;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-primary:hover { transform: none; filter: brightness(1.08); }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-secondary {
+    background: var(--ui-surface);
+    color: var(--ui-text);
+    border: 1px solid var(--ui-border);
+}
+:where(html[data-ui-skin="new"]) body.trk-theme-light .btn-secondary { border-color: var(--ui-forest); }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-secondary:hover {
+    background: var(--ui-surface-2);
+    color: var(--ui-text);
+    border-color: var(--ui-text-3);
+}
+
+/* ---------- Поля ввода ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) :is(.form-group input, .form-group select, .form-group textarea, .form-control, .login-label input, .login-label select) {
+    border-radius: var(--ui-radius-inner);
+    border-color: var(--ui-border);
+    background: var(--trk-input-bg);
+    color: var(--ui-text);
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) :is(.form-group input, .form-group select, .form-group textarea, .form-control):focus {
+    border-color: var(--ui-accent);
+    box-shadow: 0 0 0 3px rgba(181,235,123,0.35);
+}
+
+/* ---------- Сегментированные переключатели: серая pill-дорожка, активный сегмент — белый ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .segmented,
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-seg {
+    background: var(--ui-surface-2);
+    border: none;
+    border-radius: var(--ui-radius-pill);
+    padding: 3px;
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .segmented button,
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-seg-btn {
+    border-radius: var(--ui-radius-pill);
+    border: 1px solid transparent;
+    color: var(--ui-text-2);
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-seg-btn + .btn-seg-btn { border-left: 1px solid transparent; }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .segmented button.active,
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .btn-seg-btn.active {
+    background: var(--ui-surface);
+    border-color: var(--ui-border);
+    color: var(--ui-text);
+    box-shadow: none;
+}
+:where(html[data-ui-skin="new"]) body.trk-theme-dark .segmented button.active,
+:where(html[data-ui-skin="new"]) body.trk-theme-dark .btn-seg-btn.active { background: var(--ui-track); }
+
+/* ---------- Навигация по периодам ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) :is(.cal-nav-btn, .period-arrow-btn) { border-radius: var(--ui-radius-pill); }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) :is(.cal-nav-btn, .period-arrow-btn):hover {
+    background: var(--ui-surface-2);
+    color: var(--ui-text);
+}
+
+/* ---------- Модальные окна ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .modal-content {
+    background: var(--ui-surface);
+    border: none;
+    border-radius: var(--ui-radius-shell);
+    box-shadow: 0 24px 64px rgba(0,0,0,0.18);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+}
+
+/* ---------- Рейтинг и загрузка ТБ ---------- */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) #panel-rating .rt-card {
+    background: var(--trk-card-bg);
+    border: none;
+    border-radius: var(--ui-radius-card);
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) #panel-rating .rl-total {
+    background: var(--ui-forest);
+    color: var(--ui-lime);
+    border-radius: var(--ui-radius-pill);
+}
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) #panel-rating .rl-stack > .rl-seg:last-child { border-radius: 8px 8px 0 0; }
+
+/* ---------- Полосы прокрутки ---------- */
+:where(html[data-ui-skin="new"]) * { scrollbar-color: var(--ui-text-3) transparent; }
+
+/* ---------- Планирование проверок: тёмная тема (стили блока были только под светлую) ---------- */
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-title,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-table-caption,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-caption { color: var(--ui-text); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-table-scroll { background: var(--ui-surface); border-color: var(--ui-border); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-table th,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-table td,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-table th,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-table td { border-color: var(--ui-border); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-table thead th { background: var(--ui-track); color: var(--ui-text); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-rowhead,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-corner,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-whead { background: var(--ui-surface-2, var(--ui-surface)); color: var(--ui-text-2); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-bankcol:hover { background: var(--ui-track); color: var(--ui-lime); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-coef-row td,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-wrow td { background: var(--ui-surface); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-poss-row td,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-poss { background: transparent; color: var(--ui-lime); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-poss-row td { background: rgba(181,235,123,0.08); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-coef-input { background: var(--ui-track); border-color: var(--ui-border); color: var(--ui-text); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-empty { color: var(--ui-text-3); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-hint,
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-myear { color: var(--ui-text-2); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-red { background: rgba(229,57,53,0.16) !important; color: var(--ui-err); }
+:where(html[data-ui-skin="new"]) body:not(.trk-theme-light) .plan-cal-green { background: rgba(31,163,74,0.18) !important; color: var(--ui-ok, #58d68d); }
+
+/* ---------- Переключатель направления в «Задачах»: светлая тема в акценте палитры ---------- */
+:where(html[data-ui-skin="new"]) body.trk-theme-light .tsk-dir-seg button.active { background: var(--ui-lime); border-color: var(--ui-lime); color: var(--ui-on-lime); }
+
+/* ---------- «Рейтинг и загрузка ТБ»: кнопка загрузки как вторичная кнопка палитры ---------- */
+:where(html[data-ui-skin="new"]) #ratingUploadOpen { background: var(--ui-surface); color: var(--ui-text); border: 1px solid var(--ui-forest); border-radius: var(--ui-radius-pill); }
+:where(html[data-ui-skin="new"]) #ratingUploadOpen:hover { background: var(--ui-lime); color: var(--ui-on-lime); border-color: var(--ui-lime); }
+
+/* ---------- Кнопки раздела «Планирование», FAB, ссылки сброса, бейдж версии ---------- */
+:where(html[data-ui-skin="new"]) .plan-act.plan-act--dash { background: var(--ui-lime); border-color: var(--ui-lime); color: var(--ui-on-lime); box-shadow: none; border-radius: var(--ui-radius-pill); }
+:where(html[data-ui-skin="new"]) .plan-act.plan-act--dash:hover { background: var(--ui-lime-soft); box-shadow: none; }
+:where(html[data-ui-skin="new"]) .plan-act.plan-act--dash.plan-act--p27 { background: var(--ui-text); border-color: var(--ui-text); color: var(--ui-bg); }
+:where(html[data-ui-skin="new"]) .plan-act.plan-act--dash.plan-act--p27:hover { background: var(--ui-text); opacity: .88; box-shadow: none; }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .plan-act.plan-act--pockets { background: transparent; border-color: var(--ui-border); color: var(--ui-text); border-radius: var(--ui-radius-pill); }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .plan-act.plan-act--pockets:hover { background: var(--ui-surface-2); box-shadow: none; }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tsk-fab { background: var(--ui-lime); color: var(--ui-on-lime); border-color: var(--ui-lime); box-shadow: none; }
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .tsk-fab:hover { background: var(--ui-lime-soft); box-shadow: none; }
+:where(html[data-ui-skin="new"]) body .trk-empty-reset,
+:where(html[data-ui-skin="new"]) body .gg-empty a.gg-empty-reset { color: var(--ui-text) !important; font-style: normal; font-weight: 600; border-bottom: 2px solid var(--ui-lime) !important; text-decoration: none; }
+:where(html[data-ui-skin="new"]) .trk-version-badge { font-family: var(--ui-font); }
+
+/* Активная вкладка настроек — как активная вкладка трекера (лайм + тёмный текст) */
+:where(html[data-ui-skin="new"]) :is(body, body.trk-theme-light) .settings-tab.active {
+    background: var(--ui-lime);
+    border-color: var(--ui-lime);
+    color: var(--ui-on-lime);
+    box-shadow: none;
+}
+
+/* ---------- Отличия формы, которые раньше были прямо в rating.py ---------- */
+:where(html[data-ui-skin="new"]) #panel-rating .rt-bar { border-radius: 0 999px 999px 0; }
+:where(html[data-ui-skin="new"]) #panel-rating .rl-seg { font-size: 12px; font-weight: 700; }

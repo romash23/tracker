@@ -11,7 +11,7 @@
     margin-bottom: 12px !important;
     padding-bottom: 10px !important;
     font-size: 1.05rem !important;
-    border-bottom: 1px solid var(--trk-card-border, rgba(245,215,110,0.22)) !important;
+    border-bottom: 1px solid var(--trk-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22))) !important;
 }
 #taskModal .form-group { margin-bottom: 6px !important; }
 #taskModal .form-group label { font-size: 0.73rem !important; margin-bottom: 2px !important; }
@@ -111,7 +111,7 @@
 #taskModal .modal-actions {
     margin-top: 10px !important;
     padding-top: 10px !important;
-    border-top: 1px solid var(--trk-border-soft, rgba(245,215,110,0.10)) !important;
+    border-top: 1px solid var(--trk-border-soft, var(--uix-ra-181-235-123-0p10, rgba(245,215,110,0.10))) !important;
 }
 
 @media (max-width: 900px) {
@@ -146,7 +146,7 @@
 #taskModal .modal-content > .modal-actions {
     flex: 0 0 auto !important;
     margin-bottom: 0 !important;
-    border-top: 1px solid var(--trk-border-soft, rgba(245,215,110,0.10)) !important;
+    border-top: 1px solid var(--trk-border-soft, var(--uix-ra-181-235-123-0p10, rgba(245,215,110,0.10))) !important;
     padding-top: 10px !important;
 }
 #taskModal .task-modal-scroll {

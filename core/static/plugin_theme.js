@@ -26,7 +26,7 @@
         '  --pg-inner-bg-soft: #2a2a2a;',
         '  --pg-ok: #58d68d;',
         '  --pg-err: #ec7063;',
-        '  --pg-warn: #f7dc6f;',
+        '  --pg-warn: var(--uix-f5d76e, #f7dc6f);',
         '  --pg-info: #6dc2f0;',
         '  --pg-shadow: 0 8px 32px rgba(0,0,0,0.5);',
         '  color-scheme: dark;',
@@ -43,8 +43,8 @@
         '  --pg-card-border-soft: rgba(0,0,0,0.08);',
         '  --pg-input-bg: #ffffff;',
         '  --pg-input-border: rgba(0,0,0,0.20);',
-        '  --pg-accent: #00695c;',
-        '  --pg-accent-2: #ef6c00;',
+        '  --pg-accent: var(--uix-00897b, #00695c);',
+        '  --pg-accent-2: var(--uix-d68910, #ef6c00);',
         '  --pg-accent-bg: rgba(0,137,123,0.12);',
         '  --pg-inner-bg: #f0f2f4;',
         '  --pg-inner-bg-soft: #e8ecef;',
@@ -77,7 +77,7 @@
         'body.plugin-page .presets button:hover { color: var(--pg-accent) !important; border-color: var(--pg-accent) !important; }',
         'body.plugin-page .presets button.active { background: var(--pg-accent-bg) !important; color: var(--pg-accent) !important; border-color: var(--pg-accent) !important; }',
         'body.plugin-page .dl { color: var(--pg-info) !important; border-color: rgba(52,152,219,0.4) !important; }',
-        'body.trk-theme-light .plugin-page .dl { color: #01579b !important; border-color: rgba(1,87,155,0.35) !important; }',
+        'body.trk-theme-light .plugin-page .dl { color: var(--uix-0277bd, #01579b) !important; border-color: rgba(1,87,155,0.35) !important; }',
         'body.plugin-page ::-webkit-scrollbar { width: 10px; height: 10px; }',
         'body.plugin-page ::-webkit-scrollbar-track { background: var(--pg-inner-bg-soft); }',
         'body.plugin-page ::-webkit-scrollbar-thumb { background: var(--pg-card-border); border-radius: 5px; }',
@@ -88,11 +88,11 @@
         'body.trk-theme-light .plugin-page .row.danger { background: rgba(198,40,40,0.05) !important; }',
         'body.trk-theme-light .plugin-page .row.warn { background: rgba(230,168,26,0.08) !important; }',
         'body.trk-theme-light .plugin-page .row.info { background: rgba(2,119,189,0.06) !important; }',
-        'body.trk-theme-light .plugin-page .rank-val, body.trk-theme-light .plugin-page .h, body.trk-theme-light .plugin-page .pill { background: rgba(0,137,123,0.12) !important; color: #00695c !important; }',
-        'body.trk-theme-light .plugin-page .kpi-v, body.trk-theme-light .plugin-page .sum-val, body.trk-theme-light .plugin-page .sum-card .v, body.trk-theme-light .plugin-page .k .v, body.trk-theme-light .plugin-page .s .v { color: #00695c !important; }',
+        'body.trk-theme-light .plugin-page .rank-val, body.trk-theme-light .plugin-page .h, body.trk-theme-light .plugin-page .pill { background: rgba(0,137,123,0.12) !important; color: var(--uix-00897b, #00695c) !important; }',
+        'body.trk-theme-light .plugin-page .kpi-v, body.trk-theme-light .plugin-page .sum-val, body.trk-theme-light .plugin-page .sum-card .v, body.trk-theme-light .plugin-page .k .v, body.trk-theme-light .plugin-page .s .v { color: var(--uix-00897b, #00695c) !important; }',
         'body.trk-theme-light .plugin-page .kpi-v[style*="ec7063"], body.trk-theme-light .plugin-page .s.danger .v { color: #c62828 !important; }',
         'body.trk-theme-light .plugin-page .rank-avatar, body.trk-theme-light .plugin-page .dot { box-shadow: inset 0 0 0 1px rgba(0,0,0,0.15); }',
-        'body.trk-theme-light .plugin-page .trend-bar { background: linear-gradient(180deg, #00897b, #00695c); }'
+        'body.trk-theme-light .plugin-page .trend-bar { background: linear-gradient(180deg, #00897b, var(--uix-00897b, #00695c)); }'
     ].join('\n');
 
     function injectStyle() {
@@ -116,7 +116,7 @@
         b.classList.remove('trk-theme-dark', 'trk-theme-light');
         b.classList.add('trk-theme-' + theme);
         b.classList.add('plugin-page');
-        document.querySelectorAll('.plugin-theme-btn').forEach(function(btn) {
+        document.querySelectorAll('.plugin-theme-btn:not(.plugin-skin-btn)').forEach(function(btn) {
             var ic = btn.querySelector('.ptb-icon');
             var lb = btn.querySelector('.ptb-label');
             if (ic) ic.textContent = theme === 'dark' ? '☀️' : '🌙';
@@ -131,10 +131,23 @@
         applyTheme(next);
     }
 
+    /* Кнопка стиля интерфейса (ui_skin.js): «Прежний» / «Новый». Стоит перед кнопкой темы. */
+    function injectSkinBtn(head) {
+        if (!window.trkSkin || head.querySelector('.plugin-skin-btn')) return;
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'plugin-theme-btn plugin-skin-btn';
+        b.innerHTML = '<span class="ptb-icon">🎨</span><span class="ptb-label skin-label"></span>';
+        var th = head.querySelector('.plugin-theme-btn:not(.plugin-skin-btn)');
+        if (th) head.insertBefore(b, th); else head.appendChild(b);
+        window.trkSkin.bind(b);
+    }
+
     function injectBtn() {
         var head = document.querySelector('.head, .h');
         if (!head) return;
-        if (head.querySelector('.plugin-theme-btn')) return;
+        injectSkinBtn(head);
+        if (head.querySelector('.plugin-theme-btn:not(.plugin-skin-btn)')) return;
         var b = document.createElement('button');
         b.type = 'button';
         b.className = 'plugin-theme-btn';

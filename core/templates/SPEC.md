@@ -8,10 +8,10 @@
 
 | Файл | Назначение | Взаимодействие |
 |---|---|---|
-| `base.html` | Каркас страниц, `<title>`, `app.css`, CSRF, `task_modal_wide.css/js`, body/scripts blocks. | Родитель для login/settings/tracker; изменение влияет на весь UI. |
+| `base.html` | Каркас страниц, `<title>`, значок вкладки (зелёный `static/icons/favicon.svg`, запасной `favicon-32.png`, `apple-touch-icon.png`), `app.css`, CSRF, `task_modal_wide.css/js`, `ui_skin.css` (последним), body/scripts blocks. Файлы переключения стиля (`ui_skin.js`, `ui_skin_tokens.css`, `icons.*`) шаблон не подключает, их вставляет хук `_inject_ui_skin` в `app.py`. | Родитель для login/settings/tracker; изменение влияет на весь UI. |
 | `login.html` | Форма входа и гостевое состояние. | POST login route; после входа переход к tracker/settings согласно permissions. |
-| `settings.html` | Настройки, справочники, сотрудники/банки и plugin management. | Подключает `settings.js`; backend маршруты `app.py` и plugins. Поле `departments.short_name` редактируется в контуре банков. |
-| `tracker.html` | Основная страница трекера: навигация, панели задач/календаря/Gantt/Plan2027/дашбордов. | Подключает tracker JS в порядке boot → core → ui → task_card → tabs; получает CSRF/static_version. |
+| `settings.html` | Настройки, справочники, сотрудники/банки и plugin management. | Подключает `settings.js`; backend маршруты `app.py` и plugins. Банки редактируются в окне `#departmentModal` в `tracker.html`. |
+| `tracker.html` | Основная страница трекера: в шапке справа кнопка стиля интерфейса `#trkSkinToggle` (`data-skin-toggle`, «Прежний» / «Новый», обработчик в `ui_skin.js`) стоит перед кнопкой темы `#trkThemeToggle`; навигация, панели задач/календаря/Gantt/Plan2027/дашбордов/«Рейтинг и загрузка ТБ» (в шапке `#ratingMeta` и у правого края `#ratingTools` — кнопки-значки «Загрузить»/«Обновить», заполняет rating.js; два графика, в правом верхнем углу каждой карточки контейнер кнопок `.rt-card-tools` (`#ratingScoresTools`, `#ratingLoadTools`: «Выгрузить в Excel», карандаш правки у admin) и под ними «Таблица текущих проектов»: `.rp-top` с кнопкой-заголовком `#rpCollapse` (сворачивает таблицу, внутри `#rpCollapsedSum`) и `#ratingProjectsTools` — «Выгрузить в Excel», карандаш режима редактирования (admin), «Колонки» и масштаб 0–100 % с полем процентов, контейнер `#ratingProjects`; кнопка и панель выводятся, только если загружен plugin `rating`). Окно банка `#departmentModal`: «Аббревиатура *» (`#dep_name`, так банк обозначается везде) и «Полное название» (`#dep_full_name`), см. раздел «Справочник банков» в `core/SPEC.md`. | Подключает tracker JS в порядке boot → core → ui → task_card → tabs; получает CSRF/static_version. |
 
 ## Сквозной UI-запрос
 

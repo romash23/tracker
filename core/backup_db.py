@@ -18,6 +18,14 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+# Запуск с сетевой папки: Path.resolve() с запасным путём (см. netpath.py).
+import os as _os
+_CORE = _os.path.dirname(_os.path.abspath(__file__))
+if _CORE not in sys.path:
+    sys.path.insert(0, _CORE)
+import netpath  # noqa: E402
+netpath.install()
+
 BASE = Path(__file__).parent
 KEEP_DEFAULT = 30
 

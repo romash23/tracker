@@ -28,7 +28,7 @@ var ST = { scope: '', from: '', to: '', data: null, sort: 'start', dir: 1, q: ''
 try { ST.view = localStorage.getItem('svod.view') || 'svod'; } catch (e) {}
 try { ST.scope = localStorage.getItem('svod.scope') || ''; } catch (e) {}
 var SCOPES = [['', 'Всего ОАМ'], ['корпоративная', 'Корпоративное'], ['розничная', 'Розничное с ПВР'], ['розничная_без_пвр', 'Розничное без ПВР']];
-var STC = { planning: '#7e57c2', approved: '#d68910', active: '#2874a6', done: '#239b56', cancelled: '#8a8f96' };
+var STC = { planning: '#7e57c2', approved: '#d68910', active: (window.uiC||String)('#2874a6','#0277bd'), done: (window.uiC||String)('#239b56','#2e7d32'), cancelled: '#8a8f96' };
 function e(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 function n(v) { return v == null ? '—' : String(Math.round(v * 100) / 100).replace('.', ','); }
 function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
@@ -37,34 +37,34 @@ function css() {
     var st = document.createElement('style'); st.id = 'svodCss';
     st.textContent = [
     '.svod-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}',
-    '.svod-seg{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid var(--trk-card-border,rgba(245,215,110,.12))}',
+    '.svod-seg{display:inline-flex;gap:2px;padding:3px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid var(--trk-card-border,var(--uix-ra-181-235-123-p12, rgba(245,215,110,.12)))}',
     '.svod-seg button{border:none;background:transparent;cursor:pointer;padding:5px 13px;border-radius:999px;font:inherit;font-size:.8rem;font-weight:600;color:var(--trk-filter-color,#a0a0a0);white-space:nowrap}',
     '.svod-seg button.active{background:#f4f4f4;color:#111;box-shadow:0 1px 3px rgba(0,0,0,.25)}',
     'body.trk-theme-light .svod-seg{background:#dfe3e8;border-color:rgba(0,0,0,.08)}',
     'body.trk-theme-light .svod-seg button.active{background:#fff;font-weight:700;box-shadow:0 0 0 1px rgba(0,0,0,.12),0 1px 3px rgba(0,0,0,.16)}',
     '.svod-bar input[type=date]{padding:4px 6px;border-radius:6px;border:1px solid var(--trk-card-border,#444);background:transparent;color:inherit;font:inherit;font-size:.8rem}',
     '.svod-btn{padding:5px 12px;border-radius:8px;border:1px solid var(--trk-card-border,#555);background:transparent;color:inherit;cursor:pointer;font:inherit;font-size:.8rem;font-weight:600}',
-    '.svod-btn:hover{border-color:#26a269}',
+    '.svod-btn:hover{border-color:var(--uix-1fa34a, #26a269)}',
     '.svod-kpi{display:grid;grid-template-columns:2fr repeat(5,1fr);gap:8px;margin-bottom:12px}',
     '@media (max-width:1100px){.svod-kpi{grid-template-columns:repeat(3,1fr)}}',
     '.svod-card{border:1px solid var(--trk-card-border,#333);background:var(--trk-card-bg,rgba(20,20,20,.6));border-radius:10px;padding:9px 12px}',
     '.svod-card b{display:block;font-size:1.35rem;line-height:1.2}',
     '.svod-card span{font-size:.74rem;opacity:.85}',
-    '.svod-card.warn b{color:#e67e22}.svod-card.bad b{color:#e74c3c}.svod-card.ok b{color:#27ae60}',
+    '.svod-card.warn b{color:var(--uix-f26a35, #e67e22)}.svod-card.bad b{color:var(--uix-f0625f, #e74c3c)}.svod-card.ok b{color:var(--uix-4cc46f, #27ae60)}',
     '.svod-stbar{display:flex;height:10px;border-radius:5px;overflow:hidden;margin-top:6px;gap:1px}',
     '.svod-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;margin-bottom:12px}',
     '.svod-box{border:1px solid var(--trk-card-border,#333);background:var(--trk-card-bg,rgba(20,20,20,.6));border-radius:10px;padding:10px 12px;overflow:auto}',
     '.svod-box h4{margin:0 0 8px;font-size:.88rem}',
     '.svod-t{width:100%;border-collapse:collapse;font-size:.78rem}',
     '.svod-t th{text-align:left;font-weight:700;padding:5px 6px;border-bottom:1px solid var(--trk-card-border,#444);white-space:nowrap;cursor:default}',
-    '.svod-t th[data-k]{cursor:pointer}.svod-t th[data-k]:hover{color:#26a269}',
+    '.svod-t th[data-k]{cursor:pointer}.svod-t th[data-k]:hover{color:var(--uix-1fa34a, #26a269)}',
     '.svod-t td{padding:4px 6px;border-bottom:1px solid rgba(128,128,128,.15);vertical-align:top}',
     '.svod-t td.num,.svod-t th.num{text-align:right;white-space:nowrap}',
     '.svod-t tr.svod-row{cursor:pointer}.svod-t tr.svod-row:hover td{background:rgba(38,162,105,.08)}',
     '.svod-st{display:inline-block;padding:1px 7px;border-radius:9px;color:#fff;font-size:.7rem;font-weight:700;white-space:nowrap}',
     '.svod-lv{display:inline-block;min-width:44px;text-align:center;padding:1px 5px;border-radius:5px;font-weight:700}',
-    '.svod-lv1{background:#c8e6c9;color:#1b5e20}.svod-lv2{background:#81c784;color:#103d12}.svod-lv3{background:#ffe082;color:#5d4100}.svod-lv4{background:#ef9a9a;color:#7f1010}.svod-lv5{background:#c62828;color:#fff;outline:2px solid #7f0000}',
-    '.svod-bad{color:#e74c3c;font-weight:700}.svod-good{color:#27ae60;font-weight:700}',
+    '.svod-lv1{background:#c8e6c9;color:var(--uix-1fa34a, #1b5e20)}.svod-lv2{background:var(--uix-4cc46f, #81c784);color:#103d12}.svod-lv3{background:#ffe082;color:#5d4100}.svod-lv4{background:#ef9a9a;color:#7f1010}.svod-lv5{background:var(--uix-e53935, #c62828);color:#fff;outline:2px solid #7f0000}',
+    '.svod-bad{color:var(--uix-f0625f, #e74c3c);font-weight:700}.svod-good{color:var(--uix-4cc46f, #27ae60);font-weight:700}',
     '.svod-probs{display:flex;flex-wrap:wrap;gap:4px}.svod-chip{font-size:.74rem;padding:1px 7px;border-radius:9px;background:rgba(230,126,34,.18);color:#f0a64a;border:1px solid rgba(230,126,34,.45)}',
     'body.trk-theme-light .svod-chip{color:#9a3412;background:#fff1e6;border-color:#f3b27a}',
     'body.trk-theme-light .svod-note{opacity:.8}',
@@ -88,7 +88,7 @@ function css() {
     '#svodTasks .svod-t td:first-child,#svodTasks .svod-t th:first-child{position:sticky;left:0;z-index:2;background:var(--trk-card-bg,#1f2326)}',
     '#svodTasks .svod-t thead th:first-child{z-index:4}',
     'body.trk-theme-light #svodTasks .svod-t thead th,body.trk-theme-light #svodTasks .svod-t td:first-child{background:#fff}',
-    'body.trk-theme-light .svod-note,body.trk-theme-light .svod-sub{opacity:1;color:#4b5563}'
+    'body.trk-theme-light .svod-note,body.trk-theme-light .svod-sub{opacity:1;color:var(--uix-555555, #4b5563)}'
     ].join('\n');
     document.head.appendChild(st);
 }
@@ -149,7 +149,7 @@ function pocketsHtml(ps) {
     if (!ps.length) return '<div class="svod-empty">Нет данных</div>';
     return '<table class="svod-t"><thead><tr><th>Карман</th><th>Направление</th><th class="num">Проверок</th><th style="width:40%">Доля</th></tr></thead><tbody>'
         + ps.map(function(p) {
-            return '<tr><td>' + e(p.pocket) + '</td><td>' + e(p.task_type) + '</td><td class="num">' + p.count + '</td><td><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;height:8px;border-radius:4px;background:rgba(128,128,128,.18)"><div style="height:8px;border-radius:4px;background:#26a269;width:' + Math.max(3, p.share) + '%"></div></div><span style="font-size:.72rem">' + p.share + '%</span></div></td></tr>';
+            return '<tr><td>' + e(p.pocket) + '</td><td>' + e(p.task_type) + '</td><td class="num">' + p.count + '</td><td><div style="display:flex;align-items:center;gap:6px"><div style="flex:1;height:8px;border-radius:4px;background:rgba(128,128,128,.18)"><div style="height:8px;border-radius:4px;background:var(--uix-1fa34a, #26a269);width:' + Math.max(3, p.share) + '%"></div></div><span style="font-size:.72rem">' + p.share + '%</span></div></td></tr>';
         }).join('') + '</tbody></table>';
 }
 function absHtml(as) {
@@ -188,7 +188,7 @@ function tasksHtml(rows) {
         + (list.length ? list.map(function(r) {
             var dv = r.deviation;
             var dvh = dv == null ? '' : '<span class="' + (dv > 0 ? 'svod-bad' : 'svod-good') + '" title="' + (r.status === 'done' ? 'Завершена относительно первоначального дедлайна' : 'Просрочка от дедлайна') + '">' + (dv > 0 ? '+' : '') + dv + '</span>';
-            return '<tr class="svod-row" data-tid="' + e(r.id) + '"><td>' + e(r.name) + '</td><td><span class="svod-st" style="background:' + (STC[r.status] || '#888') + '">' + e(r.status_label) + '</span></td>'
+            return '<tr class="svod-row" data-tid="' + e(r.id) + '"><td>' + e(r.name) + '</td><td><span class="svod-st" style="background:' + (STC[r.status] || (window.uiC||String)('#888','#a0a0a0')) + '">' + e(r.status_label) + '</span></td>'
                 + '<td>' + e(r.task_type) + '</td><td>' + (r.pocket ? e(r.pocket) : '—') + '</td><td>' + e(r.lead) + '</td><td style="font-size:.72rem">' + e(r.banks.join(', ')) + '</td>'
                 + '<td>' + fd(r.start) + '</td><td>' + fd(r.deadline) + (r.completed_at ? '<div style="font-size:.68rem;opacity:.7">✓ ' + fd(r.completed_at) + '</div>' : '') + '</td>'
                 + '<td style="font-size:.72rem">' + e(r.stage) + '</td><td class="num">' + dvh + '</td><td class="num">' + (r.extensions || '') + '</td></tr>';
@@ -198,7 +198,7 @@ function render() {
     var R = root(); if (!R) return; css();
     var d = ST.data;
     if (ST.view === 'week') { R.innerHTML = viewSeg() + weekHtml(); return; }
-    var body = !d ? skel() : (d.error ? '<div class="svod-empty" style="color:#e74c3c">❌ ' + e(d.error) + '</div>' :
+    var body = !d ? skel() : (d.error ? '<div class="svod-empty" style="color:var(--uix-f0625f, #e74c3c)">❌ ' + e(d.error) + '</div>' :
         kpiHtml(d.kpi)
         + '<div class="svod-grid"><div class="svod-box"><h4>🏦 Тер банки</h4>' + banksHtml(d.banks) + '</div>'
         + '<div class="svod-box"><h4>🚨 Проблемные проверки</h4>' + probsHtml(d.tasks) + '</div></div>'
@@ -243,7 +243,7 @@ function weekHtml() {
         + '<span class="svod-note" style="margin:0">Формируется автоматически по пятницам в 16:00, администраторам приходит уведомление' + (w && w.saved_at ? ' · сохранён ' + e(w.saved_at) : '') + '</span>'
         + '<button type="button" class="svod-btn" id="svodWXls" style="margin-left:auto">⬇ Excel</button></div>';
     if (!w) return head + skel();
-    if (w.error) return head + '<div class="svod-empty" style="color:#e74c3c">❌ ' + e(w.error) + '</div>';
+    if (w.error) return head + '<div class="svod-empty" style="color:var(--uix-f0625f, #e74c3c)">❌ ' + e(w.error) + '</div>';
     var h = w.health || {};
     var kp = '<div class="svod-kpi">'
         + '<div class="svod-card ' + (h.index >= 80 ? 'ok' : h.index >= 60 ? 'warn' : 'bad') + '"><b>' + (h.index == null ? '—' : h.index) + '</b><span>индекс здоровья</span><div class="svod-sub">проблемных ' + (h.problem_pct || 0) + '% · перегруз ' + (h.over_pct || 0) + '%</div></div>'

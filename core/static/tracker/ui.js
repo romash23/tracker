@@ -879,7 +879,7 @@
         if (legend.querySelector('.trk-legend-overdue')) return;
         var s2 = document.createElement('span');
         s2.className = 'grid-legend-item trk-legend-overdue';
-        s2.innerHTML = '<span class="grid-legend-swatch" style="background: repeating-linear-gradient(45deg, rgba(231,76,60,0.12) 0, rgba(231,76,60,0.12) 3px, rgba(231,76,60,0.32) 3px, rgba(231,76,60,0.32) 6px);"></span>⚠ Просрочено без отметок';
+        s2.innerHTML = '<span class="grid-legend-swatch" style="background: repeating-linear-gradient(45deg, var(--uix-ra-229-57-53-0p12, rgba(231,76,60,0.12)) 0, var(--uix-ra-229-57-53-0p12, rgba(231,76,60,0.12)) 3px, var(--uix-ra-229-57-53-0p32, rgba(231,76,60,0.32)) 3px, var(--uix-ra-229-57-53-0p32, rgba(231,76,60,0.32)) 6px);"></span>⚠ Просрочено без отметок';
         legend.appendChild(s2);
     }
 
@@ -1528,7 +1528,7 @@
 
     function _rowHtml(e, idle) {
         var cls = 'tc-row' + (idle ? ' tc-idle' : '') + (e.overdue ? ' tc-overdue' : '');
-        var bg = _esc(e.employee_color || '#888');
+        var bg = _esc(e.employee_color || (window.uiC||String)('#888','#a0a0a0'));
         var st = e.last_status ? _statusLbl(e.last_status) : '';
         var cov = (typeof e.coverage === 'number') ? e.coverage : 0;
         var badge = '';
@@ -2252,25 +2252,25 @@
             _s.id = 'tcfStyleV19';
             _s.textContent = [
                 '.tcf-wrap{margin:12px 0 8px}',
-                '.tcf-block{background:rgba(255,255,255,0.03);border:1px solid rgba(245,215,110,0.12);border-radius:12px;padding:12px 14px}',
+                '.tcf-block{background:rgba(255,255,255,0.03);border:1px solid var(--uix-ra-181-235-123-0p12, rgba(245,215,110,0.12));border-radius:12px;padding:12px 14px}',
                 '.tcf-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}',
                 '.tcf-title{font-weight:700;font-size:0.95rem}',
                 '.tcf-meta{opacity:0.55;font-size:0.8rem;margin-left:auto}',
                 '.tcf-feed{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto;padding-right:4px}',
-                '.tcf-item{display:flex;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(0,0,0,0.18);border-left:3px solid rgba(245,215,110,0.35)}',
-                '.tcf-item--done{border-left-color:#2ecc71}',
-                '.tcf-item--blocked{border-left-color:#e74c3c}',
-                '.tcf-item--planned{border-left-color:#95a5a6}',
-                '.tcf-item--in_progress{border-left-color:#3498db}',
+                '.tcf-item{display:flex;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(0,0,0,0.18);border-left:3px solid var(--uix-ra-181-235-123-0p35, rgba(245,215,110,0.35))}',
+                '.tcf-item--done{border-left-color:var(--uix-4cc46f, #2ecc71)}',
+                '.tcf-item--blocked{border-left-color:var(--uix-f0625f, #e74c3c)}',
+                '.tcf-item--planned{border-left-color:var(--uix-a0a0a0, #95a5a6)}',
+                '.tcf-item--in_progress{border-left-color:var(--uix-c9f1a0, #3498db)}',
                 '.tcf-av{width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:0.7rem;font-weight:700;color:#111;flex-shrink:0}',
                 '.tcf-body{flex:1;min-width:0}',
                 '.tcf-line1{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:0.82rem}',
                 '.tcf-name{font-weight:600}',
                 '.tcf-date{opacity:0.55}',
                 '.tcf-st{font-size:0.75rem;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,0.06)}',
-                '.tcf-st-done{color:#2ecc71}',
-                '.tcf-st-blocked{color:#e74c3c}',
-                '.tcf-h{font-weight:700;color:#f5d76e}',
+                '.tcf-st-done{color:var(--uix-4cc46f, #2ecc71)}',
+                '.tcf-st-blocked{color:var(--uix-f0625f, #e74c3c)}',
+                '.tcf-h{font-weight:700;color:var(--uix-b5eb7b, #f5d76e)}',
                 '.tcf-text{margin-top:4px;font-size:0.85rem;line-height:1.35;white-space:pre-wrap;word-break:break-word}',
                 '.tcf-text-muted{opacity:0.4;font-style:italic}',
                 '.tcf-empty{opacity:0.45;padding:8px 0;font-size:0.85rem}',
@@ -2315,7 +2315,7 @@
             if (feed.length) {
                 h += '<div class="tcf-feed">';
                 feed.forEach(function(x){
-                    var bg = esc(x.employee_color || '#888');
+                    var bg = esc(x.employee_color || (window.uiC||String)('#888','#a0a0a0'));
                     var st = String(x.status || '');
                     var stCls = st === 'done' ? 'tcf-st-done' : (st === 'blocked' ? 'tcf-st-blocked' : (st === 'planned' ? 'tcf-st-planned' : 'tcf-st-work'));
                     h += '<div class="tcf-item tcf-item--' + esc(st || 'log') + '">';
@@ -3002,15 +3002,15 @@
             remote:        '🏠 Удаленка'
         };
         var colors = {
-            vacation:      '#3498db',
-            sick_leave:    '#f39c12',
+            vacation:      (window.uiC||String)('#3498db','#c9f1a0'),
+            sick_leave:    (window.uiC||String)('#f39c12','#f26a35'),
             business_trip: '#9b59b6',
             remote:        '#00acc1'
         };
         var days = _daysBetween(v.from, v.to);
         var html = '';
         html += '<div style="display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--trk-hover-row);border-radius:12px;margin-bottom:14px;border-left:4px solid ' + colors[vtype] + ';">';
-        html += '<div style="width:44px;height:44px;border-radius:50%;background:' + _esc(emp.color || '#888') + ';display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:1rem;text-shadow:0 1px 3px rgba(0,0,0,0.35);flex-shrink:0;">' + _esc(_initials(emp.name)) + '</div>';
+        html += '<div style="width:44px;height:44px;border-radius:50%;background:' + _esc(emp.color || (window.uiC||String)('#888','#a0a0a0')) + ';display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:1rem;text-shadow:0 1px 3px rgba(0,0,0,0.35);flex-shrink:0;">' + _esc(_initials(emp.name)) + '</div>';
         html += '<div style="flex:1;min-width:0;">';
         html += '<div style="font-weight:700;color:var(--trk-text);font-size:1rem;word-break:break-word;">' + _esc(emp.name || '') + '</div>';
         var sub = '';

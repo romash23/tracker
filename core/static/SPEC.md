@@ -14,11 +14,22 @@
 | `settings.js` | Поведение страницы настроек, справочников и административных форм. | Подключается `settings.html`; обращается к settings API. |
 | `task_modal_wide.css` | Дополнительная широкая раскладка карточки задачи/модальных окон. | Загружается `base.html` после `app.css`. |
 | `task_modal_wide.js` | Клиентские обработчики широкого task modal. | Загружается `base.html` после body/scripts block. |
+| `ui_skin.js` | Выбор стиля интерфейса: «Прежний» (`classic`, по умолчанию) или «Новый» (`new`). Синхронно ставит `<html data-ui-skin>` из `localStorage['reestr_ui_skin']`, даёт `window.trkSkin` (get/set/toggle/bind) и `window.uiC(прежний, новый)` для цветов, заданных в JS. Привязывает кнопки с атрибутом `data-skin-toggle`. Смена стиля перезагружает страницу. | Подключается первым из четырёх файлов хуком `_inject_ui_skin` в `app.py`. Тему (`reestr_tracker_theme`) не трогает. |
+| `ui_skin_tokens.css` | Цвета стиля «Новый»: палитра `--ui-*` для тёмной и светлой темы и точечные замены `--uix-*`. Все правила под `[data-ui-skin="new"]`. | Подключается хуком `_inject_ui_skin`. В стиле «Прежний» переменные не определены, и `var(--ui-*, X)` в коде берёт прежний цвет X. |
+| `ui_skin.css` | Формы, отступы, шрифт Manrope стиля «Новый». Каждый селектор ограничен `:where(html[data-ui-skin="new"])`. | Подключается последним в `base.html`. В стиле «Прежний» ничего не меняет. |
+| `fonts/` | Шрифт Manrope (variable TTF) и его лицензия OFL. | Подключается `@font-face` в `ui_skin.css`. |
+| `icons/` | Монохромные PNG-иконки Icons8, стиль Pulsar Line, 96 px. | Используются как `mask-image` в `icons.css`. |
+| `icons.css` | Класс `.ic` и классы `.ic-<имя>`, `.ic-dot`, оттенки медалей. Правила под `[data-ui-skin="new"]`. | Подключается хуком `_inject_ui_skin`. |
+| `icons.js` | Замена эмодзи линейными иконками и строка авторства Icons8 внизу страницы. Работает только в стиле «Новый». | Подключается хуком `_inject_ui_skin` с `defer`. |
 | `tracker/` | Основной JS трекера; см. [tracker/SPEC.md](tracker/SPEC.md). | Подключается `tracker.html` в фактическом порядке boot → core → ui → task_card → tabs. |
 
 ## Порядок взаимодействия
 
-`base.html` задаёт `app.css`, CSRF meta/global и wide modal assets. Страница `tracker.html` подключает tracker JS, который использует общие DOM-классы и CSS. Для не-GET запросов frontend должен передавать CSRF; для кеширования assets шаблон использует `?v={{ static_version }}`.
+`base.html` задаёт `app.css`, CSRF meta/global, wide modal assets и `ui_skin.css`. Страница `tracker.html` подключает tracker JS, который использует общие DOM-классы и CSS. Для не-GET запросов frontend должен передавать CSRF; для кеширования assets шаблон использует `?v={{ static_version }}`.
+
+## Дизайн-система и два стиля
+
+Интерфейс есть в двух стилях: «Прежний» и «Новый». У каждого своя светлая и тёмная тема. Правила нового стиля и устройство переключения описаны в [UI_SPEC.md](UI_SPEC.md). Любая правка внешнего вида сверяется с ним и проверяется в обоих стилях.
 
 ## Правила UI
 

@@ -1,0 +1,146 @@
+/* icons.css — монохромные иконки Icons8 (стиль Pulsar Line) вместо эмодзи.
+ * Иконка красится цветом текста (currentColor) через mask-image, поэтому подстраивается под тему.
+ * Исходный эмодзи остаётся текстом внутри .ic (сдвинут за пределы блока), textContent не меняется.
+ * Icons by Icons8: https://icons8.com */
+:where(html[data-ui-skin="new"]) .ic {display:inline-block;width:1.15em;height:1.15em;vertical-align:-0.2em;flex:none;background-color:currentColor;
+  -webkit-mask:var(--ic) center/contain no-repeat;mask:var(--ic) center/contain no-repeat;
+  overflow:hidden;white-space:nowrap;text-indent:200%;line-height:1;font-style:normal;user-select:none}
+:where(html[data-ui-skin="new"]) .ic-dot {display:inline-block;width:.62em;height:.62em;border-radius:50%;vertical-align:.02em;margin:0 .22em;overflow:hidden;white-space:nowrap;text-indent:200%;line-height:1;background:var(--dot)}
+:where(html[data-ui-skin="new"]) .ic-dot.d-danger {--dot:#e5484d}:where(html[data-ui-skin="new"]) .ic-dot.d-info {--dot:#4c8bf5}:where(html[data-ui-skin="new"]) .ic-dot.d-success {--dot:#46a758}:where(html[data-ui-skin="new"]) .ic-dot.d-warning {--dot:#f5a524}:where(html[data-ui-skin="new"]) .ic-dot.d-violet {--dot:#8e6bd8}
+:where(html[data-ui-skin="new"]) .ic-dot.d-white {--dot:transparent;box-shadow:inset 0 0 0 1.5px currentColor}:where(html[data-ui-skin="new"]) .ic-dot.d-black {--dot:currentColor}
+:where(html[data-ui-skin="new"]) .ic.m-gold {background-color:#d4a72c}:where(html[data-ui-skin="new"]) .ic.m-silver {background-color:#9aa0a6}:where(html[data-ui-skin="new"]) .ic.m-bronze {background-color:#b87333}
+:where(html[data-ui-skin="new"]) .ic-abc {--ic:url('/static/icons/abc.png')}
+:where(html[data-ui-skin="new"]) .ic-airplane-mode-on {--ic:url('/static/icons/airplane-mode-on.png')}
+:where(html[data-ui-skin="new"]) .ic-alarm-clock {--ic:url('/static/icons/alarm-clock.png')}
+:where(html[data-ui-skin="new"]) .ic-attach {--ic:url('/static/icons/attach.png')}
+:where(html[data-ui-skin="new"]) .ic-autumn {--ic:url('/static/icons/autumn.png')}
+:where(html[data-ui-skin="new"]) .ic-ball-point-pen {--ic:url('/static/icons/ball-point-pen.png')}
+:where(html[data-ui-skin="new"]) .ic-bank {--ic:url('/static/icons/bank.png')}
+:where(html[data-ui-skin="new"]) .ic-bar-chart {--ic:url('/static/icons/bar-chart.png')}
+:where(html[data-ui-skin="new"]) .ic-beach {--ic:url('/static/icons/beach.png')}
+:where(html[data-ui-skin="new"]) .ic-bell {--ic:url('/static/icons/bell.png')}
+:where(html[data-ui-skin="new"]) .ic-book {--ic:url('/static/icons/book.png')}
+:where(html[data-ui-skin="new"]) .ic-bookmark-ribbon {--ic:url('/static/icons/bookmark-ribbon.png')}
+:where(html[data-ui-skin="new"]) .ic-bot {--ic:url('/static/icons/bot.png')}
+:where(html[data-ui-skin="new"]) .ic-box {--ic:url('/static/icons/box.png')}
+:where(html[data-ui-skin="new"]) .ic-briefcase {--ic:url('/static/icons/briefcase.png')}
+:where(html[data-ui-skin="new"]) .ic-calendar {--ic:url('/static/icons/calendar.png')}
+:where(html[data-ui-skin="new"]) .ic-camera {--ic:url('/static/icons/camera.png')}
+:where(html[data-ui-skin="new"]) .ic-cancel {--ic:url('/static/icons/cancel.png')}
+:where(html[data-ui-skin="new"]) .ic-chat {--ic:url('/static/icons/chat.png')}
+:where(html[data-ui-skin="new"]) .ic-checked {--ic:url('/static/icons/checked.png')}
+:where(html[data-ui-skin="new"]) .ic-checked-checkbox {--ic:url('/static/icons/checked-checkbox.png')}
+:where(html[data-ui-skin="new"]) .ic-clapperboard {--ic:url('/static/icons/clapperboard.png')}
+:where(html[data-ui-skin="new"]) .ic-clipboard {--ic:url('/static/icons/clipboard.png')}
+:where(html[data-ui-skin="new"]) .ic-clock {--ic:url('/static/icons/clock.png')}
+:where(html[data-ui-skin="new"]) .ic-closed-eye {--ic:url('/static/icons/closed-eye.png')}
+:where(html[data-ui-skin="new"]) .ic-compass {--ic:url('/static/icons/compass.png')}
+:where(html[data-ui-skin="new"]) .ic-conference-call {--ic:url('/static/icons/conference-call.png')}
+:where(html[data-ui-skin="new"]) .ic-confetti {--ic:url('/static/icons/confetti.png')}
+:where(html[data-ui-skin="new"]) .ic-crescent-moon {--ic:url('/static/icons/crescent-moon.png')}
+:where(html[data-ui-skin="new"]) .ic-crown {--ic:url('/static/icons/crown.png')}
+:where(html[data-ui-skin="new"]) .ic-document {--ic:url('/static/icons/document.png')}
+:where(html[data-ui-skin="new"]) .ic-download {--ic:url('/static/icons/download.png')}
+:where(html[data-ui-skin="new"]) .ic-email {--ic:url('/static/icons/email.png')}
+:where(html[data-ui-skin="new"]) .ic-empty-folder {--ic:url('/static/icons/empty-folder.png')}
+:where(html[data-ui-skin="new"]) .ic-empty-hourglass {--ic:url('/static/icons/empty-hourglass.png')}
+:where(html[data-ui-skin="new"]) .ic-error {--ic:url('/static/icons/error.png')}
+:where(html[data-ui-skin="new"]) .ic-exit {--ic:url('/static/icons/exit.png')}
+:where(html[data-ui-skin="new"]) .ic-explosion {--ic:url('/static/icons/explosion.png')}
+:where(html[data-ui-skin="new"]) .ic-fire-element {--ic:url('/static/icons/fire-element.png')}
+:where(html[data-ui-skin="new"]) .ic-flag {--ic:url('/static/icons/flag.png')}
+:where(html[data-ui-skin="new"]) .ic-flash-on {--ic:url('/static/icons/flash-on.png')}
+:where(html[data-ui-skin="new"]) .ic-folder-tree {--ic:url('/static/icons/folder-tree.png')}
+:where(html[data-ui-skin="new"]) .ic-ghost {--ic:url('/static/icons/ghost.png')}
+:where(html[data-ui-skin="new"]) .ic-gift {--ic:url('/static/icons/gift.png')}
+:where(html[data-ui-skin="new"]) .ic-globe {--ic:url('/static/icons/globe.png')}
+:where(html[data-ui-skin="new"]) .ic-goal {--ic:url('/static/icons/goal.png')}
+:where(html[data-ui-skin="new"]) .ic-hand {--ic:url('/static/icons/hand.png')}
+:where(html[data-ui-skin="new"]) .ic-handshake {--ic:url('/static/icons/handshake.png')}
+:where(html[data-ui-skin="new"]) .ic-headphones {--ic:url('/static/icons/headphones.png')}
+:where(html[data-ui-skin="new"]) .ic-heart-with-pulse {--ic:url('/static/icons/heart-with-pulse.png')}
+:where(html[data-ui-skin="new"]) .ic-help {--ic:url('/static/icons/help.png')}
+:where(html[data-ui-skin="new"]) .ic-high-importance {--ic:url('/static/icons/high-importance.png')}
+:where(html[data-ui-skin="new"]) .ic-home {--ic:url('/static/icons/home.png')}
+:where(html[data-ui-skin="new"]) .ic-idea {--ic:url('/static/icons/idea.png')}
+:where(html[data-ui-skin="new"]) .ic-inbox {--ic:url('/static/icons/inbox.png')}
+:where(html[data-ui-skin="new"]) .ic-key {--ic:url('/static/icons/key.png')}
+:where(html[data-ui-skin="new"]) .ic-keyboard {--ic:url('/static/icons/keyboard.png')}
+:where(html[data-ui-skin="new"]) .ic-laptop {--ic:url('/static/icons/laptop.png')}
+:where(html[data-ui-skin="new"]) .ic-link {--ic:url('/static/icons/link.png')}
+:where(html[data-ui-skin="new"]) .ic-lock {--ic:url('/static/icons/lock.png')}
+:where(html[data-ui-skin="new"]) .ic-long-arrow-down {--ic:url('/static/icons/long-arrow-down.png')}
+:where(html[data-ui-skin="new"]) .ic-long-arrow-up {--ic:url('/static/icons/long-arrow-up.png')}
+:where(html[data-ui-skin="new"]) .ic-mail {--ic:url('/static/icons/mail.png')}
+:where(html[data-ui-skin="new"]) .ic-maintenance {--ic:url('/static/icons/maintenance.png')}
+:where(html[data-ui-skin="new"]) .ic-map {--ic:url('/static/icons/map.png')}
+:where(html[data-ui-skin="new"]) .ic-map-pin {--ic:url('/static/icons/map-pin.png')}
+:where(html[data-ui-skin="new"]) .ic-marker {--ic:url('/static/icons/marker.png')}
+:where(html[data-ui-skin="new"]) .ic-medal {--ic:url('/static/icons/medal.png')}
+:where(html[data-ui-skin="new"]) .ic-medal2 {--ic:url('/static/icons/medal2.png')}
+:where(html[data-ui-skin="new"]) .ic-microphone {--ic:url('/static/icons/microphone.png')}
+:where(html[data-ui-skin="new"]) .ic-minus {--ic:url('/static/icons/minus.png')}
+:where(html[data-ui-skin="new"]) .ic-monitor {--ic:url('/static/icons/monitor.png')}
+:where(html[data-ui-skin="new"]) .ic-multiply {--ic:url('/static/icons/multiply.png')}
+:where(html[data-ui-skin="new"]) .ic-musical-notes {--ic:url('/static/icons/musical-notes.png')}
+:where(html[data-ui-skin="new"]) .ic-new {--ic:url('/static/icons/new.png')}
+:where(html[data-ui-skin="new"]) .ic-news {--ic:url('/static/icons/news.png')}
+:where(html[data-ui-skin="new"]) .ic-no-entry {--ic:url('/static/icons/no-entry.png')}
+:where(html[data-ui-skin="new"]) .ic-note {--ic:url('/static/icons/note.png')}
+:where(html[data-ui-skin="new"]) .ic-office {--ic:url('/static/icons/office.png')}
+:where(html[data-ui-skin="new"]) .ic-opened-folder {--ic:url('/static/icons/opened-folder.png')}
+:where(html[data-ui-skin="new"]) .ic-paint-palette {--ic:url('/static/icons/paint-palette.png')}
+:where(html[data-ui-skin="new"]) .ic-pause {--ic:url('/static/icons/pause.png')}
+:where(html[data-ui-skin="new"]) .ic-pencil {--ic:url('/static/icons/pencil.png')}
+:where(html[data-ui-skin="new"]) .ic-phone {--ic:url('/static/icons/phone.png')}
+:where(html[data-ui-skin="new"]) .ic-pie-chart {--ic:url('/static/icons/pie-chart.png')}
+:where(html[data-ui-skin="new"]) .ic-plus {--ic:url('/static/icons/plus.png')}
+:where(html[data-ui-skin="new"]) .ic-print {--ic:url('/static/icons/print.png')}
+:where(html[data-ui-skin="new"]) .ic-purse {--ic:url('/static/icons/purse.png')}
+:where(html[data-ui-skin="new"]) .ic-puzzle {--ic:url('/static/icons/puzzle.png')}
+:where(html[data-ui-skin="new"]) .ic-refresh {--ic:url('/static/icons/refresh.png')}
+:where(html[data-ui-skin="new"]) .ic-repeat {--ic:url('/static/icons/repeat.png')}
+:where(html[data-ui-skin="new"]) .ic-rocket {--ic:url('/static/icons/rocket.png')}
+:where(html[data-ui-skin="new"]) .ic-save {--ic:url('/static/icons/save.png')}
+:where(html[data-ui-skin="new"]) .ic-scales {--ic:url('/static/icons/scales.png')}
+:where(html[data-ui-skin="new"]) .ic-scroll {--ic:url('/static/icons/scroll.png')}
+:where(html[data-ui-skin="new"]) .ic-search {--ic:url('/static/icons/search.png')}
+:where(html[data-ui-skin="new"]) .ic-settings {--ic:url('/static/icons/settings.png')}
+:where(html[data-ui-skin="new"]) .ic-siren {--ic:url('/static/icons/siren.png')}
+:where(html[data-ui-skin="new"]) .ic-sleep {--ic:url('/static/icons/sleep.png')}
+:where(html[data-ui-skin="new"]) .ic-smartphone {--ic:url('/static/icons/smartphone.png')}
+:where(html[data-ui-skin="new"]) .ic-snowflake {--ic:url('/static/icons/snowflake.png')}
+:where(html[data-ui-skin="new"]) .ic-sparkles {--ic:url('/static/icons/sparkles.png')}
+:where(html[data-ui-skin="new"]) .ic-spiral-bound-booklet {--ic:url('/static/icons/spiral-bound-booklet.png')}
+:where(html[data-ui-skin="new"]) .ic-sprout {--ic:url('/static/icons/sprout.png')}
+:where(html[data-ui-skin="new"]) .ic-star {--ic:url('/static/icons/star.png')}
+:where(html[data-ui-skin="new"]) .ic-statistics {--ic:url('/static/icons/statistics.png')}
+:where(html[data-ui-skin="new"]) .ic-stopwatch {--ic:url('/static/icons/stopwatch.png')}
+:where(html[data-ui-skin="new"]) .ic-sun {--ic:url('/static/icons/sun.png')}
+:where(html[data-ui-skin="new"]) .ic-tag {--ic:url('/static/icons/tag.png')}
+:where(html[data-ui-skin="new"]) .ic-test-tube {--ic:url('/static/icons/test-tube.png')}
+:where(html[data-ui-skin="new"]) .ic-thermometer {--ic:url('/static/icons/thermometer.png')}
+:where(html[data-ui-skin="new"]) .ic-thumb-up {--ic:url('/static/icons/thumb-up.png')}
+:where(html[data-ui-skin="new"]) .ic-trash {--ic:url('/static/icons/trash.png')}
+:where(html[data-ui-skin="new"]) .ic-trophy {--ic:url('/static/icons/trophy.png')}
+:where(html[data-ui-skin="new"]) .ic-tv {--ic:url('/static/icons/tv.png')}
+:where(html[data-ui-skin="new"]) .ic-upload {--ic:url('/static/icons/upload.png')}
+:where(html[data-ui-skin="new"]) .ic-user {--ic:url('/static/icons/user.png')}
+:where(html[data-ui-skin="new"]) .ic-visible {--ic:url('/static/icons/visible.png')}
+:where(html[data-ui-skin="new"]) .ic-wrench {--ic:url('/static/icons/wrench.png')}
+
+/* Подстройка: плюс без кольца визуально толще остальных — уменьшаем; иконки фильтров не мельче 14 px и цветом основного текста */
+:where(html[data-ui-skin="new"]) .ic-plus {-webkit-mask-size:82%;mask-size:82%}
+:where(html[data-ui-skin="new"]) .sum-filter > span .ic {width:14px;height:14px;color:var(--trk-text)}
+:where(html[data-ui-skin="new"]) .ic-info {--ic:url('/static/icons/info.png')}
+:where(html[data-ui-skin="new"]) .ic-dashboard-layout {--ic:url('/static/icons/dashboard-layout.png')}
+:where(html[data-ui-skin="new"]) .ic-sorting-arrows {--ic:url('/static/icons/sorting-arrows.png')}
+
+/* Иконки в подписях полей форм и в кнопках окон: 14 px, как в строке фильтров */
+:where(html[data-ui-skin="new"]) .form-group > label .ic {width:14px;height:14px;vertical-align:-2px;margin-right:.15em}
+:where(html[data-ui-skin="new"]) .modal .btn .ic {width:14px;height:14px;vertical-align:-2px}
+
+/* Авторство иконок Icons8 (требование бесплатной лицензии). Строка в потоке страницы, не фиксирована. */
+:where(html[data-ui-skin="new"]) .icons-credit { clear: both; padding: 16px 12px 20px; text-align: center; font-size: 11px; line-height: 1.4; color: var(--ui-text-3, #a3a3a3); }
+:where(html[data-ui-skin="new"]) .icons-credit a { color: inherit; text-decoration: underline; text-decoration-color: var(--ui-lime, #b5eb7b); text-underline-offset: 2px; }
+:where(html[data-ui-skin="new"]) .icons-credit a:hover { color: var(--ui-text, #141414); }

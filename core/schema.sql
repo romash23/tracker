@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS departments (
   headcount_retail REAL DEFAULT NULL,
   headcount_corp REAL DEFAULT NULL,
   expert_coef_retail REAL DEFAULT NULL,
-  expert_coef_corp REAL DEFAULT NULL
+  expert_coef_corp REAL DEFAULT NULL,
+  short_name TEXT DEFAULT '',   -- = name (аббревиатура банка)
+  full_name TEXT DEFAULT ''     -- полное название банка
 );
 
 CREATE TABLE IF NOT EXISTS employees (
@@ -81,6 +83,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   task_type TEXT DEFAULT '',
   -- Карман: свободный текст, редактируется админом
   pocket TEXT DEFAULT '',
+  -- Карта проверок: КМ (XX-XXXXX), тип ('АП' | 'Другое'), номер итогового документа (свободный текст)
+  km TEXT DEFAULT '',
+  audit_type TEXT DEFAULT '',
+  final_doc_no TEXT DEFAULT '',
+  -- устарело: файл итогового документа (загрузка убрана), колонки оставлены для старых БД
+  final_doc_name TEXT DEFAULT '',
+  final_doc_path TEXT DEFAULT '',
   -- Ответственный (куратор ЦА): 'Куратор1' | 'Куратор2' | 'Куратор3' | 'нет'
   curator TEXT DEFAULT '',
   -- Вид задачи: 'audit' (аудиторская проверка, по умолчанию) | 'other' (другое)

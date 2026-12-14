@@ -50,7 +50,7 @@ body {
     margin: 0; padding: 16px; font-size: 14px;
     background: var(--pg-bg, #0f0f0f);
     background-attachment: fixed;
-    color: var(--pg-text, #e8e8e8);
+    color: var(--pg-text, var(--uix-ededed, #e8e8e8));
     min-height: 100vh;
 }
 .w { max-width: 1800px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
@@ -59,20 +59,20 @@ body {
     display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
     padding: 14px 18px;
     background: var(--pg-card-bg, #1a1a1a);
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22)));
     border-radius: 14px;
 }
-.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, #f5d76e); }
+.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
 .back {
     color: var(--pg-desc, #c8c8c8); text-decoration: none;
-    padding: 6px 14px; border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    padding: 6px 14px; border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22)));
     border-radius: 20px; font-size: 0.85rem;
 }
 .back:hover { background: var(--pg-accent-bg); color: var(--pg-accent); }
 .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .presets button {
     padding: 6px 14px; border-radius: 8px; background: transparent;
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22)));
     color: var(--pg-desc, #c8c8c8);
     font-size: 0.82rem; font-weight: 700; cursor: pointer; font-family: inherit;
 }
@@ -80,52 +80,52 @@ body {
 .presets button.active { background: var(--pg-accent-bg); border-color: var(--pg-accent); color: var(--pg-accent); }
 .period {
     padding: 6px 8px; border-radius: 8px;
-    border: 1px solid var(--pg-input-border, rgba(245,215,110,0.26));
-    background: var(--pg-input-bg, #232323);
-    color: var(--pg-text, #e8e8e8);
+    border: 1px solid var(--pg-input-border, var(--uix-ra-181-235-123-0p26, rgba(245,215,110,0.26)));
+    background: var(--pg-input-bg, var(--uix-232723, #232323));
+    color: var(--pg-text, var(--uix-ededed, #e8e8e8));
     font-family: inherit; font-size: 0.8rem;
 }
 .period-btn {
     padding: 6px 12px; border-radius: 8px;
-    border: 1px solid var(--pg-input-border, rgba(245,215,110,0.26));
-    background: var(--pg-input-bg, #232323);
-    color: var(--pg-text, #e8e8e8);
+    border: 1px solid var(--pg-input-border, var(--uix-ra-181-235-123-0p26, rgba(245,215,110,0.26)));
+    background: var(--pg-input-bg, var(--uix-232723, #232323));
+    color: var(--pg-text, var(--uix-ededed, #e8e8e8));
     font-family: inherit; font-size: 0.85rem; cursor: pointer;
 }
 .period-btn:hover { color: var(--pg-accent); border-color: var(--pg-accent); }
 .range-info {
     display: flex; align-items: center; gap: 6px;
     padding: 6px 12px; border-radius: 20px;
-    background: var(--pg-inner-bg, #232323);
-    border: 1px solid var(--pg-card-border-soft, rgba(245,215,110,0.14));
+    background: var(--pg-inner-bg, var(--uix-232723, #232323));
+    border: 1px solid var(--pg-card-border-soft, var(--uix-ra-181-235-123-0p14, rgba(245,215,110,0.14)));
     font-size: 0.75rem; color: var(--pg-desc, #c8c8c8);
 }
-.range-info b { color: var(--pg-accent, #f5d76e); }
+.range-info b { color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
 
 /* KPI */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .kpi {
     padding: 14px 16px; background: var(--pg-card-bg, #1a1a1a);
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22)));
     border-radius: 12px; position: relative; overflow: hidden;
 }
 .kpi::after {
     content: ''; position: absolute; right: -20px; top: -20px;
     width: 80px; height: 80px; border-radius: 50%;
-    background: radial-gradient(circle, rgba(245,215,110,0.08), transparent 70%);
+    background: radial-gradient(circle, var(--uix-ra-181-235-123-0p08, rgba(245,215,110,0.08)), transparent 70%);
     pointer-events: none;
 }
-.kpi .v { font-size: 1.55rem; font-weight: 800; line-height: 1.05; color: var(--pg-accent, #f5d76e); }
+.kpi .v { font-size: 1.55rem; font-weight: 800; line-height: 1.05; color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
 .kpi .l { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--pg-meta, #a0a0a0); font-weight: 700; margin-top: 4px; }
-.kpi.danger .v { color: var(--pg-err, #ec7063); }
-.kpi.warn .v { color: var(--pg-warn, #f7dc6f); }
-.kpi.ok .v { color: var(--pg-ok, #58d68d); }
-.kpi.info .v { color: var(--pg-info, #6dc2f0); }
+.kpi.danger .v { color: var(--pg-err, var(--uix-f0625f, #ec7063)); }
+.kpi.warn .v { color: var(--pg-warn, var(--uix-b5eb7b, #f7dc6f)); }
+.kpi.ok .v { color: var(--pg-ok, var(--uix-4cc46f, #58d68d)); }
+.kpi.info .v { color: var(--pg-info, var(--uix-c9f1a0, #6dc2f0)); }
 
 /* Health */
 .health {
     padding: 20px 24px; background: var(--pg-card-bg, #1a1a1a);
-    border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22));
+    border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22)));
     border-radius: 14px; display: grid;
     grid-template-columns: auto 1fr auto; gap: 20px; align-items: center;
 }
@@ -134,37 +134,37 @@ body {
 .health-ring .val {
     position: absolute; inset: 0;
     display: flex; align-items: center; justify-content: center;
-    font-size: 1.5rem; font-weight: 800; color: var(--pg-accent, #f5d76e);
+    font-size: 1.5rem; font-weight: 800; color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e));
 }
 .health .title { font-size: 1.05rem; font-weight: 800; color: var(--pg-text); }
 .health .desc { font-size: 0.85rem; color: var(--pg-meta); margin-top: 4px; line-height: 1.5; }
 .health .badge { padding: 6px 14px; border-radius: 20px; font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.8px; }
-.health .badge.ok { background: rgba(46,204,113,0.18); color: #58d68d; }
-.health .badge.warn { background: rgba(241,196,15,0.20); color: #f7dc6f; }
-.health .badge.danger { background: rgba(231,76,60,0.20); color: #ec7063; }
+.health .badge.ok { background: var(--uix-ra-76-196-111-0p18, rgba(46,204,113,0.18)); color: var(--uix-4cc46f, #58d68d); }
+.health .badge.warn { background: var(--uix-ra-181-235-123-0p20, rgba(241,196,15,0.20)); color: var(--uix-b5eb7b, #f7dc6f); }
+.health .badge.danger { background: var(--uix-ra-229-57-53-0p20, rgba(231,76,60,0.20)); color: var(--uix-f0625f, #ec7063); }
 
 /* Layout */
 .main-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 14px; align-items: start; }
 @media (max-width: 1200px) { .main-grid { grid-template-columns: 1fr; } }
 .col { display: flex; flex-direction: column; gap: 14px; }
 
-.card { padding: 16px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22)); border-radius: 14px; }
+.card { padding: 16px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22))); border-radius: 14px; }
 .card-title {
     display: flex; align-items: center; gap: 8px;
     font-size: 0.78rem; font-weight: 800;
     text-transform: uppercase; letter-spacing: 0.8px;
-    color: var(--pg-accent, #f5d76e);
+    color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e));
     margin-bottom: 12px; padding-bottom: 8px;
-    border-bottom: 1px dashed var(--pg-card-border-soft, rgba(245,215,110,0.14));
+    border-bottom: 1px dashed var(--pg-card-border-soft, var(--uix-ra-181-235-123-0p14, rgba(245,215,110,0.14)));
 }
 .card-title .cnt {
     margin-left: auto; font-size: 0.68rem;
     padding: 1px 8px; border-radius: 8px;
-    background: var(--pg-accent-bg, rgba(245,215,110,0.14));
-    color: var(--pg-accent, #f5d76e); font-weight: 700;
+    background: var(--pg-accent-bg, var(--uix-ra-181-235-123-0p14, rgba(245,215,110,0.14)));
+    color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); font-weight: 700;
 }
-.card-title.danger { color: var(--pg-err, #ec7063); }
-.card-title.warn { color: var(--pg-warn, #f7dc6f); }
+.card-title.danger { color: var(--pg-err, var(--uix-f0625f, #ec7063)); }
+.card-title.warn { color: var(--pg-warn, var(--uix-b5eb7b, #f7dc6f)); }
 
 table.mini { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 table.mini th { text-align: left; padding: 6px 8px; font-size: 0.68rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.6px; color: var(--pg-meta); border-bottom: 1px solid var(--pg-card-border-soft); white-space: nowrap; }
@@ -236,8 +236,8 @@ table.mini td.muted { color: var(--pg-meta); }
                 <div class="card-title"><span>📈</span><span>Динамика активности за период</span></div>
                 <div class="chart-wrap" id="chartActivity"></div>
                 <div class="chart-legend">
-                    <div class="it"><span class="sw" style="background:#5dade2;"></span>Часы в день</div>
-                    <div class="it"><span class="sw" style="background:#58d68d;"></span>Закрыто задач</div>
+                    <div class="it"><span class="sw" style="background:var(--uix-c9f1a0, #5dade2);"></span>Часы в день</div>
+                    <div class="it"><span class="sw" style="background:var(--uix-4cc46f, #58d68d);"></span>Закрыто задач</div>
                 </div>
             </div>
             <div class="card">
@@ -336,7 +336,7 @@ function renderHealth(s){
     var verdict = score >= 75 ? 'Хорошо' : (score >= 50 ? 'Есть проблемы' : 'Критично');
     var r = 36, c = 2 * Math.PI * r;
     var dash = c * (score / 100);
-    var color = score >= 75 ? '#58d68d' : (score >= 50 ? '#f7dc6f' : '#ec7063');
+    var color = score >= 75 ? (window.uiC||String)('#58d68d','#4cc46f') : (score >= 50 ? (window.uiC||String)('#f7dc6f','#b5eb7b') : (window.uiC||String)('#ec7063','#f0625f'));
     var ring = ''
         + '<div class="health-ring">'
         +   '<svg width="88" height="88" viewBox="0 0 88 88">'
@@ -389,11 +389,11 @@ function renderChartStatus(data){
     var el = document.getElementById('chartStatus');
     var legend = document.getElementById('legendStatus');
     var items = [
-        { key: 'active', label: 'Активные', color: '#5dade2' },
-        { key: 'paused', label: 'Приостановлены', color: '#f7dc6f' },
-        { key: 'overdue', label: 'Просрочены', color: '#ec7063' },
-        { key: 'done', label: 'Выполнены', color: '#58d68d' },
-        { key: 'archived', label: 'Архив', color: '#aab7b8' }
+        { key: 'active', label: 'Активные', color: (window.uiC||String)('#5dade2','#c9f1a0') },
+        { key: 'paused', label: 'Приостановлены', color: (window.uiC||String)('#f7dc6f','#b5eb7b') },
+        { key: 'overdue', label: 'Просрочены', color: (window.uiC||String)('#ec7063','#f0625f') },
+        { key: 'done', label: 'Выполнены', color: (window.uiC||String)('#58d68d','#4cc46f') },
+        { key: 'archived', label: 'Архив', color: (window.uiC||String)('#aab7b8','#a0a0a0') }
     ];
     var total = items.reduce(function(s, it){ return s + (data[it.key] || 0); }, 0);
     if (!total) { el.innerHTML = '<div class="empty">Нет задач</div>'; legend.innerHTML = ''; return; }
@@ -466,7 +466,7 @@ function renderTableOverdueEmps(emps){
     if (!emps || !emps.length) { el.innerHTML = '<div class="empty">Просрочек нет</div>'; return; }
     var h = '<table class="mini"><thead><tr><th>Сотрудник</th><th class="num">Просроч.</th><th class="num">Макс. дней</th></tr></thead><tbody>';
     emps.forEach(function(e) {
-        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || '#888') + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num err">' + e.overdue + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
+        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || (window.uiC||String)('#888','#a0a0a0')) + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num err">' + e.overdue + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
     });
     h += '</tbody></table>';
     el.innerHTML = h;
@@ -477,7 +477,7 @@ function renderTableStaleEmps(emps){
     if (!emps || !emps.length) { el.innerHTML = '<div class="empty">Активность есть у всех</div>'; return; }
     var h = '<table class="mini"><thead><tr><th>Сотрудник</th><th class="num">Задач без отметок</th><th class="num">Макс. дней</th></tr></thead><tbody>';
     emps.forEach(function(e) {
-        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || '#888') + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num" style="color:var(--pg-warn);">' + e.count + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
+        h += '<tr><td><div class="emp-cell"><span class="emp-dot" style="background:' + esc(e.color || (window.uiC||String)('#888','#a0a0a0')) + ';"></span>' + (window.__trkEscName?window.__trkEscName(e.name):esc(e.name)) + '</div></td><td class="num" style="color:var(--pg-warn);">' + e.count + '</td><td class="num muted">' + e.max_days + ' дн</td></tr>';
     });
     h += '</tbody></table>';
     el.innerHTML = h;

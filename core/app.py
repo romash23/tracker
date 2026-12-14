@@ -30,6 +30,21 @@ from plugins_loader import load_plugins, HookRegistry
 BASE_DIR = Path(__file__).parent
 # === build v1.0.4 ===
 CONFIG_PATH = BASE_DIR / 'config.json'
+RELEASE_PATH = BASE_DIR / 'release.json'
+
+
+def _read_release_version():
+    """Версия копии из core/release.json или None (запуск из git, без релиза)."""
+    try:
+        v = str(json.loads(RELEASE_PATH.read_text(encoding='utf-8')).get('version') or '').strip()
+        return v or None
+    except Exception:
+        return None
+
+
+def _vtuple(v):
+    import re as _re
+    return tuple(int(x) for x in _re.findall(r'\d+', str(v or '')))
 
 STATUS_LABELS = {
     'planned':     '📝 Запланировано',
@@ -591,11 +606,18 @@ def _audit_details_json(details):
     return s
 
 
+# Карта проверок: КМ, тип проверки, номер итогового документа (свободный текст, без шаблона)
+import re as _re_km
+_KM_RE = _re_km.compile(r'^\d{2}-\d{5}$')
+AUDIT_TYPES = ('АП', 'Другое')
+FINAL_DOC_NO_MAX = 100
+
+
 # PATCH task-history: снимок и дифф карточки проверки для хронологии
 _TASK_HIST_FIELDS = ['name', 'status', 'curator', 'lead_department', 'lead_employee', 'task_type',
                      'pocket', 'task_kind', 'icon', 'start_date', 'deadline', 'is_urgent',
                      'load_coef', 'description', 'folder', 'parent_task_id', 'other_subkind',
-                     'periods_json']
+                     'periods_json', 'km', 'audit_type', 'final_doc_no']
 
 
 def _task_snapshot(db, task_id):
@@ -1042,6 +1064,41 @@ def create_app():
 
     db = TrackerDB(cfg['db_path'])
 
+    # Защита общей БД от устаревших копий (core/SPEC.md, «Обновление из сетевой папки»).
+    # Версия копии — core/release.json (пишет self_update.py / build_release.py). Копия
+    # с самой новой версией поднимает в БД settings['app.min_version']; копия старее
+    # этой отметки не сохраняет изменения (409 outdated_client) и показывает баннер.
+    # Без release.json (запуск из git) проверка не действует.
+    _release_version = _read_release_version()
+    app.config['RELEASE_VERSION'] = _release_version
+    if _release_version:
+        try:
+            _min_v = db.get_setting('app.min_version')
+            if not _min_v or _vtuple(_release_version) > _vtuple(_min_v):
+                db.set_setting('app.min_version', _release_version)
+            elif _vtuple(_release_version) < _vtuple(_min_v):
+                print(f'[!] Общая база уже работает с версией {_min_v}, у вас {_release_version}. '
+                      'Изменения сохраняться не будут: закройте трекер и запустите START.bat заново.')
+        except Exception as _e:
+            print(f'[release] не удалось проверить версию в БД: {_e}')
+    def _outdated_min_version():
+        """Версия из БД, если она новее этой копии, иначе None.
+
+        Без кеша: читается при каждом сохранении и открытии страницы. Иначе копия,
+        запущенная до выхода новой версии, ещё какое-то время писала бы в базу.
+        Запрос — одна строка из settings, на фоне самого сохранения он незаметен.
+        """
+        if not _release_version:
+            return None
+        try:
+            mv = db.get_setting('app.min_version')
+        except Exception:
+            return None
+        if mv and _vtuple(mv) > _vtuple(_release_version):
+            return mv
+        return None
+    app.config['OUTDATED_MIN_VERSION'] = _outdated_min_version
+
     if not db.users_list():
         admin_pwd = secrets.token_urlsafe(10)
         # PATCH v2: hash_kody (кириллица)
@@ -1244,22 +1301,13 @@ def create_app():
             print('[INIT] departments.short_name добавлено')
     except Exception as _e:
         print(f'[INIT] migration pockets: {_e}')
-    # Краткие обозначения банков по регламенту: заполняем пустые и нечисловые-ошибочные (например «2.5»).
+    # Банки везде обозначаются аббревиатурой (name = ПБ, СИБ, ...), полное название — departments.full_name.
+    # Один раз на общую БД: резервная копия, перевод названий, создание недостающих из 11 ТБ (core/tb_banks.py).
     try:
-        import re as _re_sn
-        _SN = {'байкальский': 'ББ', 'волговятский': 'ВВБ', 'дальневосточный': 'ДВБ', 'московский': 'МБ',
-               'поволжский': 'ПБ', 'северозападный': 'СЗБ', 'сибирский': 'СибБ', 'среднерусский': 'СрБ',
-               'уральский': 'УБ', 'центральночерноземный': 'ЦЧБ', 'югозападный': 'ЮЗБ'}
-        for _r in db.query('SELECT id, name, short_name FROM departments'):
-            _cur = str(_r['short_name'] or '').strip()
-            if _cur and _re_sn.search('[A-Za-zА-Яа-яЁё]', _cur):
-                continue
-            _k = _re_sn.sub('[^а-я]', '', str(_r['name'] or '').lower().replace('ё', 'е').replace('банк', ''))
-            if _k in _SN:
-                db.exec('UPDATE departments SET short_name=? WHERE id=?', (_SN[_k], _r['id']))
-                print(f"[INIT] short_name {_r['name']} -> {_SN[_k]}")
+        import tb_banks as _tbb
+        _tbb.migrate(db)
     except Exception as _e:
-        print(f'[INIT] short_name banks: {_e}')
+        print(f'[INIT] bank abbr: {_e}')
     # PATCH pockets-year — карманы ведутся по годам: на каждый год свой список и план проверок.
     # Старый карман переносится в каждый год, где он встречается в проверках или планах (и в текущий, если открыт).
     try:
@@ -1345,7 +1393,14 @@ def create_app():
         # Подвиды «Другого»: audit_extra (доп. задача в проверке) | ck (задачи по ЦК) | other
         for _col, _ddl in (('parent_task_id', "TEXT DEFAULT ''"),
                            ('other_subkind', "TEXT DEFAULT ''"),
-                           ('periods_json', "TEXT DEFAULT ''")):
+                           ('periods_json', "TEXT DEFAULT ''"),
+                           # Карта проверок: КМ (XX-XXXXX), тип (АП/Другое), номер итогового документа.
+                           # final_doc_name/final_doc_path — от прежней загрузки файла, больше не используются.
+                           ('km', "TEXT DEFAULT ''"),
+                           ('audit_type', "TEXT DEFAULT ''"),
+                           ('final_doc_name', "TEXT DEFAULT ''"),
+                           ('final_doc_path', "TEXT DEFAULT ''"),
+                           ('final_doc_no', "TEXT DEFAULT ''")):
             if _col not in cols:
                 db.exec(f"ALTER TABLE tasks ADD COLUMN {_col} {_ddl}")
                 print(f'[INIT] tasks.{_col} добавлено')
@@ -1411,7 +1466,49 @@ def create_app():
                 if _gu and _gu.get('role') == GUEST_ROLE and request.path not in _GUEST_POST_OK:
                     return jsonify({'success': False, 'error': 'Гость может только просматривать данные',
                                     'code': 'guest_readonly'}), 403
+            if request.path.startswith('/api/') and request.path not in _GUEST_POST_OK:
+                _mv = _outdated_min_version()
+                if _mv:
+                    return jsonify({'success': False, 'code': 'outdated_client', 'min_version': _mv,
+                                    'version': _release_version,
+                                    'error': f'Вышла новая версия трекера ({_mv}), изменения не сохранены. '
+                                             'Закройте окно трекера и запустите START.bat заново: '
+                                             'обновление установится автоматически.'}), 409
         return None
+
+    @app.after_request
+    def _inject_ui_skin(resp):
+        # Два стиля интерфейса (core/static/UI_SPEC.md, «Два стиля»). В каждую HTML-страницу, включая
+        # страницы плагинов, перед </head> добавляются: ui_skin.js (синхронно, ставит
+        # <html data-ui-skin>), ui_skin_tokens.css (цвета нового стиля), icons.css и icons.js
+        # (иконки вместо эмодзи, только в новом стиле). Разметка страницы не меняется.
+        try:
+            if (resp.mimetype == 'text/html' and not resp.direct_passthrough
+                    and resp.status_code == 200 and not resp.is_streamed):
+                body = resp.get_data(as_text=True)
+                if '</head>' in body and '/static/ui_skin.js' not in body:
+                    v = app.config.get('STATIC_VERSION', '')
+                    tag = ('<script src="/static/ui_skin.js?v=%s"></script>'
+                           '<link rel="stylesheet" href="/static/ui_skin_tokens.css?v=%s">'
+                           '<link rel="stylesheet" href="/static/icons.css?v=%s">'
+                           '<script src="/static/icons.js?v=%s" defer></script>' % (v, v, v, v))
+                    resp.set_data(body.replace('</head>', tag + '</head>', 1))
+                    _mv = _outdated_min_version()
+                    if _mv:
+                        body = resp.get_data(as_text=True)
+                        i = body.find('<body')
+                        j = body.find('>', i) if i >= 0 else -1
+                        if j > 0:
+                            banner = ('<div id="trkOutdated" role="alert" style="position:sticky;top:0;'
+                                      'z-index:100000;padding:10px 16px;background:#f26a35;color:#fff;'
+                                      'font:600 14px/1.4 Inter,Segoe UI,sans-serif;text-align:center">'
+                                      'Вышла новая версия трекера (%s), у вас %s. Изменения не сохраняются: '
+                                      'закройте окно трекера и запустите START.bat заново, обновление '
+                                      'установится автоматически.</div>' % (_mv, _release_version))
+                            resp.set_data(body[:j + 1] + banner + body[j + 1:])
+        except Exception:
+            pass
+        return resp
 
     @app.after_request
     def _security_headers(resp):
@@ -1526,8 +1623,14 @@ def create_app():
             log_truncated = False
         today = date.today().strftime('%Y-%m-%d')
         tasks = []
+        # Комментарии проверки (tasks.folder) видит только администратор: остальным поле приходит пустым
+        _cm_admin = (u.get('role') == 'admin')
         for t in data['tasks']:
             tt = dict(t)
+            if not _cm_admin:
+                tt['folder'] = ''
+            tt.pop('final_doc_path', None)
+            tt.pop('final_doc_name', None)
             tt['overdue'] = _is_overdue(t, today)
             tt['completion_kind'] = _completion_kind(t)
             tasks.append(tt)
@@ -1538,6 +1641,7 @@ def create_app():
             'success': True,
             'employees': data['employees'],
             'tasks': tasks,
+            'map_statuses': _amap.statuses(db),
             'log': data['log'],
             'log_truncated': log_truncated,
             'log_days_used': log_days,
@@ -1813,12 +1917,15 @@ def create_app():
                      expert_coef_retail, expert_coef_corp, dep_id))
         except Exception as _e:
             print(f'[dept save] headcount_dir update: {_e}')
-        if 'short_name' in body:
-            try:
-                db.exec('UPDATE departments SET short_name=? WHERE id=?',
-                        (str(body.get('short_name') or '').strip()[:8], dep_id))
-            except Exception as _e:
-                print(f'[dept save] short_name: {_e}')
+        # name — аббревиатура банка, short_name держим равным ему; полное название — full_name.
+        try:
+            if 'full_name' in body:
+                db.exec('UPDATE departments SET short_name=?, full_name=? WHERE id=?',
+                        (name, str(body.get('full_name') or '').strip()[:120], dep_id))
+            else:
+                db.exec('UPDATE departments SET short_name=? WHERE id=?', (name, dep_id))
+        except Exception as _e:
+            print(f'[dept save] short_name/full_name: {_e}')
         _audit(db, u, 'create' if created else 'update', 'department', dep_id,
                {'name': name, 'head_employee_id': head_employee_id})
         return jsonify({'success': True, 'id': dep_id, 'created': created})
@@ -1907,6 +2014,22 @@ def create_app():
         name = str(body.get('name', '')).strip()[:200]
         icon = str(body.get('icon', '')).strip()[:8] or '📋'
         description = str(body.get('description', '')).strip()[:2000]
+        # Описание больше не редактируется в карточке: если клиент его не прислал — сохраняем прежнее
+        _old_row = db.query_one('SELECT description, km, audit_type, final_doc_no FROM tasks WHERE id=?', (task_id,)) if task_id else None
+        if 'description' not in body and _old_row:
+            description = str(_old_row.get('description') or '')
+        # КМ: формат XX-XXXXX (только цифры); тип: АП | Другое. Не присланы — не трогаем.
+        km = str(body.get('km', '') or '').strip() if 'km' in body else str((_old_row or {}).get('km') or '')
+        if km and not _KM_RE.match(km):
+            return jsonify({'success': False, 'error': 'КМ должен быть в формате XX-XXXXX, где X — цифра'}), 400
+        audit_type = str(body.get('audit_type', '') or '').strip() if 'audit_type' in body else str((_old_row or {}).get('audit_type') or '')
+        if audit_type and audit_type not in AUDIT_TYPES:
+            return jsonify({'success': False, 'error': 'Тип проверки должен быть одним из: ' + ', '.join(AUDIT_TYPES)}), 400
+        # Итоговый документ: только номер, формат не проверяется. Не прислан — не трогаем.
+        if 'final_doc_no' in body:
+            final_doc_no = ' '.join(str(body.get('final_doc_no') or '').split())[:FINAL_DOC_NO_MAX]
+        else:
+            final_doc_no = str((_old_row or {}).get('final_doc_no') or '')
         status = str(body.get('status', 'active')).strip()[:20]
         deadline = str(body.get('deadline', '')).strip()[:20]
         start_date = str(body.get('start_date', '')).strip()[:20]
@@ -2281,6 +2404,13 @@ def create_app():
                      json.dumps(periods, ensure_ascii=False) if periods else '', task_id))
         except Exception as _e:
             print(f'[task_save] subkind/periods failed: {_e}')
+        try:
+            _is_audit = task_kind != 'other'
+            db.exec('UPDATE tasks SET km=?, audit_type=?, final_doc_no=? WHERE id=?',
+                    (km if _is_audit else '', audit_type if _is_audit else '',
+                     final_doc_no if _is_audit else '', task_id))
+        except Exception as _e:
+            print(f'[task_save] km/audit_type/final_doc_no failed: {_e}')
         # PATCH v1.0.9: если админ вручную вернул задачу из done в другой
         # статус — снимаем метку авто (статус снова считается решением админа).
         try:
@@ -2410,6 +2540,7 @@ def create_app():
                 names[r.get('username') or ''] = r.get('display_name') or r.get('username') or ''
         except Exception:
             pass
+        _hist_admin = (current_user(db) or {}).get('role') == 'admin'
         events = []
         for r in db.query("SELECT ts, username, kind, details FROM audit_log "
                           "WHERE entity='task' AND entity_id=? ORDER BY ts, id", (task_id,)):
@@ -2419,6 +2550,9 @@ def create_app():
                 det = {}
             un = r.get('username') or ''
             who = 'система' if (not un or un.startswith('system')) else names.get(un, un)
+            if not _hist_admin and isinstance(det, dict) and isinstance(det.get('changes'), list):
+                # Изменения комментариев (folder) в хронологии — только администратору
+                det['changes'] = [c for c in det['changes'] if not (isinstance(c, dict) and c.get('field') == 'folder')]
             events.append({'ts': r.get('ts') or '', 'kind': r.get('kind') or '', 'who': who,
                            'details': det if isinstance(det, dict) else {}})
         for x in db.query('SELECT * FROM task_extensions WHERE task_id=? ORDER BY extended_at', (task_id,)):
@@ -2471,7 +2605,9 @@ def create_app():
         _snapshot = {'logs_deleted': len(_logs)} if _logs else {}
         # PATCH v2: передаём drop_logs=True — удаляем в одной транзакции с задачей
         db.delete_task(tid, drop_logs=bool(_logs))
-        _audit(db, current_user(db), 'delete', 'task', tid, _snapshot)
+        _u = current_user(db)
+        _audit(db, _u, 'delete', 'task', tid, _snapshot)
+        app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=_u, reason='Удаление проверки', task_id=tid)
         return jsonify({'success': True, 'logs_deleted': len(_logs) if _logs else 0})
 
     # ============================================================
@@ -4017,6 +4153,230 @@ def create_app():
     # ============================================================
     # API: TASK CARD
     # ============================================================
+    # ---------- Карта проверок: загрузка листа «Карта проверок» из banks_by_season.xlsx ----------
+    import audit_map_import as _amap
+    try:
+        _amap.ensure_columns(db)
+    except Exception as _e:
+        print(f'[INIT] audit map columns: {_e}')
+
+    def _amap_upload():
+        """(user, name, raw) или (None, None, ответ с ошибкой). Только администратор, .xlsx до 10 МБ."""
+        u = current_user(db)
+        if (u or {}).get('role') != 'admin':
+            return None, None, (jsonify({'success': False, 'error': 'Загружать карту может только администратор'}), 403)
+        lim = 10 * 1024 * 1024
+        if request.content_length and request.content_length > lim + 256 * 1024:
+            return None, None, (jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400)
+        f = request.files.get('file')
+        if not f or not f.filename:
+            return None, None, (jsonify({'success': False, 'error': 'Файл не выбран'}), 400)
+        name = Path(f.filename.replace('\\', '/')).name[:255]
+        if Path(name).suffix.lower() != '.xlsx':
+            return None, None, (jsonify({'success': False, 'error': 'Нужен файл .xlsx'}), 400)
+        raw = f.stream.read(lim + 1)
+        if len(raw) > lim:
+            return None, None, (jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400)
+        return u, name, raw
+
+    def _amap_plan(raw):
+        rows, warns = _amap.read_rows(raw)
+        plan = _amap.build_plan(db, rows)
+        plan['warnings'] = warns + plan['warnings']
+        return plan
+
+    def _amap_public(plan):
+        """План для окна: без служебных map_*-полей, только то, что показываем."""
+        out = []
+        for it in plan['items']:
+            if it['action'] == 'same':
+                continue
+            out.append({'row': it['row'], 'name': it['name'], 'action': it['action'],
+                        'match': it.get('match', ''), 'fields': sorted(it.get('fields') or {}),
+                        'add_deps': len(it.get('add_deps') or []), 'conflicts': it.get('conflicts') or []})
+        return out
+
+    @app.route('/api/tracker/map/import/inspect', methods=['POST'])
+    @login_required
+    def api_map_import_inspect():
+        """Шаг 1: что изменится. БД не меняется."""
+        u, name, raw = _amap_upload()
+        if u is None:
+            return raw
+        try:
+            plan = _amap_plan(raw)
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        return jsonify({'success': True, 'file': name, 'summary': plan['summary'],
+                        'items': _amap_public(plan), 'warnings': plan['warnings'][:200],
+                        'new_banks': [b['name'] for b in plan.get('new_banks') or []]})
+
+    @app.route('/api/tracker/map/import', methods=['POST'])
+    @login_required
+    def api_map_import():
+        """Шаг 2: план строится заново по тому же файлу и выполняется в одной транзакции."""
+        u, name, raw = _amap_upload()
+        if u is None:
+            return raw
+        try:
+            plan = _amap_plan(raw)
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        try:
+            res = _amap.apply_plan(db, plan)
+        except Exception as e:
+            print(f'[map_import] {type(e).__name__}: {e}')
+            return jsonify({'success': False, 'error': 'Не удалось сохранить карту в базу'}), 500
+        app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason='Загрузка карты проверок из файла «%s»' % name[:80])
+        _audit(db, u, 'import', 'audit_map', name, {
+            'name': name, 'summary': plan['summary'], 'created': res['created'],
+            'filled': [{'id': it['task_id'], 'fields': it['fields'], 'add_deps': it['add_deps']}
+                       for it in plan['items'] if it['action'] == 'update'][:300]})
+        return jsonify({'success': True, 'file': name, 'summary': plan['summary'],
+                        'created': len(res['created']), 'updated': len(res['updated']),
+                        'new_banks': res.get('new_banks') or [],
+                        'warnings': plan['warnings'][:200]})
+
+    @app.route('/api/tracker/map/task', methods=['POST'])
+    @login_required
+    @permission_required('action.task.edit')
+    def api_map_task_edit():
+        """Правка полей карты у одной проверки:
+          map_status — «Статус АП» (только статус, который приходил из файла); статус трекера следует за ним;
+          scores     — «Загрузка ТБ» ({банк: число}, пусто или 0 — банк не участвует);
+          points     — v1.17: баллы рейтинга банкам проверки ({банк: число}, 0 допустим, пусто — не выставлено);
+          project    — v1.17: поля строки «Таблицы текущих проектов» ({заголовок: значение}).
+        Перевод в «Реализацию»/«Завершено» требует баллов у всех банков проверки и обязательных полей
+        (иначе 400 с need={banks, fields}); после этого проверка попадает в таблицу проектов рейтинга.
+        Следующая загрузка карты из файла снова заменит «Статус АП» и «Загрузку ТБ» значениями файла."""
+        body = request.get_json(silent=True, force=True) or {}
+        tid = str(body.get('id') or '').strip()
+        row = db.query_one('SELECT id, name, status, lead_department, map_lead_tb, map_participants, map_status, '
+                           'map_scores_json, map_points_json, map_project_json FROM tasks WHERE id=?', (tid,)) if tid else None
+        if not row:
+            return jsonify({'success': False, 'error': 'Проверка не найдена'}), 404
+        sets, before, after = {}, {}, {}
+        if 'map_status' in body:
+            v = _amap.canon_status(body.get('map_status'))
+            if v:
+                allowed = {_amap._norm(x): x for x in _amap.statuses(db)}
+                if _amap._norm(v) not in allowed:
+                    return jsonify({'success': False, 'error': 'Статус «%s» не встречается в карте проверок' % v[:60]}), 400
+                v = allowed[_amap._norm(v)]
+            if v != (row['map_status'] or ''):
+                sets['map_status'] = v
+                before['map_status'], after['map_status'] = row['map_status'] or '', v
+                if v:
+                    st = _amap.tracker_status(v)
+                    if st != (row['status'] or ''):
+                        sets['status'] = st
+                        before['status'], after['status'] = row['status'] or '', st
+
+        def _nums(sc, what, lo, hi, keep_zero):
+            if not isinstance(sc, dict):
+                raise ValueError('Некорректный формат: %s' % what)
+            out = {}
+            for b, x in sc.items():
+                b = str(b).strip().upper()
+                if b not in _amap.tb_banks.ABBRS:
+                    raise ValueError('Неизвестный банк «%s»' % b[:20])
+                if x is None or (isinstance(x, str) and not x.strip()):
+                    continue
+                try:
+                    f = float(str(x).replace(',', '.').replace(' ', '').replace('\xa0', ''))
+                except ValueError:
+                    raise ValueError('%s: «%s» не число' % (b, str(x)[:20]))
+                if f != f or f < lo or f > hi:
+                    raise ValueError('%s: %s должна быть от %s до %s' % (b, what, lo, hi))
+                if f or keep_zero:
+                    out[b] = round(f, 4)
+            return {b: out[b] for b in _amap.tb_banks.ABBRS if b in out}
+
+        try:
+            if 'scores' in body:
+                ordered = _nums(body.get('scores'), 'загрузка', 0, 100, False)
+                js = json.dumps(ordered, ensure_ascii=False) if ordered else ''
+                if _amap.scores_of(js) != _amap.scores_of(row['map_scores_json']):
+                    sets['map_scores_json'] = js
+                    before['scores'], after['scores'] = _amap.scores_of(row['map_scores_json']), ordered
+            if 'points' in body:
+                pts = _nums(body.get('points'), 'балл', -_amap.MAX_POINTS, _amap.MAX_POINTS, True)
+                js = json.dumps(pts, ensure_ascii=False) if pts else ''
+                if _amap.points_of(js) != _amap.points_of(row['map_points_json']):
+                    sets['map_points_json'] = js
+                    before['points'], after['points'] = _amap.points_of(row['map_points_json']), pts
+            if 'project' in body:
+                pj = body.get('project')
+                if not isinstance(pj, dict):
+                    raise ValueError('Некорректный формат полей таблицы проектов')
+                known = {_amap._norm(f['name']): f for f in _amap.project_fields(db)}
+                cur_pj = _amap.project_of(row['map_project_json'])
+                new_pj = dict(cur_pj)
+                for k, x in pj.items():
+                    f = known.get(_amap._norm(k))
+                    if not f:
+                        raise ValueError('Неизвестное поле «%s»' % str(k)[:40])
+                    if x is None or (isinstance(x, str) and not x.strip()):
+                        new_pj.pop(f['name'], None)
+                        continue
+                    if f['numeric']:
+                        try:
+                            x = float(str(x).replace(',', '.').replace(' ', ''))
+                        except ValueError:
+                            raise ValueError('«%s»: нужно число' % f['name'])
+                        x = int(x) if x == int(x) else round(x, 4)
+                    else:
+                        x = str(x).strip()[:2000]
+                    new_pj[f['name']] = x
+                if new_pj != cur_pj:
+                    sets['map_project_json'] = json.dumps(new_pj, ensure_ascii=False) if new_pj else ''
+                    before['project'], after['project'] = cur_pj, new_pj
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        # переход в «Реализацию» (и «Завершено»): все баллы банков-участников и поля строки проектов — обязательны
+        st_new = sets.get('map_status', row['map_status'] or '')
+        if _amap._norm(st_new) in _amap.NEEDS_POINTS and ('map_status' in sets or 'map_points_json' in sets or 'map_project_json' in sets):
+            pts = _amap.points_of(sets.get('map_points_json', row['map_points_json']))
+            pj = _amap.project_of(sets.get('map_project_json', row['map_project_json']))
+            need = _amap.missing_for_rating(db, tid, pts, pj, row)
+            if need['banks'] or need['fields']:
+                msg = []
+                if need['banks']:
+                    msg.append('баллы банкам: ' + ', '.join(need['banks']))
+                if need['fields']:
+                    msg.append('поля: ' + ', '.join(need['fields']))
+                return jsonify({'success': False, 'error': 'Для статуса «%s» не хватает: %s' % (st_new, '; '.join(msg)),
+                                'need': need, 'banks': _amap.task_banks(db, tid, row), 'fields': _amap.project_fields(db),
+                                'points': pts, 'project': pj, 'map_status': st_new}), 400
+        u = current_user(db)
+        if sets:
+            db.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets), list(sets.values()) + [tid])
+            _audit(db, u, 'edit', 'audit_map', tid, {'name': row['name'], 'before': before, 'after': after})
+            reason = 'Карта проверок: ' + ', '.join(
+                {'map_status': '«Статус АП»', 'map_scores_json': '«Загрузка ТБ»', 'map_points_json': 'баллы участников',
+                 'map_project_json': 'поля таблицы проектов', 'status': ''}.get(k, k) for k in sets if k != 'status') \
+                + ' — ' + (row['name'] or '')[:80]
+            app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason=reason, task_id=tid)
+        cur = db.query_one('SELECT status, map_status, map_scores_json, map_points_json, map_project_json FROM tasks WHERE id=?', (tid,))
+        return jsonify({'success': True, 'changed': bool(sets), 'id': tid, 'status': cur['status'] or '',
+                        'map_status': cur['map_status'] or '', 'map_scores_json': cur['map_scores_json'] or '',
+                        'map_points_json': cur['map_points_json'] or '', 'map_project_json': cur['map_project_json'] or '',
+                        'in_rating': _amap.in_rating(cur['map_status'])})
+
+    @app.route('/api/tracker/map/realize_info', methods=['GET'])
+    @login_required
+    def api_map_realize_info():
+        """v1.17: что нужно для перевода проверки в «Реализацию»: банки проверки, поля строки проектов, текущие значения."""
+        tid = request.args.get('id', '').strip()
+        row = db.query_one('SELECT id, lead_department, map_lead_tb, map_participants, map_status, map_points_json, '
+                           'map_project_json FROM tasks WHERE id=?', (tid,)) if tid else None
+        if not row:
+            return jsonify({'success': False, 'error': 'Проверка не найдена'}), 404
+        pts, pj = _amap.points_of(row['map_points_json']), _amap.project_of(row['map_project_json'])
+        return jsonify({'success': True, 'banks': _amap.task_banks(db, tid, row), 'fields': _amap.project_fields(db),
+                        'points': pts, 'project': pj, 'need': _amap.missing_for_rating(db, tid, pts, pj, row),
+                        'needs_statuses': list(_amap.NEEDS_POINTS)})
+
     @app.route('/api/tracker/task/card', methods=['GET'])
     @login_required
     @permission_required('tab.summary')
@@ -4219,7 +4579,8 @@ def create_app():
                 'completion_kind': ck, 'days_delta': dd,
                 'overdue': _is_overdue(t, today),
                 'description': t.get('description', ''),
-                'folder': t.get('folder', ''),
+                # Комментарии — только администратору, как в /api/tracker/state
+                'folder': t.get('folder', '') if (current_user(db) or {}).get('role') == 'admin' else '',
                 'orders': list(t.get('orders') or []),
                 'links': list(t.get('links') or []),
                 'extra_meta': list(t.get('extra_meta') or []),
@@ -4707,6 +5068,16 @@ def create_app():
         )
         _audit(db, u, 'update', 'user', u['id'], {'kody_changed': True})
         return jsonify({'success': True})
+
+    @app.route('/api/app/version', methods=['GET'])
+    @login_required
+    def api_app_version():
+        try:
+            mv = db.get_setting('app.min_version')
+        except Exception:
+            mv = None
+        return jsonify({'success': True, 'version': _release_version, 'min_version': mv,
+                        'outdated': bool(_outdated_min_version())})
 
     @app.route('/api/settings/db_info', methods=['GET'])
     @login_required

@@ -311,10 +311,10 @@ def _page_html():
 <script src="/static/plugin_mask.js"></script>
 <style>
 * { box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; padding: 16px; font-size: 14px; background: var(--pg-bg, #0f0f0f); background-attachment: fixed; color: var(--pg-text, #e8e8e8); min-height: 100vh; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; margin: 0; padding: 16px; font-size: 14px; background: var(--pg-bg, #0f0f0f); background-attachment: fixed; color: var(--pg-text, var(--uix-ededed, #e8e8e8)); min-height: 100vh; }
 .w { max-width: 1800px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-.head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, rgba(245,215,110,0.22)); border-radius: 14px; }
-.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, #f5d76e); }
+.head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 18px; background: var(--pg-card-bg, #1a1a1a); border: 1px solid var(--pg-card-border, var(--uix-ra-181-235-123-0p22, rgba(245,215,110,0.22))); border-radius: 14px; }
+.head h1 { margin: 0; font-size: 1.2rem; font-weight: 800; color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
 .back { color: var(--pg-desc, #c8c8c8); text-decoration: none; padding: 6px 14px; border: 1px solid var(--pg-card-border); border-radius: 20px; font-size: 0.85rem; }
 .back:hover { background: var(--pg-accent-bg); color: var(--pg-accent); }
 .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
@@ -327,10 +327,10 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .kpi { padding: 14px 16px; background: var(--pg-card-bg); border: 1px solid var(--pg-card-border); border-radius: 12px; }
 .kpi .v { font-size: 1.5rem; font-weight: 800; line-height: 1.05; color: var(--pg-accent); }
 .kpi .l { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.8px; color: var(--pg-meta); font-weight: 700; margin-top: 4px; }
-.kpi.danger .v { color: var(--pg-err, #ec7063); }
-.kpi.warn .v { color: var(--pg-warn, #f7dc6f); }
-.kpi.ok .v { color: var(--pg-ok, #58d68d); }
-.kpi.info .v { color: var(--pg-info, #6dc2f0); }
+.kpi.danger .v { color: var(--pg-err, var(--uix-f0625f, #ec7063)); }
+.kpi.warn .v { color: var(--pg-warn, var(--uix-b5eb7b, #f7dc6f)); }
+.kpi.ok .v { color: var(--pg-ok, var(--uix-4cc46f, #58d68d)); }
+.kpi.info .v { color: var(--pg-info, var(--uix-c9f1a0, #6dc2f0)); }
 
 .section-h { display: flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--pg-card-bg); border: 1px solid var(--pg-card-border); border-radius: 12px; font-size: 0.9rem; font-weight: 800; color: var(--pg-text); }
 .section-h .icon { font-size: 1.15rem; }
@@ -353,9 +353,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .kpi-l { font-size: 0.6rem; text-transform: uppercase; letter-spacing: 0.5px; color: var(--pg-meta); margin-top: 2px; font-weight: 700; }
 .cover-bar { height: 6px; background: rgba(128,128,128,0.16); border-radius: 3px; overflow: hidden; margin: 0 10px; }
 .cover-fill { height: 100%; border-radius: 3px; }
-.cover-fill.ok { background: linear-gradient(90deg, #58d68d, #239b56); }
-.cover-fill.warn { background: linear-gradient(90deg, #f7dc6f, #d4ac0d); }
-.cover-fill.err { background: linear-gradient(90deg, #ec7063, #b03a2e); }
+.cover-fill.ok { background: linear-gradient(90deg, var(--uix-4cc46f, #58d68d), var(--uix-1fa34a, #239b56)); }
+.cover-fill.warn { background: linear-gradient(90deg, var(--uix-b5eb7b, #f7dc6f), var(--uix-8fcb55, #d4ac0d)); }
+.cover-fill.err { background: linear-gradient(90deg, var(--uix-f0625f, #ec7063), var(--uix-e53935, #b03a2e)); }
 .cover-info { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--pg-meta); padding: 0 10px; }
 
 /* КОМАНДЫ — карточки как раньше */
@@ -373,8 +373,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .rank-avatar { width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 800; font-size: 0.6rem; text-shadow: 0 1px 3px rgba(0,0,0,0.4); }
 .rank-name { font-size: 0.82rem; color: var(--pg-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rank-val { font-size: 0.75rem; font-weight: 800; color: var(--pg-accent); padding: 1px 8px; border-radius: 8px; background: var(--pg-accent-bg); }
-.ov-tasks { padding: 8px 10px; background: rgba(231,76,60,0.08); border-left: 3px solid var(--pg-err, #ec7063); border-radius: 8px; }
-.ov-tasks .ot-title { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.6px; color: var(--pg-err, #ec7063); font-weight: 800; margin-bottom: 4px; }
+.ov-tasks { padding: 8px 10px; background: var(--uix-ra-229-57-53-0p08, rgba(231,76,60,0.08)); border-left: 3px solid var(--pg-err, var(--uix-f0625f, #ec7063)); border-radius: 8px; }
+.ov-tasks .ot-title { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.6px; color: var(--pg-err, var(--uix-f0625f, #ec7063)); font-weight: 800; margin-bottom: 4px; }
 .ov-tasks .ot-row { font-size: 0.78rem; color: var(--pg-desc); padding: 2px 0; display: flex; gap: 6px; }
 .ov-tasks .ot-dl { color: var(--pg-meta); font-size: 0.7rem; margin-left: auto; }
 
@@ -393,8 +393,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial
 .lb-medal { font-size: 1rem; text-align: center; }
 .lb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lb-val { font-weight: 800; font-size: 0.75rem; padding: 2px 10px; border-radius: 8px; background: var(--pg-accent-bg); color: var(--pg-accent); white-space: nowrap; }
-.lb-val.err { background: rgba(231,76,60,0.18); color: var(--pg-err, #ec7063); }
-.lb-val.ok { background: rgba(46,204,113,0.18); color: var(--pg-ok, #58d68d); }
+.lb-val.err { background: var(--uix-ra-229-57-53-0p18, rgba(231,76,60,0.18)); color: var(--pg-err, var(--uix-f0625f, #ec7063)); }
+.lb-val.ok { background: var(--uix-ra-76-196-111-0p18, rgba(46,204,113,0.18)); color: var(--pg-ok, var(--uix-4cc46f, #58d68d)); }
 
 /* Таблица */
 .card { padding: 16px 18px; background: var(--pg-card-bg); border: 1px solid var(--pg-card-border); border-radius: 14px; }
@@ -405,10 +405,10 @@ table.cmp th { text-align: left; font-size: 0.68rem; font-weight: 800; text-tran
 table.cmp th.num, table.cmp td.num { text-align: right; }
 table.cmp tbody tr:hover td { background: var(--pg-inner-bg); }
 table.cmp td.num { font-weight: 700; }
-table.cmp td.best { color: var(--pg-ok, #58d68d); }
-table.cmp td.worst { color: var(--pg-err, #ec7063); }
-table.cmp .delta-up { color: var(--pg-ok, #58d68d); }
-table.cmp .delta-down { color: var(--pg-err, #ec7063); }
+table.cmp td.best { color: var(--pg-ok, var(--uix-4cc46f, #58d68d)); }
+table.cmp td.worst { color: var(--pg-err, var(--uix-f0625f, #ec7063)); }
+table.cmp .delta-up { color: var(--pg-ok, var(--uix-4cc46f, #58d68d)); }
+table.cmp .delta-down { color: var(--pg-err, var(--uix-f0625f, #ec7063)); }
 .tm-cell { display: flex; align-items: center; gap: 8px; }
 .tm-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, var(--pg-accent), var(--pg-accent-2)); }
 .dept-chip { display: inline-block; font-size: 0.65rem; padding: 1px 7px; border-radius: 6px; background: var(--pg-inner-bg); color: var(--pg-meta); font-weight: 700; margin-left: 6px; }
@@ -536,7 +536,7 @@ function renderBars(elId, items, opts) {
     if (!items || !items.length) { el.innerHTML = '<div class="empty">Нет данных</div>'; return; }
     opts = opts || {};
     var maxV = Math.max.apply(null, items.map(function(x){return x.value;}).concat([1]));
-    var colorFn = opts.colorFn || function(){ return '#f5d76e'; };
+    var colorFn = opts.colorFn || function(){ return (window.uiC||String)('#f5d76e','#b5eb7b'); };
     var fmtFn = opts.fmtFn || function(v){ return v; };
     var rowsH = 30;
     var W = 560, H = items.length * rowsH + 6;
@@ -686,7 +686,7 @@ function renderCompareTable(elId, rows, opts) {
 
 /* Карточки отделов */
 function renderDeptCard(d){
-    var color = d.department_color || '#f5d76e';
+    var color = d.department_color || (window.uiC||String)('#f5d76e','#b5eb7b');
     var cls = coverCls(d.coverage);
     var isFiltered = state.deptFilter === d.department_id ? ' is-filtered' : '';
     var mgr = d.manager_id ? 'Рук.: <b>'+esc(d.manager_id)+'</b>' : '';
@@ -698,7 +698,7 @@ function renderDeptCard(d){
         + '<div class="dept-kpi">'
         + '<div class="kpi-cell"><div class="kpi-v">'+fmtH(d.total_hours)+'</div><div class="kpi-l">Часов</div></div>'
         + '<div class="kpi-cell"><div class="kpi-v">'+fmtI(d.total_done)+'</div><div class="kpi-l">Закрыто</div></div>'
-        + '<div class="kpi-cell"><div class="kpi-v" style="color:'+(d.total_overdue?'#ec7063':'#f5d76e')+';">'+fmtI(d.total_overdue)+'</div><div class="kpi-l">Просроч.</div></div>'
+        + '<div class="kpi-cell"><div class="kpi-v" style="color:'+(d.total_overdue?(window.uiC||String)('#ec7063','#f0625f'):(window.uiC||String)('#f5d76e','#b5eb7b'))+';">'+fmtI(d.total_overdue)+'</div><div class="kpi-l">Просроч.</div></div>'
         + '</div>'
         + '<div class="cover-bar"><div class="cover-fill '+cls+'" style="width:'+Math.min(d.coverage,100)+'%;"></div></div>'
         + '<div class="cover-info"><span>Покрытие '+fmtPct(d.coverage)+'</span><span>'+fmtH(d.total_hours)+' / '+fmtH(d.possible_hours)+'</span></div>'
@@ -719,7 +719,7 @@ function renderTeamCard(t){
     html += '<div class="team-kpi">'
          + '<div class="kpi-cell"><div class="kpi-v">'+fmtH(t.total_hours)+'</div><div class="kpi-l">Часов</div></div>'
          + '<div class="kpi-cell"><div class="kpi-v">'+fmtI(t.total_done)+'</div><div class="kpi-l">Закрыто</div></div>'
-         + '<div class="kpi-cell"><div class="kpi-v" style="color:'+(t.total_overdue?'#ec7063':'#f5d76e')+';">'+fmtI(t.total_overdue)+'</div><div class="kpi-l">Просроч.</div></div>'
+         + '<div class="kpi-cell"><div class="kpi-v" style="color:'+(t.total_overdue?(window.uiC||String)('#ec7063','#f0625f'):(window.uiC||String)('#f5d76e','#b5eb7b'))+';">'+fmtI(t.total_overdue)+'</div><div class="kpi-l">Просроч.</div></div>'
          + '</div>';
     html += '<div class="cover-bar"><div class="cover-fill '+cls+'" style="width:'+Math.min(t.coverage,100)+'%;"></div></div>';
     html += '<div class="cover-info"><span>Покрытие '+fmtPct(t.coverage)+'</span><span>'+fmtH(t.total_hours)+' / '+fmtH(t.possible_hours)+'</span></div>';
@@ -727,7 +727,7 @@ function renderTeamCard(t){
     html += '<div class="team-kpi" style="grid-template-columns: repeat(3, 1fr);">'
          + '<div class="kpi-cell"><div class="kpi-v">'+fmtPct(ex.on_time_pct)+'</div><div class="kpi-l">В срок</div></div>'
          + '<div class="kpi-cell"><div class="kpi-v">'+(ex.cycle_avg_days?ex.cycle_avg_days+' дн':'—')+'</div><div class="kpi-l">Cycle</div></div>'
-         + (d.hours ? '<div class="kpi-cell"><div class="kpi-v" style="color:'+(d.hours.pct>=0?'#58d68d':'#ec7063')+';">'+(d.hours.pct>=0?'+':'')+fmtPct(d.hours.pct)+'</div><div class="kpi-l">Δ часов</div></div>' : '<div class="kpi-cell"><div class="kpi-v">—</div><div class="kpi-l">Δ часов</div></div>')
+         + (d.hours ? '<div class="kpi-cell"><div class="kpi-v" style="color:'+(d.hours.pct>=0?(window.uiC||String)('#58d68d','#4cc46f'):(window.uiC||String)('#ec7063','#f0625f'))+';">'+(d.hours.pct>=0?'+':'')+fmtPct(d.hours.pct)+'</div><div class="kpi-l">Δ часов</div></div>' : '<div class="kpi-cell"><div class="kpi-v">—</div><div class="kpi-l">Δ часов</div></div>')
          + '</div>';
     html += renderRank('🏆 Топ по часам', t.top_hours, 'hours');
     html += renderRank('✅ Топ по закрытым', t.top_done, 'done');
@@ -750,7 +750,7 @@ function renderRank(title, rows, kind){
     rows.forEach(function(r, i){
         var medal = i === 0 ? '🥇' : (i === 1 ? '🥈' : '🥉');
         var val = kind === 'hours' ? fmtH(r.hours) : (kind === 'done' ? fmtI(r.tasks_done)+' шт' : fmtPct(r.coverage));
-        h += '<div class="rank-row"><span class="rank-medal">'+medal+'</span><span class="rank-avatar" style="background:'+esc(r.color||'#888')+';">'+esc(initials(r.name))+'</span><span class="rank-name">'+(window.__trkEscName?window.__trkEscName(r.name):esc(r.name))+'</span><span class="rank-val">'+val+'</span></div>';
+        h += '<div class="rank-row"><span class="rank-medal">'+medal+'</span><span class="rank-avatar" style="background:'+esc(r.color||(window.uiC||String)('#888','#a0a0a0'))+';">'+esc(initials(r.name))+'</span><span class="rank-name">'+(window.__trkEscName?window.__trkEscName(r.name):esc(r.name))+'</span><span class="rank-val">'+val+'</span></div>';
     });
     return h + '</div>';
 }
@@ -784,10 +784,10 @@ function renderAll(){
     });
 
     renderBars('chartDeptHours', depts.map(function(d){return {name: d.name, value: d.total_hours};}), {
-        colorFn: function(it){ return it.value > 0 ? '#f5d76e' : '#607d8b'; }, fmtFn: fmtH
+        colorFn: function(it){ return it.value > 0 ? (window.uiC||String)('#f5d76e','#b5eb7b') : '#607d8b'; }, fmtFn: fmtH
     });
     renderBars('chartDeptCoverage', depts.map(function(d){return {name: d.name, value: d.coverage};}), {
-        colorFn: function(it){ return it.value >= 70 ? '#58d68d' : (it.value >= 40 ? '#f7dc6f' : '#ec7063'); }, fmtFn: fmtPct
+        colorFn: function(it){ return it.value >= 70 ? (window.uiC||String)('#58d68d','#4cc46f') : (it.value >= 40 ? (window.uiC||String)('#f7dc6f','#b5eb7b') : (window.uiC||String)('#ec7063','#f0625f')); }, fmtFn: fmtPct
     });
 
     var dg = document.getElementById('deptsGrid');
@@ -818,16 +818,16 @@ function renderAll(){
     renderLeaderboard(filtered);
 
     renderBars('chartHours', filtered.map(function(t){return {name: t.name, value: t.total_hours};}), {
-        colorFn: function(){ return '#f5d76e'; }, fmtFn: fmtH
+        colorFn: function(){ return (window.uiC||String)('#f5d76e','#b5eb7b'); }, fmtFn: fmtH
     });
     renderBars('chartCoverage', filtered.map(function(t){return {name: t.name, value: t.coverage};}), {
-        colorFn: function(it){ return it.value >= 70 ? '#58d68d' : (it.value >= 40 ? '#f7dc6f' : '#ec7063'); }, fmtFn: fmtPct
+        colorFn: function(it){ return it.value >= 70 ? (window.uiC||String)('#58d68d','#4cc46f') : (it.value >= 40 ? (window.uiC||String)('#f7dc6f','#b5eb7b') : (window.uiC||String)('#ec7063','#f0625f')); }, fmtFn: fmtPct
     });
     renderBars('chartDone', filtered.map(function(t){return {name: t.name, value: t.total_done};}), {
-        colorFn: function(){ return '#5dade2'; }, fmtFn: function(v){ return fmtI(v)+' шт'; }
+        colorFn: function(){ return (window.uiC||String)('#5dade2','#c9f1a0'); }, fmtFn: function(v){ return fmtI(v)+' шт'; }
     });
     renderBars('chartOverdue', filtered.map(function(t){return {name: t.name, value: t.total_overdue};}), {
-        colorFn: function(){ return '#ec7063'; }, fmtFn: function(v){ return fmtI(v)+' шт'; }
+        colorFn: function(){ return (window.uiC||String)('#ec7063','#f0625f'); }, fmtFn: function(v){ return fmtI(v)+' шт'; }
     });
 
     renderCompareTable('compareTable', filtered, { showDept: true });
