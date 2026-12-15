@@ -677,26 +677,26 @@
         </div>
         <div class="tag-presets" id="tagPresets"></div>
     </div>
-    <div class="form-group"><label>🏢 Отделы</label>
+    <div class="form-group" id="taskDepartmentsGroup">
+        <div class="lead-label-row"><label>🏢 Отделы</label>
+            <div class="lead-inline tk-audit-only" title="Банк-руководитель: выбирается из отмеченных банков-участников">
+                <span class="lead-inline-lbl">👑 Банк-руководитель <span class="lead-req">*</span></span>
+                <select id="task_lead_department" class="lead-select lead-select--sm"></select>
+            </div>
+        </div>
         <div class="dept-multi-list" id="taskDepartmentsList"></div>
         <div class="assignees-hint" id="taskDepartmentsHint"></div>
     </div>
-    <div class="form-group"><label>👥 Назначено</label>
-        <div class="assignees-list" id="taskAssigneesList"></div>
-        <div class="assignees-hint" id="taskAssigneesHint"></div>
-    </div>
-    <div class="form-group tk-audit-only"><label>👑 Руководитель проверки</label>
-        <div class="lead-row">
-            <div class="lead-col">
-                <div class="lead-sub">Банк-руководитель <span class="lead-req">*</span></div>
-                <select id="task_lead_department" class="lead-select"></select>
-            </div>
-            <div class="lead-col">
-                <div class="lead-sub">Сотрудник (необязательно)</div>
-                <select id="task_lead_employee" class="lead-select"></select>
+    <div class="form-group" id="taskAssigneesGroup">
+        <div class="lead-label-row"><label>👥 Назначено</label>
+            <div class="lead-inline tk-audit-only" title="Сотрудник-руководитель: из банка-руководителя (необязательно)">
+                <span class="lead-inline-lbl">👑 Сотрудник</span>
+                <select id="task_lead_employee" class="lead-select lead-select--sm"></select>
             </div>
         </div>
-        <div class="assignees-hint" id="taskLeadHint">Банк — из выбранных участников. Сотрудник — из этого банка.</div>
+        <div class="assignees-list" id="taskAssigneesList"></div>
+        <div class="assignees-hint" id="taskAssigneesHint"></div>
+        <div class="assignees-hint tk-audit-only" id="taskLeadHint">👑 Банк-руководитель — из отмеченных банков (если банк один, он выставляется сам). Сотрудник — из этого банка.</div>
     </div>
     <div class="modal-actions">
         <button class="btn btn-primary" id="saveTaskBtn">💾 Сохранить</button>

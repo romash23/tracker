@@ -3817,6 +3817,8 @@ function renderTaskLead(selDep, selEmp) {
     // банк-руководитель
     var curDep = (typeof selDep !== 'undefined' && selDep !== null) ? selDep : depSel.value;
     if (chosen.indexOf(curDep) === -1) curDep = '';
+    // Один банк-участник — он же руководитель (участников определили → руководитель выставлен сразу)
+    if (!curDep && deps.length === 1 && !depSel.disabled) curDep = deps[0].id;
     if (!deps.length) {
         depSel.innerHTML = '<option value="">— сначала выберите банки-участники —</option>';
         depSel.value = ''; depSel.disabled = true;
@@ -4399,49 +4401,85 @@ function openTaskSummary(task) {
     m.setAttribute('data-task-id', task.id);
     _tsumSyncActions(task);
     _tsumConfirmShow(false);
-    $('tsumTitle').textContent = task.name || '—';
+    var isAudit = (task.task_kind || 'audit') !== 'other';
     var stLbl = (state.taskStatusLabels && state.taskStatusLabels[task.status]) || task.status || '';
     var q = window.trkQuarterValue ? window.trkQuarterValue(task.icon) : '';
-    $('tsumMeta').innerHTML = '<span class="tsum-status tsum-status--' + escapeHtml(task.status || '') + '">' + escapeHtml(stLbl) + '</span>'
-        + (q ? '<span class="tsum-quarter">' + escapeHtml(q) + '</span>' : '');
-    var isAudit = (task.task_kind || 'audit') !== 'other';
-    var h = '';
-    // Руководитель и куратор — всегда, даже если не указаны
-    if (isAudit) {
-        var lead = task.lead_department
-            ? _tsumDepName(task.lead_department) + (task.lead_employee ? ' · ' + _tsumEmpName(task.lead_employee) : '')
-            : '<span class="tsum-missing">не указан</span>';
-        h += _tsumRow('👑 Руководитель', lead, !task.lead_department);
+    $('tsumTitle').innerHTML = (q ? '<span class="tsum-quarter tsum-q">' + escapeHtml(q) + '</span>' : '')
+        + '<span class="tsum-title-txt">' + escapeHtml(task.name || '—') + '</span>';
+    var meta = '<span class="tsum-status tsum-status--' + escapeHtml(task.status || '') + '">' + escapeHtml(stLbl) + '</span>';
+    if (task.task_type) meta += '<span class="tsum-pill">' + (task.task_type === 'корпоративная' ? '🏢 ' : task.task_type === 'розничная' ? '👥 ' : '🧭 ')
+        + escapeHtml(task.task_type.charAt(0).toUpperCase() + task.task_type.slice(1)) + '</span>';
+    if (task.pocket) meta += '<span class="tsum-pill">👝 ' + escapeHtml(task.pocket) + '</span>';
+    meta += (task.curator && task.curator !== 'нет')
+        ? '<span class="tsum-pill" title="Куратор ЦА">👤 ' + escapeHtml(task.curator) + '</span>'
+        : '<span class="tsum-pill tsum-pill--missing" title="Куратор ЦА">👤 куратор не указан</span>';
+    $('tsumMeta').innerHTML = meta;
+    function _sec(title, aside, body, cls) {
+        return '<section class="tsum-sec' + (cls ? ' ' + cls : '') + '"><h4><span>' + title + '</span>' + (aside ? '<span class="tsum-sec-aside">' + aside + '</span>' : '') + '</h4>' + body + '</section>';
     }
-    var cur = (task.curator && task.curator !== 'нет') ? escapeHtml(task.curator) : '<span class="tsum-missing">не указан</span>';
-    h += _tsumRow('👤 Куратор ЦА', cur, !(task.curator && task.curator !== 'нет'));
-    // Остальное — только непустое
-    if (task.task_type) h += _tsumRow('🧭 Направление', escapeHtml(task.task_type.charAt(0).toUpperCase() + task.task_type.slice(1)));
-    if (task.pocket) h += _tsumRow('👝 Карман', (task.task_type === 'корпоративная' ? '🏢 ' : task.task_type === 'розничная' ? '👥 ' : '') + escapeHtml(task.pocket));
-    if (isAudit && task.audit_type) h += _tsumRow('🏷 Тип', escapeHtml(task.audit_type));
-    if (isAudit && task.km) h += _tsumRow('🔢 КМ', escapeHtml(task.km));
-    if (String(task.folder || '').trim()) h += _tsumRow('📁 Комментарии', '<div class="tsum-comments">' + escapeHtml(String(task.folder).trim()).replace(/\n/g, '<br>') + '</div>');
-    var deps = task.department_ids || [];
-    if (deps.length) h += _tsumRow('🏦 Банки', '<ul class="tsum-list">' + deps.map(function(d) {
-        return '<li>' + _tsumDepName(d) + (d === task.lead_department ? ' <span class="tsum-lead-mark" title="Банк-руководитель">👑</span>' : '') + '</li>';
-    }).join('') + '</ul>');
-    var asg = task.assignees || [];
-    if (asg.length) h += _tsumRow('👥 Участники', '<ul class="tsum-list">' + asg.map(function(a) { return '<li>' + _tsumEmpName(a) + '</li>'; }).join('') + '</ul>');
-    // Сроки и этапы — внизу компактно
+    function _days(a, b) {
+        var pa = (a || '').split('-'), pb = (b || '').split('-');
+        if (pa.length !== 3 || pb.length !== 3) return 0;
+        return Math.round((Date.UTC(+pb[0], +pb[1] - 1, +pb[2]) - Date.UTC(+pa[0], +pa[1] - 1, +pa[2])) / 864e5) + 1;
+    }
+    // --- Сроки ---
     var dl = _tsumDate(task.deadline);
-    if (task.initial_deadline && task.initial_deadline !== task.deadline) dl += '<div class="tsum-initial">изначальный срок: ' + _tsumDate(task.initial_deadline) + '</div>';
-    var dates = '<div class="tsum-dates"><div class="tsum-dates-main">🚀 ' + _tsumDate(task.start_date) + ' → ⏰ ' + dl + '</div>';
+    var dTotal = _days(task.start_date, task.deadline);
+    var dates = '<div class="tsum-dates-main">🚀 ' + _tsumDate(task.start_date) + ' → ⏰ ' + dl + '</div>';
+    if (task.initial_deadline && task.initial_deadline !== task.deadline) dates += '<div class="tsum-initial">изначальный срок: ' + _tsumDate(task.initial_deadline) + '</div>';
     var stg = isAudit ? _tsumStages(task) : [];
     if (stg.length) {
-        dates += '<table class="tsum-stages">' + stg.map(function(s) {
-            return '<tr><td><span class="tsum-stage-dot" style="background:' + (TASK_STAGE_COLORS[s.key] || (window.uiC||String)('#999','#a0a0a0')) + '"></span>' + escapeHtml(TASK_STAGE_LABELS[s.key] || s.key)
-                + '</td><td>' + escapeHtml(formatDateShort(s.start)) + ' – ' + (s.end ? escapeHtml(formatDateShort(s.end)) : '—') + '</td></tr>';
-        }).join('') + '</table>';
+        dates += '<div class="tsum-bar">' + stg.map(function(s) {
+            var n = Math.max(1, _days(s.start, s.end || s.start));
+            return '<i style="flex:' + n + ';background:' + (TASK_STAGE_COLORS[s.key] || '#999') + '" title="' + escapeHtml(TASK_STAGE_LABELS[s.key] || s.key) + '"></i>';
+        }).join('') + '</div><div class="tsum-stl">' + stg.map(function(s) {
+            return '<div><em style="background:' + (TASK_STAGE_COLORS[s.key] || '#999') + '"></em><span>' + escapeHtml(TASK_STAGE_LABELS[s.key] || s.key)
+                + '</span><b>' + escapeHtml(formatDateShort(s.start)) + '–' + (s.end ? escapeHtml(formatDateShort(s.end)) : '—') + '</b></div>';
+        }).join('') + '</div>';
     }
-    dates += '</div>';
-    h += '<div class="tsum-section-sep"></div>' + _tsumRow('📅 Сроки', dates);
-    if (isAudit) { var _fdn = String(task.final_doc_no || '').trim(); h += _tsumRow('📎 Итоговый документ', _fdn ? escapeHtml(_fdn) : '<span class="kp-muted">не указан</span>'); }
-    if (isAudit) h += '<div class="tsum-section-sep"></div>' + _tsumRow('🏅 Баллы банкам', '<div id="tsumPoints"><span class="kp-muted">Загрузка…</span></div>');
+    var left = _sec('📅 Сроки', dTotal > 0 ? dTotal + ' дн.' : '', dates);
+    // --- Банки и участники ---
+    var deps = (task.department_ids || []).slice();
+    var asg = (task.assignees || []).slice();
+    var shares = task.department_shares || {};
+    if (isAudit && task.lead_department && deps.indexOf(task.lead_department) > 0) { deps.splice(deps.indexOf(task.lead_department), 1); deps.unshift(task.lead_department); }
+    var empById = {}; (state.employees || []).forEach(function(e) { empById[e.id] = e; });
+    var used = {};
+    function _ppl(ids) {
+        if (!ids.length) return '<span class="tsum-missing">нет участников</span>';
+        return ids.map(function(id) { return _tsumEmpName(id) + (isAudit && id === task.lead_employee ? ' 👑' : ''); }).join(', ');
+    }
+    var rows = deps.map(function(d) {
+        var dep = (state.departments || []).find(function(x) { return x.id === d; }) || {};
+        var ids = asg.filter(function(a) { return empById[a] && empById[a].department_id === d; });
+        ids.forEach(function(a) { used[a] = 1; });
+        var sh = (shares[d] != null && shares[d] !== '') ? shares[d] : 100;
+        return '<div class="tsum-br"><span class="tsum-bank"><i style="background:' + escapeHtml(dep.color || '#7a9ab5') + '"></i>' + _tsumDepName(d)
+            + (isAudit && d === task.lead_department ? ' <span class="tsum-lead-mark" title="Банк-руководитель">👑</span>' : '') + '</span>'
+            + '<span class="tsum-ppl">' + _ppl(ids) + '</span>' + (isAudit ? '<span class="tsum-sh">' + escapeHtml(String(sh)) + '%</span>' : '') + '</div>';
+    });
+    var rest = asg.filter(function(a) { return !used[a]; });
+    if (rest.length) rows.push('<div class="tsum-br"><span class="tsum-bank tsum-missing">без банка</span><span class="tsum-ppl">' + _ppl(rest) + '</span>' + (isAudit ? '<span class="tsum-sh"></span>' : '') + '</div>');
+    var leadAside = '';
+    if (isAudit) leadAside = task.lead_department
+        ? '👑 ' + _tsumDepName(task.lead_department) + (task.lead_employee ? ' · ' + _tsumEmpName(task.lead_employee) : '')
+        : '<span class="tsum-missing">руководитель не указан</span>';
+    left += _sec('🏦 Банки и участники', leadAside, rows.length ? '<div class="tsum-brs">' + rows.join('') + '</div>' : '<div class="tsum-missing">банки не выбраны</div>');
+    // --- Правая колонка ---
+    var right = '';
+    if (isAudit) right += _sec('🏅 Баллы банкам', '', '<div id="tsumPoints"><span class="kp-muted">Загрузка…</span></div>');
+    function _kv(k, v) { return '<dt>' + k + '</dt><dd>' + v + '</dd>'; }
+    var none = '<span class="tsum-missing">нет</span>';
+    var kv = '';
+    if (isAudit) kv += _kv('🔢 КМ', task.km ? escapeHtml(task.km) : '<span class="tsum-missing">не указан</span>');
+    if (isAudit) kv += _kv('🏷 Тип', task.audit_type ? escapeHtml(task.audit_type) : '<span class="tsum-missing">не указан</span>');
+    if (isAudit) { var _fdn = String(task.final_doc_no || '').trim(); kv += _kv('📎 Итоговый документ', _fdn ? escapeHtml(_fdn) : none); }
+    var nOrd = (task.orders || []).length, nLnk = (task.links || []).length;
+    kv += _kv('📄 Документы · 🔗 Ссылки', (nOrd || nLnk) ? (nOrd + ' · ' + nLnk) : none);
+    var fold = String(task.folder || '').trim();
+    kv += _kv('📁 Комментарии', fold ? '<div class="tsum-comments">' + escapeHtml(fold).replace(/\n/g, '<br>') + '</div>' : none);
+    right += _sec('📋 Прочее', '', '<dl class="tsum-kv">' + kv + '</dl>');
+    var h = '<div class="tsum-grid"><div class="tsum-col">' + left + '</div><div class="tsum-col">' + right + '</div></div>';
     $('tsumBody').innerHTML = h;
     m.classList.add('active');
     if (isAudit) kpPointsSection(task);
@@ -4457,7 +4495,18 @@ function _tsumConfirmShow(on) {
     if (document.body) document.body.classList.toggle('tsum-confirm-open', !!on);
     if (on) { var y = $('tsumConfirmYes'); if (y) setTimeout(function() { try { y.focus(); } catch (e) {} }, 0); }
 }
-on('tsumEditBtn', 'click', function() { if (!_tsumIsAdmin()) return; _tsumConfirmShow(true); });
+on('tsumEditBtn', 'click', function() {
+    if (!_tsumIsAdmin()) return;
+    var t = _tsumCurrentTask();
+    // «Планирование» — правка без предупреждения; иначе — подтверждение
+    if (t && (!t.status || t.status === 'planning')) {
+        var sm = $('taskSummaryModal'); if (sm) sm.classList.remove('active');
+        window.__trkTaskEditOverride = '';
+        openTaskModal(t);
+        return;
+    }
+    _tsumConfirmShow(true);
+});
 on('tsumConfirm', 'click', function(e) { if (e.target === this) _tsumConfirmShow(false); });
 document.addEventListener('keydown', function(e) {
     var cf = $('tsumConfirm');

@@ -11689,3 +11689,55 @@ body.dark .kp-rz, [data-theme="dark"] .kp-rz { background:var(--trk-card-bg, #1f
 @keyframes mapImpShake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-4px)} 75%{transform:translateX(4px)} }
 .map-imp-status.warn { color:#b45309; font-weight:600; }
 body:not(.trk-theme-light) .map-imp-status.warn { color:#fbbf24; }
+
+
+/* ============================================================
+   PATCH card-A (15.12.2026): карточка просмотра проверки (вариант A)
+   и компактные селекторы руководителя рядом со списками в taskModal.
+   ============================================================ */
+body #taskSummaryModal .tsum-content { max-width: 980px; width: min(980px, 96vw); padding: 16px 20px 16px; }
+#taskSummaryModal .tsum-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 18px; }
+#taskSummaryModal .tsum-q { font-size: 12px; padding: 2px 8px; }
+#taskSummaryModal .tsum-head-meta { gap: 6px; margin-top: 8px; }
+#taskSummaryModal .tsum-head-meta .tsum-status { font-size: 12px; padding: 3px 10px; border-radius: 999px; font-weight: 600; }
+.tsum-pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--trk-filter-border, rgba(127,127,127,.3)); color: var(--trk-filter-color, var(--trk-text)); white-space: nowrap; }
+.tsum-pill--missing { color: var(--uix-e53935, #c62828); border-style: dashed; }
+.tsum-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.tsum-col { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.tsum-sec { border: 1px solid var(--trk-card-border, rgba(127,127,127,.18)); border-radius: 12px; padding: 11px 14px 12px; background: var(--trk-card-bg, transparent); min-width: 0; }
+.tsum-sec h4 { margin: 0 0 9px; font-size: 12px; letter-spacing: .03em; text-transform: uppercase; color: var(--trk-meta); display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.tsum-sec-aside { text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--trk-text); font-size: 12.5px; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+.tsum-sec .tsum-dates-main { font-size: 15px; font-weight: 600; }
+.tsum-bar { display: flex; height: 10px; border-radius: 6px; overflow: hidden; gap: 2px; margin: 10px 0 8px; }
+.tsum-bar i { display: block; min-width: 3px; }
+.tsum-stl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; font-size: 12.5px; }
+.tsum-stl > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tsum-stl em { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 3px; }
+.tsum-stl span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tsum-stl b { font-weight: 600; white-space: nowrap; color: var(--trk-meta); }
+.tsum-brs { display: flex; flex-direction: column; }
+.tsum-br { display: grid; grid-template-columns: minmax(70px, auto) minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--trk-card-border, rgba(127,127,127,.14)); font-size: 13px; }
+.tsum-br:first-child { border-top: 0; padding-top: 0; }
+.tsum-bank { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.tsum-bank i { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 9px; }
+.tsum-ppl { min-width: 0; overflow-wrap: anywhere; color: var(--trk-text); }
+.tsum-sh { color: var(--trk-meta); font-variant-numeric: tabular-nums; }
+.tsum-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 13px; }
+.tsum-kv dt { color: var(--trk-meta); white-space: nowrap; }
+.tsum-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#taskSummaryModal .tsum-body { max-height: calc(100vh - 150px); overflow-y: auto; }
+@media (max-width: 760px) {
+    .tsum-grid { grid-template-columns: minmax(0, 1fr); }
+    .tsum-stl { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Селекторы руководителя — справа от заголовка списка */
+#taskModal .lead-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 6px; }
+#taskModal .lead-label-row > label { margin: 0; }
+#taskModal .lead-inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#taskModal .lead-inline-lbl { font-size: 12px; color: var(--trk-meta); white-space: nowrap; }
+#taskModal select.lead-select.lead-select--sm { width: 190px !important; max-width: 100%; min-width: 0; padding: 4px 8px; font-size: 13px; min-height: 30px; height: 30px; }
+@media (max-width: 600px) {
+    #taskModal .lead-inline { flex: 1 1 100%; }
+    #taskModal select.lead-select.lead-select--sm { width: auto !important; flex: 1 1 auto; }
+}
