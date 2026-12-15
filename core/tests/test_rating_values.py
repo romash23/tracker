@@ -173,3 +173,30 @@ def test_capacity_and_missing_expert_coefficient(db):
 def test_future_staff_not_used(db):
     from datetime import date
     assert rating._staff_quarter(db, date(2000,1,1)) == ''
+
+
+def test_calc_load_and_capacity_direction_filter(db, client):
+    import audit_map_import as amap
+    from plugins import rating
+    db.exec("INSERT OR REPLACE INTO departments (id, name, headcount_corp, expert_coef_corp, headcount_retail, expert_coef_retail) VALUES (1, 'ББ', 10, 0.5, 20, 0.25)")
+    dep = db.query("SELECT * FROM departments WHERE id=1")[0]
+    abbr = amap.tb_banks.dep_abbr(dep)
+
+    # Проверяем capacity для all, corp, retail
+    load_all = rating._map_load(db, as_of="2026-11-25", direction="all")
+    load_corp = rating._map_load(db, as_of="2026-11-25", direction="corp")
+    load_retail = rating._map_load(db, as_of="2026-11-25", direction="retail")
+
+    # all = 10*0.5 + 20*0.25 = 5 + 5 = 10.0
+    # corp = 10*0.5 = 5.0
+    # retail = 20*0.25 = 5.0
+    assert load_all['capacity'][abbr] == 10.0
+    assert load_corp['capacity'][abbr] == 5.0
+    assert load_retail['capacity'][abbr] == 5.0
+
+    # Проверяем эндпоинт API
+    resp = client.get('/api/plugins/rating/data?as_of=2026-11-25&direction=corp')
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data['load']['direction'] == 'corp'
+    assert data['load']['capacity'][abbr] == 5.0

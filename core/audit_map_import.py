@@ -195,12 +195,13 @@ def load_date(as_of=None):
     return min(value, today)
 
 
-def calc_load(db, as_of=None):
+def calc_load(db, as_of=None, direction='all'):
     """Нагрузка на дату по тем же границам и весам этапов, что на Ганте."""
     from db import _compute_task_stages
     from plugins.gantt import _g_zero_from
     day = load_date(as_of).isoformat()
     today = samara_today().isoformat()
+    dir_filter = str(direction or 'all').lower()
     deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
     relationships = {}
     share_col = 'share' in {c['name'] for c in db.query('PRAGMA table_info(task_departments)')}
@@ -209,6 +210,11 @@ def calc_load(db, as_of=None):
         relationships.setdefault(rel['task_id'], []).append(rel)
     lead, total, n, items = {}, {}, 0, []
     for r in db.query("SELECT * FROM tasks WHERE COALESCE(task_kind,'audit')<>'other'"):
+        tt = (r.get('task_type') or '').lower()
+        if dir_filter == 'corp' and tt == 'розничная':
+            continue
+        if dir_filter == 'retail' and tt == 'корпоративная':
+            continue
         zero = _g_zero_from(r, today)
         if zero and day >= zero:
             continue
@@ -250,7 +256,7 @@ def calc_load(db, as_of=None):
         items.append({'id': r['id'], 'name': r['name'] or '', 'status': r.get('map_status') or '',
                       'stage': stage['key'], 'stage_label': stage['label'], 'start': stage['start'],
                       'end': stage['end'], 'k': k, 'lead': lb, 'scores': sc})
-    return {'lead': lead, 'total': total, 'tasks': n, 'items': items, 'as_of': day}
+    return {'lead': lead, 'total': total, 'tasks': n, 'items': items, 'as_of': day, 'direction': dir_filter}
 
 
 def split_banks(text):

@@ -1122,12 +1122,15 @@ def _staff_quarter(db, day):
     return max(past)[1] if past else ''
 
 
-def _map_load(db, details=False, as_of=None):
+def _map_load(db, details=False, as_of=None, direction='all'):
     import audit_map_import as amap
     day = amap.load_date(as_of)
-    metadata = {'load_as_of': day.isoformat(), 'load_max_date': amap.samara_today().isoformat()}
+    dir_filter = str(direction or 'all').lower()
+    if dir_filter not in ('all', 'corp', 'retail'):
+        dir_filter = 'all'
+    metadata = {'load_as_of': day.isoformat(), 'load_max_date': amap.samara_today().isoformat(), 'load_direction': dir_filter}
     try:
-        c = amap.calc_load(db, day)
+        c = amap.calc_load(db, day, direction=dir_filter)
         banks = list(amap.tb_banks.ABBRS)
     except Exception as e:
         print('[rating] map load: %s: %s' % (type(e).__name__, e))
@@ -1136,15 +1139,14 @@ def _map_load(db, details=False, as_of=None):
     staff = {r['bank']: r['value'] for r in db.query(
         'SELECT bank, value FROM rating_staff WHERE quarter=?', (quarter,))}
     banks += sorted(b for b in c['total'] if b not in banks)
-    # Same capacity contract as Gantt: sum(headcount_direction * expert_coef_direction).
-    # Directory values are current settings, not reconstructed historical headcounts.
     capacity = {}
+    dirs = ('retail', 'corp') if dir_filter == 'all' else (dir_filter,)
     for dep in db.query('SELECT * FROM departments ORDER BY id'):
         abbr = amap.tb_banks.dep_abbr(dep)
         terms = []
         missing = False
-        for direction in ('retail', 'corp'):
-            count, coef = dep.get('headcount_' + direction), dep.get('expert_coef_' + direction)
+        for direction_item in dirs:
+            count, coef = dep.get('headcount_' + direction_item), dep.get('expert_coef_' + direction_item)
             if isinstance(count, (int, float)) and count >= 0:
                 if count == 0:
                     continue
@@ -1161,7 +1163,7 @@ def _map_load(db, details=False, as_of=None):
         norm = total / n if isinstance(n, (int, float)) and n > 0 else None
         rows.append({'pos': i, 'bank': bank, 'lead': round(lead, 6),
                      'member': round(total - lead, 6), 'norm': norm, 'capacity': capacity.get(bank)})
-    out = dict(metadata, rows=rows, capacity=capacity, source='map', tasks=c['tasks'], quarter=quarter)
+    out = dict(metadata, rows=rows, capacity=capacity, source='map', tasks=c['tasks'], quarter=quarter, direction=dir_filter)
     if details:
         out.update(items=c.get('items') or [], staff=staff, coef=dict(amap.LOAD_COEF))
     return out
@@ -2092,7 +2094,8 @@ def register(app, db, hooks):
             as_of = amap.load_date(request.args.get('as_of'))
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 400
-        load = _map_load(db, as_of=as_of)
+        dir_arg = request.args.get('direction') or 'all'
+        load = _map_load(db, as_of=as_of, direction=dir_arg)
         out.update(load=load, load_as_of=load['load_as_of'], load_max_date=load['load_max_date'])
         try:
             refresh = request.args.get('refresh') == '1'
@@ -2372,7 +2375,7 @@ _JS = r"""
 if (window.__trkRatingV1) return;
 window.__trkRatingV1 = true;
 
-var st = { data: null, quarter: '', sel: '', earlierQ: '', model: null, qsKey: '', qdrag: null, version: '', timer: null, editSaving: false, busy: false, again: false, uploading: false, refreshing: false, loadDate: '', loadSelection: '', loadMaxDate: '', requestSeq: 0, controller: null, loadError: '' };
+var st = { data: null, quarter: '', sel: '', earlierQ: '', model: null, qsKey: '', qdrag: null, version: '', timer: null, editSaving: false, busy: false, again: false, uploading: false, refreshing: false, dir: 'all', loadDate: '', loadSelection: '', loadMaxDate: '', requestSeq: 0, controller: null, loadError: '' };
 var MAX_UPLOAD = 10 * 1024 * 1024;
 
 function byId(id){ return document.getElementById(id); }
@@ -2538,7 +2541,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rl-seg.lead{background:var(--ui-forest, #2563eb);color:var(--ui-lime, #fff)}',
       '#panel-rating .rl-seg.member{background:var(--ui-lime, #14b8a6);color:var(--uix-141414, #062b27)}',
       '#panel-rating .rl-stack > .rl-seg:last-child{border-radius:4px 4px 0 0}',
-      '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:5px;font-size:13px;font-weight:800;color:var(--uix-0d0d0d, var(--trk-card-bg));background:var(--ui-accent, var(--trk-text));border-radius:6px;padding:1px 6px;white-space:nowrap}',
+      '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:6px;font-size:12px;font-weight:800;color:var(--uix-0d0d0d, var(--trk-card-bg));background:var(--ui-accent, var(--trk-text));box-shadow:0 0 0 2px var(--trk-card-bg);border-radius:5px;padding:1px 5px;white-space:nowrap;z-index:4}',
       '#panel-rating .rl-xlabels{grid-column:3;display:flex;justify-content:space-around;gap:6px;padding:8px 6px 0 7px}',
       '#panel-rating .rl-xlabels span{flex:1 1 0;max-width:64px;min-width:0;text-align:center;font-size:12px;font-weight:600;color:var(--trk-text);white-space:nowrap}',
       '#panel-rating .rl-xaxis-label{grid-column:3;text-align:center;font-size:12px;color:var(--trk-meta);margin-top:4px}',
@@ -2557,8 +2560,16 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-chart{min-width:0;grid-template-columns:max-content minmax(0,1fr)}',
       '#panel-rating .rp-scroll{max-width:100%;min-width:0}',
       '#panel-rating select.rp-inp{width:100%;min-width:0;box-sizing:border-box;background:var(--trk-card-bg);color:var(--trk-text);border:1px solid var(--trk-border);border-radius:4px;padding:4px;font:inherit}',
-      '#panel-rating .rl-cap-dot{position:absolute;left:50%;width:8px;height:8px;transform:translate(-50%,50%);background:var(--ui-data-3,#a855f7);border:1px solid var(--trk-card-bg,#fff);border-radius:50%;z-index:3}',
-      '#panel-rating .rl-line polyline.rl-capacity-line{stroke:var(--ui-data-3,#a855f7);stroke-dasharray:6 3}',
+      '#panel-rating .rl-cap-dot{position:absolute;left:50%;width:7px;height:7px;transform:translate(-50%,50%);background:var(--ui-data-3,#a855f7);border:2px solid var(--trk-card-bg,#1e293b);border-radius:50%;z-index:3;box-sizing:border-box}',
+      '#panel-rating .rl-line polyline.rl-capacity-line{fill:none;stroke:var(--ui-data-3,#a855f7);stroke-width:3;stroke-linejoin:round;stroke-linecap:round}',
+            '#panel-rating #ratingDirSwitch{display:inline-flex;gap:2px;padding:2px;margin-left:18px;border:1px solid rgba(100,116,139,.2)!important;border-radius:9px!important;overflow:visible;background:rgba(100,116,139,.12)!important;align-self:center}',
+      '#panel-rating #ratingDirSwitch .btn-seg-btn{height:26px;padding:0 12px!important;font-size:12px!important;line-height:26px;border:0!important;border-radius:7px!important;background:transparent!important;color:var(--trk-meta, #64748b)!important;font-weight:500;white-space:nowrap;transition:background .12s,color .12s;cursor:pointer}',
+      '#panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active){background:rgba(100,116,139,.16)!important;color:var(--trk-text)!important}',
+      '#panel-rating #ratingDirSwitch .btn-seg-btn.active{background:#fff!important;color:var(--uix-1c4415, #1d4ed8)!important;font-weight:650;box-shadow:0 1px 2px rgba(15,23,42,.18),0 0 0 1px rgba(15,23,42,.05)}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch, [data-trk-theme="dark"] #panel-rating #ratingDirSwitch, body:not(.trk-theme-light) #panel-rating #ratingDirSwitch{background:rgba(255,255,255,.05)!important;border:1px solid rgba(255,255,255,.14)!important}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch .btn-seg-btn, [data-trk-theme="dark"] #panel-rating #ratingDirSwitch .btn-seg-btn, body:not(.trk-theme-light) #panel-rating #ratingDirSwitch .btn-seg-btn{color:#cbd5e1!important}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active), [data-trk-theme="dark"] #panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active), body:not(.trk-theme-light) #panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active){color:#ffffff!important;background:rgba(255,255,255,.1)!important}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch .btn-seg-btn.active, [data-trk-theme="dark"] #panel-rating #ratingDirSwitch .btn-seg-btn.active, body:not(.trk-theme-light) #panel-rating #ratingDirSwitch .btn-seg-btn.active{background:rgba(99,102,241,.25)!important;color:#c7d2fe!important;border:1px solid rgba(165,180,252,.35)!important;box-shadow:none!important}',
       '#panel-rating .rl-legend i.rl-capacity-legend{background:var(--ui-data-3,#a855f7);height:3px;width:18px;vertical-align:3px}',
       '#panel-rating .rt-card-tools{position:absolute;top:12px;right:12px;display:flex;gap:6px;z-index:4}',
       '#panel-rating .rt-cols > .rt-card > .rt-card-title{padding-right:84px}',
@@ -2803,6 +2814,17 @@ function activeFilters(){
     return Object.keys(proj.filters).filter(function(n){ var f = proj.filters[n]; return f && (f.nonEmpty || f.values); });
 }
 function passes(r){
+    if (st.dir && st.dir !== 'all') {
+        var dirColIdx = -1;
+        for (var i = 0; i < proj.cols.length; i++) {
+            if (/направлен/i.test(proj.cols[i].name)) { dirColIdx = i; break; }
+        }
+        if (dirColIdx >= 0) {
+            var val = (r.text[dirColIdx] || '').trim().toUpperCase();
+            if (st.dir === 'corp' && val.indexOf('К') === -1) return false;
+            if (st.dir === 'retail' && val.indexOf('Р') === -1) return false;
+        }
+    }
     var names = Object.keys(proj.filters);
     for (var k = 0; k < names.length; k++) {
         var f = proj.filters[names[k]], t = valKey(r.text[proj.idx[names[k]]]);
@@ -3662,28 +3684,25 @@ function renderLoad(){
     if (L.error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(L.error) + '</div>'; return; }
     var rows = (L.rows || []).map(function(r){
         var lead = Number(r.lead) || 0, member = Number(r.member) || 0;
-        return { bank: r.bank, lead: lead, member: member, total: lead + member, norm: isNum(r.norm) ? r.norm : null, capacity: isNum(r.capacity) ? r.capacity : null };
+        return { bank: r.bank, lead: lead, member: member, total: lead + member, capacity: isNum(r.capacity) ? r.capacity : null };
     }).sort(function(a, b){ return b.total - a.total || a.bank.localeCompare(b.bank, 'ru'); });
-    var caption = '<div class="rl-caption" id="ratingLoadCaption" role="status">На ' + esc(displayLoadDate(d.load_as_of)) +
+    var dirLabel = st.dir === 'corp' ? ' · корпоративное направление' : (st.dir === 'retail' ? ' · розничное направление' : '');
+    var caption = '<div class="rl-caption" id="ratingLoadCaption" role="status">На ' + esc(displayLoadDate(d.load_as_of)) + dirLabel +
         (L.source === 'map' ? ' · учтено проверок — ' + esc(L.tasks || 0) : '') + '</div>';
     if (!rows.length) { box.innerHTML = caption + '<div class="rt-empty">Нет данных о проверках</div>'; return; }
     var H = 300;
     var max = Math.max.apply(null, [0].concat(rows.map(function(r){return Math.max(r.total, r.capacity == null ? 0 : r.capacity);})));
     var hasCapacity = rows.some(function(r){return r.capacity != null;});
     var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
-    var ticks = []; for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
-    // «Загрузка нормативная» — линия по правой оси, в процентах (1 = 100 %)
-    var hasNorm = rows.some(function(r){ return r.norm != null; });
-    var nMax = 0; rows.forEach(function(r){ if (r.norm != null && r.norm * 100 > nMax) nMax = r.norm * 100; });
-    var nStep = niceStep(nMax), nTop = Math.max(nStep, Math.ceil(nMax / nStep) * nStep);
-    var nTicks = []; if (hasNorm) for (var u = 0; u <= nTop + nStep / 1e6; u += nStep) nTicks.push(u);
+    var ticks = [];
+    for (var v = 0; v <= top + step / 1e6; v += step) ticks.push(v);
     function seg(cls, v, total, label){
         if (!(v > 0)) return '';
         var px = v / top * H;
         return '<div class="rl-seg ' + cls + '" style="height:' + (v / total * 100) + '%" title="' + esc(label + ': ' + fmt2(v)) + '">' +
             (px >= 15 ? fmt2(v) : '') + '</div>';
     }
-    var html = caption + '<div class="rl-chart' + (hasNorm ? ' rl-has-norm' : '') + '">';
+    var html = caption + '<div class="rl-chart">';
     html += '<div class="rl-ylabel">Количество проектов</div>';
     html += '<div class="rl-yticks">' + ticks.map(function(t){
         return '<span class="rl-ytick" style="bottom:' + (t / top * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + '</span>';
@@ -3692,35 +3711,26 @@ function renderLoad(){
         return '<div class="rl-hgrid" style="bottom:' + (t / top * 100) + '%"></div>';
     }).join('');
     rows.forEach(function(r){
-        var dot = r.norm == null ? '' : '<span class="rl-dot" style="bottom:' + (Math.max(0, r.norm * 100) / nTop * 100) + '%" title="' +
-            esc(r.bank + ' — загрузка нормативная: ' + pct(r.norm)) + '"></span>';
         html += '<div class="rl-col"><div class="rl-stack" style="height:' + (Math.max(0, r.total) / top * 100) + '%">' +
             seg('lead', r.lead, r.total, 'Руководитель') + seg('member', r.member, r.total, 'Участник') +
-            (r.total > 0 ? '<span class="rl-total" title="' + esc(r.bank + ': ' + fmt2(r.total)) + '">' + fmt2(r.total) + '</span>' : '') + '</div>' + dot +
-            (r.capacity == null ? '' : '<span class="rl-cap-dot" style="bottom:' + (r.capacity / top * 100) + '%" title="' + esc(r.bank + ' — нормативная нагрузка: ' + fmt2(r.capacity) + ' (штат × коэффициент по направлениям из справочника банков)') + '"></span>') + '</div>';
+            (r.total > 0 ? '<span class="rl-total" title="' + esc(r.bank + ': ' + fmt2(r.total)) + '">' + fmt2(r.total) + '</span>' : '') + '</div>' +
+            (r.capacity == null ? '' : '<span class="rl-cap-dot" style="bottom:' + (r.capacity / top * 100) + '%" title="' + esc(r.bank + ' — нормативная нагрузка: ' + fmt2(r.capacity) + ' (штат × экспертный коэффициент из справочника банков)') + '"></span>') + '</div>';
     });
-    if (hasNorm || hasCapacity) html += '<svg class="rl-line" aria-hidden="true" focusable="false"></svg>';
+    if (hasCapacity) html += '<svg class="rl-line" aria-hidden="true" focusable="false"></svg>';
     html += '</div>';
-    if (hasNorm) {
-        html += '<div class="rl-yticks rl-yticks2">' + nTicks.map(function(t){
-            return '<span class="rl-ytick" style="bottom:' + (t / nTop * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + ' %</span>';
-        }).join('') + '</div>';
-        html += '<div class="rl-ylabel rl-ylabel2">Загрузка нормативная, %</div>';
-    }
     html += '<div class="rl-xlabels">' + rows.map(function(r){ return '<span>' + esc(r.bank) + '</span>'; }).join('') + '</div>';
     html += '<div class="rl-xaxis-label">Банк</div>';
     html += '<div class="rl-legend"><span><i style="background:var(--ui-forest, #2563eb)"></i>В качестве руководителя</span>' +
         '<span><i style="background:var(--ui-lime, #14b8a6)"></i>В качестве участника</span>' +
-        (hasNorm ? '<span><i class="rl-lg-line"></i>Загрузка нормативная, %</span>' : '') +
-        '<span title="Штатная численность × экспертный коэффициент, сумма по направлениям. Текущие настройки справочника банков; при отсутствии данных линия имеет разрыв."><i class="rl-capacity-legend"></i>Нормативная нагрузка' + (hasCapacity ? '' : ' — нет данных') + '</span></div>';
+        '<span title="Штатная численность × экспертный коэффициент по направлениям из справочника банков"><i class="rl-capacity-legend"></i>Нормативная нагрузка' + (hasCapacity ? '' : ' — нет данных') + '</span></div>';
     if (L.source === 'map') html += '<div class="rl-src" title="Нагрузка по этапам, действующим на выбранную дату. Данные карты имеют приоритет; при их отсутствии используются назначения банков и доли участия. Это не восстановление прошлой версии БД.' +
-        (L.quarter ? ' Нормативная — на численность за «' + esc(L.quarter) + '».' : ' Для этой даты нет численности: нормативная не рассчитана.') + '">По этапам на дату · карта или назначения банков' +
+        '">По этапам на дату · карта или назначения банков' +
         ' <button type="button" class="rl-hist-btn" id="ratingLoadHistOpen" title="Версии графика: кто и когда изменил данные, формулы расчёта">🕘 История</button></div>';
     html += '</div>';
     box.innerHTML = html;
     drawLoadLine();
 }
-/* линия «Загрузка нормативная»: соединяет точки столбцов; координаты берутся из раскладки,
+/* линия «Нормативная нагрузка»: соединяет точки столбцов; координаты берутся из раскладки,
    поэтому перерисовывается при изменении ширины графика */
 var loadRO = null;
 function drawLoadLine(){
@@ -3734,32 +3744,45 @@ function drawLoadLine(){
     if (!pr.width) return;
     svg.setAttribute('viewBox', '0 0 ' + pr.width.toFixed(1) + ' ' + pr.height.toFixed(1));
     svg.innerHTML = '';
-    [['.rl-dot',''],['.rl-cap-dot','rl-capacity-line']].forEach(function(series){
+    [['.rl-cap-dot','rl-capacity-line']].forEach(function(series){
         var pts = [];
-        function flush(){
-            if (pts.length > 1) {
-                var line = document.createElementNS('http://www.w3.org/2000/svg','polyline');
-                line.setAttribute('class',series[1]); line.setAttribute('points',pts.join(' '));svg.appendChild(line);
-            }
-            pts = [];
-        }
         plot.querySelectorAll('.rl-col').forEach(function(col){
             var dt = col.querySelector(series[0]);
-            if (!dt) { flush(); return; }
+            if (!dt) return;
             var r = dt.getBoundingClientRect();
             pts.push((r.left+r.width/2-pr.left).toFixed(1)+','+(r.top+r.height/2-pr.top).toFixed(1));
         });
-        flush();
+        if (pts.length > 1) {
+            var line = document.createElementNS('http://www.w3.org/2000/svg','polyline');
+            line.setAttribute('class',series[1]); line.setAttribute('points',pts.join(' '));svg.appendChild(line);
+        }
     });
 }
 
 var ICON_UPLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V4"/><path d="M7 9l5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>';
 var ICON_REFRESH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
 function renderMeta(){
-    var m = byId('ratingMeta');
-    if (m) m.textContent = st.data && st.data.updated_at ? 'Последнее обновление: ' + st.data.updated_at +
-        (st.data.source_file ? ' · ' + st.data.source_file : '') + (st.data.activated_by ? ' (' + st.data.activated_by + ')' : '') +
-        (st.data.edited_at ? ' · изменено вручную: ' + st.data.edited_at + (st.data.edited_by ? ' (' + st.data.edited_by + ')' : '') : '') : '';
+    var dirBox = byId('ratingDirSwitch');
+    if (dirBox) {
+        dirBox.querySelectorAll('[data-dir]').forEach(function(b){
+            b.classList.toggle('active', (b.getAttribute('data-dir') || 'all') === (st.dir || 'all'));
+        });
+        if (!dirBox.__bound) {
+            dirBox.__bound = true;
+            dirBox.addEventListener('click', function(e){
+                var btn = e.target && e.target.closest ? e.target.closest('[data-dir]') : null;
+                if (!btn) return;
+                var dir = btn.getAttribute('data-dir') || 'all';
+                if (st.dir === dir) return;
+                st.dir = dir;
+                dirBox.querySelectorAll('[data-dir]').forEach(function(b){
+                    b.classList.toggle('active', b === btn);
+                });
+                load(true);
+                refreshProjects();
+            });
+        }
+    }
     renderCardTools();
     var tools = byId('ratingTools');
     if (!tools) return;
@@ -3803,7 +3826,7 @@ function requestData(force, refresh){
     renderLoad();
     var known = (!force && st.data && st.version && !st.data.file_error) ? st.version : '';
     var url = '/api/plugins/rating/data?as_of=' + encodeURIComponent(date) +
-        (known ? '&v=' + encodeURIComponent(known) : '') + (refresh ? '&refresh=1' : '');
+        (known ? '&v=' + encodeURIComponent(known) : '') + (refresh ? '&refresh=1' : '') + '&direction=' + encodeURIComponent(st.dir || 'all');
     function current(){ return seq === st.requestSeq && date === st.loadDate; }
     return fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: controller ? controller.signal : undefined })
         .then(function(r){ if (!current()) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
