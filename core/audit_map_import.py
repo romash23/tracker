@@ -307,7 +307,8 @@ def read_rows(raw):
                 continue
             up = str(c).strip().upper()
             if up in BANKS:
-                banks[up] = j
+                # шапка листа: банки идут дважды (баллы слева, «Нагрузка» справа) — берём первое вхождение
+                banks.setdefault(up, j)
                 continue
             for pref, key in HEADERS:
                 if h.startswith(pref) and key not in cmap:
@@ -611,3 +612,210 @@ def rating_rows(db):
         out[r['id']] = {'name': r['name'], 'eligible': not miss['banks'] and not miss['fields'], 'values': vals,
                         'missing': miss}
     return out
+
+
+# ---------------- текущая недельная нагрузка карты ----------------
+OVR_DDL = ('CREATE TABLE IF NOT EXISTS gantt_task_load_overrides (task_id TEXT NOT NULL, bank_id TEXT NOT NULL, '
+           "week TEXT NOT NULL, value REAL NOT NULL, updated_by TEXT DEFAULT '', updated_at TEXT DEFAULT '', "
+           'PRIMARY KEY (task_id, bank_id, week))')
+
+
+def _monday(d):
+    return d - timedelta(days=d.weekday())
+
+
+def _iso(d):
+    return d.isoformat()
+
+
+def _pdate(s):
+    try:
+        return datetime.strptime(str(s or '')[:10], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
+
+
+def load_value(value):
+    """Absolute-нагрузка; None/пустая строка сбрасывают ручную правку."""
+    import math
+    if value is None or isinstance(value, str) and not value.strip():
+        return None
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError('нужно конечное неотрицательное число')
+    try:
+        number = float(value.replace(',', '.') if isinstance(value, str) else value)
+    except (ValueError, OverflowError):
+        raise ValueError('нужно конечное неотрицательное число') from None
+    if not math.isfinite(number) or not 0 <= number <= 100:
+        raise ValueError('значение от 0 до 100, только конечное число')
+    return round(number, 2)
+
+
+def lead_coef(task, bank_id):
+    if not bank_id or (task.get('lead_department') or '') != bank_id:
+        return 1.0
+    return {'розничная': 2.0, 'корпоративная': 1.5}.get(task.get('task_type') or '', 1.0)
+
+
+def _stage_at(stages, day):
+    return next((st for st in stages if st['start'] and
+                 st['start'] <= day <= (st['end'] or st['start'])), None)
+
+
+def _other_periods(t):
+    try:
+        periods = json.loads(t.get('periods_json') or '[]')
+    except (TypeError, ValueError):
+        periods = []
+    return [p for p in periods if isinstance(p, dict) and _pdate(p.get('start'))] if isinstance(periods, list) else []
+
+
+def _other_active(t, mon):
+    end = _iso(_pdate(mon) + timedelta(days=6))
+    periods = _other_periods(t)
+    if periods:
+        return any(p['start'] <= end and (p.get('end') or p['start']) >= mon for p in periods)
+    return not (t.get('start_date') and end < t['start_date'] or
+                t.get('deadline') and mon > t['deadline'])
+
+
+def _week_weight(t, stages, mon, zero):
+    if zero and mon >= zero:
+        return 0.0
+    if (t.get('task_kind') or 'audit') == 'other':
+        return max(0.0, _num(t.get('load_coef')) or 0.0) if _other_active(t, mon) else 0.0
+    st = _stage_at(stages, mon)
+    return float(st['weight'] if st['weight'] is not None else 1.0) if st else 0.0
+
+
+def _edit_until(t, stages, today):
+    if (t.get('task_kind') or 'audit') != 'other':
+        st = _stage_at(stages, today)
+        return (st['end'] or st['start']) if st else ''
+    periods = _other_periods(t)
+    if periods:
+        for p in periods:
+            if p['start'] <= today <= (p.get('end') or p['start']):
+                return p.get('end') or p['start']
+        return ''
+    if t.get('start_date') and t['start_date'] > today:
+        return ''
+    return t.get('deadline') if (t.get('deadline') or '') >= today else ''
+
+
+def _ctx(db):
+    deps = [dict(d) for d in db.query('SELECT * FROM departments')]
+    valid = {d['id'] for d in deps}
+    rel = {}
+    for r in db.query('SELECT task_id, department_id, share FROM task_departments'):
+        if r['department_id'] in valid:
+            share = 100.0 if r['share'] is None else float(r['share'])
+            rel.setdefault(r['task_id'], {})[r['department_id']] = share / 100.0
+    fallback = {}
+    for r in db.query('SELECT a.task_id, e.department_id FROM task_assignees a '
+                      'JOIN employees e ON e.id = a.employee_id'):
+        if r['department_id'] in valid:
+            fallback.setdefault(r['task_id'], {})[r['department_id']] = 1.0
+    for tid, banks in fallback.items():
+        rel.setdefault(tid, banks)
+    return deps, rel
+
+
+def live_load(db, today=None):
+    """Срез недели; load — absolute, man — наличие общей с Гантом ручной правки."""
+    from db import _compute_task_stages
+    from plugins.gantt import _g_zero_from
+    td = _pdate(today) or samara_today()
+    today_s, mon = _iso(td), _iso(_monday(td))
+    deps, rel = _ctx(db)
+    exists = db.query_one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gantt_task_load_overrides'")
+    overrides = {(r['task_id'], r['bank_id']): float(r['value']) for r in
+                 db.query('SELECT task_id, bank_id, value FROM gantt_task_load_overrides WHERE week=?', (mon,))} if exists else {}
+    tasks = {}
+    totals = {d['id']: {'lead': 0.0, 'part': 0.0, 'total': 0.0, 'n_lead': 0, 'n_all': 0} for d in deps}
+    for task in db.query('SELECT * FROM tasks'):
+        t = dict(task)
+        banks = rel.get(t['id'], {})
+        stages = _compute_task_stages(t)
+        zero = _g_zero_from(t, today_s)
+        blocked = bool(zero and mon >= zero)
+        weight = _week_weight(t, stages, mon, zero)
+        st = _stage_at(stages, mon)
+        until = '' if blocked else _edit_until(t, stages, today_s)
+        row = {'until': until, 'w': round(weight, 3), 'zero': blocked,
+               'stage': (st or {}).get('label', ''), 'banks': {}}
+        for bank, share in banks.items():
+            coef = 1.0 if t.get('task_kind') == 'other' else lead_coef(t, bank)
+            manual = (t['id'], bank) in overrides
+            load = 0.0 if blocked else overrides[(t['id'], bank)] if manual else weight * coef * share
+            lead = bank == t.get('lead_department')
+            row['banks'][bank] = {'v': round(coef * share, 2), 'load': round(load, 2),
+                                  'man': manual, 'lead': lead, 'can_edit': bool(until)}
+            if load > 0:
+                total = totals[bank]
+                total['total'] += load
+                total['n_all'] += 1
+                total['lead' if lead else 'part'] += load
+                total['n_lead'] += int(lead)
+        tasks[t['id']] = row
+    for total in totals.values():
+        for key in ('lead', 'part', 'total'):
+            total[key] = round(total[key], 2)
+    return {'today': today_s, 'week': mon, 'tasks': tasks, 'totals': totals,
+            'banks': [{'id': d['id'], 'abbr': tb_banks.dep_abbr(d),
+                       'name': d.get('full_name') or d.get('name') or d['id']} for d in deps]}
+
+
+class _LoadTx:
+    def __init__(self, tx):
+        self.exec = tx.exec
+
+    def query(self, sql, params=()):
+        return [dict(r) for r in self.exec(sql, params).fetchall()]
+
+    def query_one(self, sql, params=()):
+        row = self.exec(sql, params).fetchone()
+        return dict(row) if row is not None else None
+
+
+def set_live_load(db, task_id, bank_id, value, who, today=None, user_id=None):
+    """Атомарная absolute-правка/сброс с понедельника до конца текущего этапа."""
+    from db import _compute_task_stages
+    from plugins.gantt import _g_zero_from
+    value = load_value(value)
+    td = _pdate(today) or samara_today()
+    today_s = _iso(td)
+    with db.transaction() as raw_tx:
+        tx = _LoadTx(raw_tx)
+        tx.exec(OVR_DDL)
+        task = tx.query_one('SELECT * FROM tasks WHERE id=?', (task_id,))
+        if not task:
+            raise ValueError('проверка не найдена')
+        _, rel = _ctx(tx)
+        if bank_id not in rel.get(task_id, {}):
+            raise ValueError('банк не участвует в проверке')
+        stages = _compute_task_stages(task)
+        until = _pdate(_edit_until(task, stages, today_s))
+        zero = _g_zero_from(task, today_s)
+        if not until or until < td or zero and _iso(_monday(td)) >= zero:
+            raise ValueError('нет текущего этапа/периода для правки нагрузки')
+        week, last, weeks, log = _monday(td), _monday(until), [], []
+        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        while week <= last:
+            wk = _iso(week)
+            previous = tx.query_one('SELECT value FROM gantt_task_load_overrides '
+                                    'WHERE task_id=? AND bank_id=? AND week=?', (task_id, bank_id, wk))
+            if value is None:
+                tx.exec('DELETE FROM gantt_task_load_overrides WHERE task_id=? AND bank_id=? AND week=?',
+                        (task_id, bank_id, wk))
+            else:
+                tx.exec('INSERT OR REPLACE INTO gantt_task_load_overrides '
+                        '(task_id, bank_id, week, value, updated_by, updated_at) VALUES (?,?,?,?,?,?)',
+                        (task_id, bank_id, wk, value, who, now))
+            log.append({'bank': bank_id, 'week': wk, 'from': previous['value'] if previous else None, 'to': value})
+            weeks.append(wk)
+            week += timedelta(days=7)
+        tx.exec('INSERT INTO audit_log (ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+                (now, user_id, who, 'load_override', 'task', task_id,
+                 json.dumps({'items': log, 'source': 'map', 'mode': 'absolute'}, ensure_ascii=False)))
+    return weeks, log

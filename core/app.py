@@ -1513,7 +1513,8 @@ def create_app():
     @app.after_request
     def _security_headers(resp):
         resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
-        resp.headers.setdefault('X-Frame-Options', 'DENY')
+        editor_response = request.path == '/' and bool(request.args.get('task_editor')) and resp.mimetype == 'text/html'
+        resp.headers.setdefault('X-Frame-Options', 'SAMEORIGIN' if editor_response else 'DENY')
         resp.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
         resp.headers.setdefault('Permissions-Policy', 'geolocation=(), microphone=(), camera=()')
         if request.path.startswith('/static/') or resp.mimetype == 'text/html':
@@ -4195,6 +4196,36 @@ def create_app():
                         'match': it.get('match', ''), 'fields': sorted(it.get('fields') or {}),
                         'add_deps': len(it.get('add_deps') or []), 'conflicts': it.get('conflicts') or []})
         return out
+
+    # ---- Нагрузка ТБ в реальном времени (Карта проверок): колонки банков и окно «Текущая нагрузка» ----
+    @app.route('/api/tracker/map/load', methods=['GET'])
+    @login_required
+    def api_map_live_load():
+        u = current_user(db)
+        data = _amap.live_load(db)
+        data['success'] = True
+        data['can_edit'] = bool(user_has(db, u, 'action.load.override'))
+        return jsonify(data)
+
+    @app.route('/api/tracker/map/load', methods=['POST'])
+    @login_required
+    def api_map_live_load_set():
+        u = current_user(db)
+        if not user_has(db, u, 'action.load.override'):
+            return jsonify({'success': False, 'error': 'нет права на ручную правку нагрузки'}), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or 'value' not in body:
+            return jsonify({'success': False, 'error': 'нужен объект с полем value (null — сброс)'}), 400
+        tid = str(body.get('task_id') or '').strip()
+        bank = str(body.get('bank') or '').strip()
+        who = str(u.get('username') or u.get('name') or u.get('id') or '')
+        try:
+            weeks, log = _amap.set_live_load(db, tid, bank, body['value'], who, user_id=u.get('id'))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        data = _amap.live_load(db)
+        data.update({'success': True, 'weeks': weeks, 'can_edit': True})
+        return jsonify(data)
 
     @app.route('/api/tracker/map/import/inspect', methods=['POST'])
     @login_required

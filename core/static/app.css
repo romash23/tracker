@@ -11739,5 +11739,46 @@ body #taskSummaryModal .tsum-content { max-width: 980px; width: min(980px, 96vw)
 #taskModal select.lead-select.lead-select--sm { width: 190px !important; max-width: 100%; min-width: 0; padding: 4px 8px; font-size: 13px; min-height: 30px; height: 30px; }
 @media (max-width: 600px) {
     #taskModal .lead-inline { flex: 1 1 100%; }
-    #taskModal select.lead-select.lead-select--sm { width: auto !important; flex: 1 1 auto; }
+    #taskModal select.lead-select.lead-select--sm { width: 190px !important; flex: 0 1 190px; }
 }
+
+/* ===== Карта проверок: нагрузка ТБ в реальном времени (столбцы банков + окно «Текущая нагрузка») ===== */
+.kp-table th.kp-th-ld { text-align:center; padding:8px 4px; min-width:42px; width:42px; text-transform:none; }
+.kp-table td.kp-ld { text-align:center; padding:7px 4px; min-width:42px; width:42px; font-variant-numeric:tabular-nums; white-space:nowrap; vertical-align:middle; position:relative; }
+.kp-table .kp-ld-first { border-left:2px solid rgba(127,127,127,.35); }
+.kp-table td.kp-ld-none { background:rgba(127,127,127,.04); }
+.kp-table td.kp-ld-ed { cursor:cell; }
+.kp-table tr.kp-row td.kp-ld-ed:hover { background:rgba(40,116,166,.14); box-shadow:inset 0 0 0 1px rgba(40,116,166,.55); }
+.kp-table td.kp-ld-lead { font-weight:700; }
+.kp-table td.kp-ld-zero { opacity:.5; }
+.kp-ld-crown { font-style:normal; font-size:.62em; position:absolute; top:1px; right:2px; line-height:1; }
+.kp-table td.kp-ld-man { background:rgba(214,137,16,.16); }
+.kp-table td.kp-ld-man::after { content:'✎'; position:absolute; left:1px; top:1px; width:14px; height:14px; line-height:14px; text-align:center; font-size:12px; font-weight:800; color:#623b00; background:#ffd782; border-radius:3px; pointer-events:none; }
+.kp-table td.kp-ld-sum, .kp-table th.kp-ld-sum { font-weight:700; border-left:1px solid rgba(127,127,127,.3); }
+.kp-table td.kp-ld-editing { padding:2px; }
+.kp-ld-inp { width:44px; box-sizing:border-box; padding:3px 4px; text-align:center; font:inherit; border:1px solid #2874a6; border-radius:4px; background:var(--trk-input-bg,#fff); color:inherit; outline:none; }
+.kp-ld-inp.bad { border-color:#e53935; box-shadow:0 0 0 2px rgba(229,57,53,.25); }
+.kp-tbtn#kpLoadBtn.active { background:rgba(40,116,166,.18); border-color:#2874a6; }
+.kp-ldsum-box { max-width:min(1100px, 96vw); width:auto; }
+.kp-ldsum-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.kp-ldsum-head h2 { margin:0 !important; }
+.kp-ldsum-x { background:none; border:0; font-size:1.1rem; cursor:pointer; color:inherit; opacity:.7; padding:4px 8px; }
+.kp-ldsum-x:hover { opacity:1; }
+.kp-ldsum-meta { font-size:.82rem; color:var(--trk-meta,#6b7280); margin:4px 0 12px; }
+.kp-ldsum-body { overflow-x:auto; }
+.kp-ldsum { border-collapse:collapse; font-size:.86rem; font-variant-numeric:tabular-nums; min-width:100%; }
+.kp-ldsum th, .kp-ldsum td { border:1px solid rgba(127,127,127,.28); padding:6px 9px; text-align:center; white-space:nowrap; }
+.kp-ldsum thead th { font-weight:700; background:rgba(127,127,127,.1); }
+.kp-ldsum tbody th { text-align:left; font-weight:600; background:rgba(127,127,127,.06); }
+.kp-ldsum tr.kp-ldsum-main td, .kp-ldsum tr.kp-ldsum-main th { font-weight:800; }
+.kp-ldsum tr.kp-ldsum-main td.kp-ldsum-heat { background:rgba(229,57,53,calc(var(--ld-h,0) * .45)); }
+.kp-ldsum tr.kp-ldsum-n td { color:var(--trk-meta,#6b7280); }
+.kp-ldsum-hint { font-size:.78rem; color:var(--trk-meta,#6b7280); margin-top:10px; line-height:1.4; }
+
+.kp-ld-warning { padding:10px 12px; margin:8px 0; border:1px solid #bd8a24; border-radius:8px; background:rgba(189,138,36,.12); font-size:.85rem; line-height:1.45; }
+.kp-table td.kp-ld-ed:focus-visible, .kp-ldsum-body:focus-visible, .kp-ldsum-x:focus-visible { outline:2px solid #4d9dde; outline-offset:-2px; }
+.kp-ld-inp { background:var(--trk-input-bg,#24334a); color:inherit; min-width:52px; }
+body.trk-theme-light .kp-ld-inp { background:#fff; }
+.kp-ldsum-box { box-sizing:border-box; min-width:0; max-height:90vh; overflow-y:auto; }
+.kp-ldsum-body { max-width:100%; }
+@media (max-width:600px) { .kp-ldsum-box { width:96vw; padding:14px; } .kp-ldsum-head h2 { font-size:1.1rem; } .kp-ldsum tbody th { position:sticky; left:0; background:#24334a; z-index:1; white-space:normal; min-width:115px; } body.trk-theme-light .kp-ldsum tbody th { background:#f3f5f8; } }

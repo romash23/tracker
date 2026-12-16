@@ -1,5 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Трекер задач{% endblock %}
+{% block head %}
+<script>
+(function() {
+    var q = new URLSearchParams(location.search), id = q.get('task_editor');
+    if (!id) return;
+    window.__trkTaskEditor = {id: id, theme: q.get('theme')};
+    document.documentElement.classList.add('trk-task-editor');
+})();
+</script>
+<style>
+html.trk-task-editor, html.trk-task-editor body { background: transparent !important; overflow: hidden; }
+html.trk-task-editor body > :not(.modal):not(.tsum-confirm-overlay):not(#globalLoader):not(#trackerNotif):not(script):not(style):not(link):not(#taskEditorStatus) { display: none !important; }
+html.trk-task-editor #taskModal { box-sizing: border-box; padding: 16px; }
+html.trk-task-editor #taskModal .modal-content { max-height: calc(100dvh - 32px); box-sizing: border-box; min-width: 0; }
+html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: var(--trk-text, #888); font: 16px sans-serif; }
+@media (max-width: 600px) {
+    html.trk-task-editor #taskModal { padding: 6px; }
+    html.trk-task-editor #taskModal .modal-content { max-height: calc(100dvh - 12px); max-width: 100%; width: 100%; }
+}
+</style>
+{% endblock %}
 {% block body %}
 {% set P = perms %}
 {% set AT = active_tab or 'calendar' %}

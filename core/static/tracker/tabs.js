@@ -4890,3 +4890,88 @@ document.addEventListener('click', function(e) {
     else setTimeout(autoShow, 600);
 })();
 
+
+
+/* Same-origin standalone editor: retain the complete tracker runtime and real form. */
+(function() {
+    var mode = window.__trkTaskEditor;
+    if (!mode) return;
+    var done = false, started = false, previousFocus = null;
+    var status = document.createElement('div'); status.id = 'taskEditorStatus';
+    status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    status.textContent = 'Загрузка проверки…'; document.body.appendChild(status);
+    function notifyParent(action) {
+        if (window.parent !== window) window.parent.postMessage({type: 'tracker:task-editor', action: action, id: mode.id}, location.origin);
+    }
+    function finish(action) {
+        if (done) return;
+        done = true;
+        if (window.parent !== window) window.parent.postMessage({type: 'tracker:task-editor', action: action, id: mode.id}, location.origin);
+        else {
+            document.querySelectorAll('.modal.active, #tsumConfirm.active').forEach(function(e) { e.classList.remove('active'); });
+            status.textContent = action === 'saved' ? 'Проверка сохранена' : 'Редактирование закрыто';
+            status.hidden = false;
+        }
+    }
+    document.addEventListener('trk:task-saved', function(e) {
+        if (String(e.detail.id) === mode.id) finish('saved');
+    });
+    document.addEventListener('trk:task-edit-cancel', function() { finish('cancel'); });
+    window.addEventListener('message', function(e) {
+        if (e.origin !== location.origin || e.source !== window.parent || window.parent === window) return;
+        if (e.data && e.data.type === 'tracker:task-editor-close' && String(e.data.id) === mode.id) finish('cancel');
+    });
+    function activeDialog() {
+        var dialogs = Array.from(document.querySelectorAll('.modal.active, #tsumConfirm.active'));
+        return dialogs[dialogs.length - 1] || null;
+    }
+    document.addEventListener('click', function(e) {
+        var close = e.target.closest('[data-close="taskModal"]');
+        if (close || e.target === document.getElementById('taskModal')) { e.preventDefault(); e.stopImmediatePropagation(); finish('cancel'); }
+    }, true);
+    document.addEventListener('keydown', function(e) {
+        var dialog = activeDialog();
+        if (!dialog) {
+            if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); finish('cancel'); }
+            else if (e.key === 'Tab' && window.parent !== window) { e.preventDefault(); notifyParent('focus-close'); }
+            return;
+        }
+        if (e.key === 'Escape') {
+            e.preventDefault(); e.stopImmediatePropagation();
+            if (dialog.id === 'taskModal' || dialog.id === 'tsumConfirm') finish('cancel');
+            else { dialog.classList.remove('active'); if (previousFocus && previousFocus.isConnected) previousFocus.focus(); }
+        } else if (e.key === 'Tab') {
+            var els = Array.from(dialog.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')).filter(function(el) {
+                return !el.disabled && el.tabIndex >= 0 && el.getClientRects().length;
+            });
+            var first = els[0], last = els[els.length - 1];
+            if (first && (!dialog.contains(document.activeElement) || (e.shiftKey ? document.activeElement === first : document.activeElement === last))) {
+                e.preventDefault(); (e.shiftKey ? last : first).focus();
+            }
+        }
+    }, true);
+    document.addEventListener('focusin', function(e) {
+        var dialog = activeDialog();
+        if (dialog && dialog.contains(e.target)) previousFocus = e.target;
+    });
+    function boot() {
+        if (started) return;
+        var state = window.__trkState;
+        if (!state || !state.currentUser || !window.__trkRequestTaskEdit) return;
+        var task = (state.tasks || []).find(function(t) { return String(t.id) === mode.id; });
+        if (!task) return;
+        started = true;
+        document.body.classList.toggle('trk-theme-light', mode.theme === 'light');
+        if (!window.__trkRequestTaskEdit(task)) { status.textContent = 'Редактирование доступно только администратору'; notifyParent('error'); return; }
+        status.hidden = true;
+        notifyParent('ready');
+        var m = document.getElementById('taskModal');
+        m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'taskModalTitle');
+    }
+    var timer = setInterval(function() { boot(); if (started) clearInterval(timer); }, 100);
+    setTimeout(function() {
+        clearInterval(timer);
+        if (!started) { status.textContent = 'Не удалось открыть проверку. Проверьте доступ и обновите страницу.'; notifyParent('error'); }
+    }, 20000);
+    boot();
+})();
