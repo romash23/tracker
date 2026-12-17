@@ -4268,6 +4268,23 @@ def create_app():
                         'new_banks': res.get('new_banks') or [],
                         'warnings': plan['warnings'][:200]})
 
+    @app.route('/api/tracker/map/scores/batch', methods=['POST'])
+    @login_required
+    @permission_required('action.task.edit')
+    def api_map_scores_batch():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or 'items' not in body:
+            return jsonify({'ok': False, 'error': 'Нужен объект с полем items'}), 400
+        u = current_user(db)
+        try:
+            tasks, load = _amap.set_map_scores_batch(db, body['items'], u)
+        except _amap.MapScoresConflict as e:
+            return jsonify({'ok': False, 'error': str(e)}), 409
+        except ValueError as e:
+            return jsonify({'ok': False, 'error': str(e)}), 400
+        app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason='Карта проверок: пакетная правка «Загрузки ТБ»')
+        return jsonify({'ok': True, 'tasks': tasks, 'load': load})
+
     @app.route('/api/tracker/map/task', methods=['POST'])
     @login_required
     @permission_required('action.task.edit')
@@ -4297,11 +4314,11 @@ def create_app():
             if v != (row['map_status'] or ''):
                 sets['map_status'] = v
                 before['map_status'], after['map_status'] = row['map_status'] or '', v
-                if v:
-                    st = _amap.tracker_status(v)
-                    if st != (row['status'] or ''):
-                        sets['status'] = st
-                        before['status'], after['status'] = row['status'] or '', st
+            if v:
+                st = _amap.tracker_status(v)
+                if st != (row['status'] or ''):
+                    sets['status'] = st
+                    before['status'], after['status'] = row['status'] or '', st
 
         def _nums(sc, what, lo, hi, keep_zero):
             if not isinstance(sc, dict):
@@ -4325,7 +4342,7 @@ def create_app():
 
         try:
             if 'scores' in body:
-                ordered = _nums(body.get('scores'), 'загрузка', 0, 100, False)
+                ordered = _amap.canonical_scores(body.get('scores'))
                 js = json.dumps(ordered, ensure_ascii=False) if ordered else ''
                 if _amap.scores_of(js) != _amap.scores_of(row['map_scores_json']):
                     sets['map_scores_json'] = js
@@ -4367,7 +4384,7 @@ def create_app():
             return jsonify({'success': False, 'error': str(e)}), 400
         # переход в «Реализацию» (и «Завершено»): все баллы банков-участников и поля строки проектов — обязательны
         st_new = sets.get('map_status', row['map_status'] or '')
-        if _amap._norm(st_new) in _amap.NEEDS_POINTS and ('map_status' in sets or 'map_points_json' in sets or 'map_project_json' in sets):
+        if _amap._norm(st_new) in _amap.NEEDS_POINTS and ('map_status' in body or 'status' in sets or 'map_points_json' in sets or 'map_project_json' in sets):
             pts = _amap.points_of(sets.get('map_points_json', row['map_points_json']))
             pj = _amap.project_of(sets.get('map_project_json', row['map_project_json']))
             need = _amap.missing_for_rating(db, tid, pts, pj, row)
@@ -4389,11 +4406,8 @@ def create_app():
                  'map_project_json': 'поля таблицы проектов', 'status': ''}.get(k, k) for k in sets if k != 'status') \
                 + ' — ' + (row['name'] or '')[:80]
             app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason=reason, task_id=tid)
-        cur = db.query_one('SELECT status, map_status, map_scores_json, map_points_json, map_project_json FROM tasks WHERE id=?', (tid,))
-        return jsonify({'success': True, 'changed': bool(sets), 'id': tid, 'status': cur['status'] or '',
-                        'map_status': cur['map_status'] or '', 'map_scores_json': cur['map_scores_json'] or '',
-                        'map_points_json': cur['map_points_json'] or '', 'map_project_json': cur['map_project_json'] or '',
-                        'in_rating': _amap.in_rating(cur['map_status'])})
+        cur = db.query_one('SELECT id, status, map_status, map_scores_json, map_points_json, map_project_json FROM tasks WHERE id=?', (tid,))
+        return jsonify(_amap.map_task_public(cur, bool(sets)))
 
     @app.route('/api/tracker/map/realize_info', methods=['GET'])
     @login_required

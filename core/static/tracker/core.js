@@ -573,11 +573,12 @@ function trkRefreshCurrentTab() {
 window.__trkRefreshAll = trkRefreshAll;
 function loadState() {
     return apiJson('/api/tracker/state').then(function(d) {
+        if(kp && kp.ldSession) return;
         if (!d.success) throw new Error(d.error || 'Ошибка загрузки');
         state.employees = d.employees || [];
         state.tasks = d.tasks || [];
         // Карточка могла изменить этапы/банки: недельный срез больше не актуален.
-        if (typeof kp !== 'undefined') kp.ld = null;
+        if (typeof kp !== 'undefined') if(!kp.ldSession) kp.ld = null;
         state.mapStatuses = d.map_statuses || null;
         state.log = d.log || [];
         state.emoji = d.emoji || [];
@@ -1242,15 +1243,47 @@ function trkMapTableHtml(tasks) {
    Источник — /api/tracker/map/load (audit_map_import.map_load): балл «Загрузки ТБ» (tasks.map_scores_json)
    × коэффициент «Статуса АП». Ячейка хранит балл; правка пишет map_scores_json через /api/tracker/map/task,
    после чего итоги перечитываются. Даты этапов и Гант не используются: история нагрузки — на Ганте. ---- */
+function kpTaskClosed(t) { return /^(done|cancelled)$/.test(t.status || '') || /^(завершен[оа]?|отмена|отменено|отменена)$/.test(String(t.map_status || '').trim().toLowerCase().replace(/ё/g,'е')); }
+function kpLdDirty() { return kp.ldSession && (Object.keys(kp.ldSession.drafts).length > 0 || !!document.querySelector('.kp-ld-inp')); }
+function kpLdControls() {
+    var active = !!kp.ldSession, busy = !!kp.ldSaving;
+    ['kpLoadEditBtn','kpLoadSaveBtn','kpLoadCancelBtn'].forEach(function(id) { var b=$(id); if (!b) return; b.hidden = id === 'kpLoadEditBtn' ? (!kp.load || active || !kp.ld || !kp.ld.can_edit) : !active; b.disabled = busy; });
+    var lb=$('kpLoadBtn'); if(lb) lb.disabled=active;
+    var badge=$('kpLoadDraftCount'); if(badge) { badge.hidden=!active; badge.textContent=active ? 'Изменено строк: '+Object.keys(kp.ldSession.drafts).length : ''; }
+}
+function kpLdBegin() {
+    if (!kp.ld || !kp.ld.can_edit || kp.ldSession) return;
+    kp.ldSession={original:{},drafts:{}};
+    (state.tasks||[]).forEach(function(t) { kp.ldSession.original[t.id]=Object.assign({},trkMapScores(t)||{}); });
+    kpRerender();
+}
+function kpLdCancel() { if (kp.ldSaving) return; kp.ldSession=null; kpLdFetch(); }
+function kpLdSubmit() {
+    if (!kp.ldSession || kp.ldSaving) return;
+    var input=document.querySelector('.kp-ld-inp');
+    if(input && input._kpCommit) { input._kpCommit(); if(document.querySelector('.kp-ld-inp.bad')) return; }
+    var ses=kp.ldSession, items=Object.keys(ses.drafts).map(function(id){return {task_id:id,scores:ses.drafts[id],expected_scores:ses.original[id]};});
+    if (!items.length) { kp.ldSession=null; kpRerender(); return; }
+    kp.ldSaving=true; kpLdControls();
+    apiJson('/api/tracker/map/scores/batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:items}),label:'Сохранение корректировок'})
+    .then(function(r){ if(!r || !r.ok) throw new Error((r&&r.error)||'Не сохранено');
+        (r.tasks||[]).forEach(function(x){kpApplyMapResp(x.id,x,true);});
+        kp.ldSession=null; kp.ld=r.load; if(kp.ld) kp.ld.can_edit=true;
+        kp.ldSaving=false; kpRerender(); kpLdRefreshSum(); notify('Корректировки сохранены','success');
+    }).catch(function(e){kp.ldSaving=false;kpLdControls();notify('Не сохранено: '+((e&&e.message)||'ошибка')+'. Черновик сохранён в этом окне.','error');});
+}
+window.addEventListener('beforeunload',function(e){if(kpLdDirty() || kp.ldSaving){e.preventDefault();e.returnValue='';}});
+document.addEventListener('click',function(e){if(!kp.ldSession)return;var a=e.target.closest&&e.target.closest('.tracker-tab, a[href], #tskViewSeg button, [data-act="edit"], [data-kp-edit]');if(!a)return;if(kp.ldSaving || (kpLdDirty()&&!window.confirm('Отменить несохранённые корректировки нагрузки?'))){e.preventDefault();e.stopImmediatePropagation();return;}kp.ldSession=null;kp.ld=null;},true);
 function kpLdNum(v) { var r = Math.round((+v || 0) * 100) / 100; return String(r).replace('.', ','); }
 function kpLdFetch(after) {
+    if(kp.ldSession) { if(after) after(); return Promise.resolve(); }
     kp.ldBusy = true;
     return apiJson('/api/tracker/map/load', { label: 'Нагрузка ТБ' })
-        .then(function(r) { kp.ldBusy = false; if (!r || !r.success) throw new Error((r && r.error) || 'нет данных'); kp.ld = r; if (!document.querySelector('.kp-ld-editing input:not([disabled])')) kpRerender(); kpLdRefreshSum(); if (after) after(); })
+        .then(function(r) { kp.ldBusy = false; if(kp.ldSession) return; if (!r || !r.success) throw new Error((r && r.error) || 'нет данных'); kp.ld = r; if (!document.querySelector('.kp-ld-editing input:not([disabled])')) kpRerender(); kpLdRefreshSum(); if (after) after(); })
         .catch(function(e) { kp.ldBusy = false; notify('❌ Нагрузка ТБ: ' + ((e && e.message) || 'ошибка'), 'error'); });
 }
 function kpLdCells(t, banks) {
-    var row = (kp.ld && kp.ld.tasks[t.id]) || { k: 0, status: '', banks: {} }, edit = !!(kp.ld && kp.ld.can_edit), h = '';
+    var row = (kp.ld && kp.ld.tasks[t.id]) || { k: 0, status: '', banks: {} }, edit = !!(kp.ldSession && !kp.ldSaving && kp.ld && kp.ld.can_edit), h = '';
     banks.forEach(function(b, i) {
         var x = row.banks[b.id], cls = 'kp-ld' + (i ? '' : ' kp-ld-first');
         cls += (x && x.lead ? ' kp-ld-lead' : '') + (x && !x.load ? ' kp-ld-zero' : '') + (x ? '' : ' kp-ld-empty') + (edit ? ' kp-ld-ed' : '');
@@ -1271,21 +1304,16 @@ function kpLdNear(td, dr, dc) {
 }
 function kpLdFocus(td) { if (!td) return; try { td.focus({ preventScroll: false }); } catch (e) { td.focus(); } }
 function kpLdSave(tid, abbr, v, then) {
-    var t = (state.tasks || []).find(function(x) { return x.id === tid; }); if (!t) return Promise.reject(new Error('проверка не найдена'));
-    var sc = {}, cur = trkMapScores(t) || {};
-    Object.keys(cur).forEach(function(k) { if (typeof cur[k] === 'number' && cur[k]) sc[k] = cur[k]; });
-    var was = sc[abbr] || 0;
-    if (v) sc[abbr] = v; else delete sc[abbr];
-    if (Math.abs((v || 0) - was) < 0.005) { if (then) then(); return Promise.resolve(); }
-    return apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tid, scores: sc }), label: 'Сохранение нагрузки' })
-        .then(function(r) {
-            if (!r || !r.success) throw new Error((r && r.error) || 'не сохранено');
-            kpApplyMapResp(tid, r, true);
-            return kpLdFetch(then);
-        });
+    if (!kp.ldSession || kp.ldSaving) return Promise.resolve();
+    var ses=kp.ldSession, sc=Object.assign({},ses.drafts[tid] || ses.original[tid] || {});
+    if(v) sc[abbr]=v; else delete sc[abbr];
+    function norm(x){var y={};Object.keys(x).sort().forEach(function(k){if(+x[k])y[k]=+x[k];});return JSON.stringify(y);}
+    if(norm(sc)===norm(ses.original[tid]||{})) delete ses.drafts[tid]; else ses.drafts[tid]=sc;
+    var row=kp.ld.tasks[tid]; if(row) (kp.ld.banks||[]).forEach(function(bank){var val=sc[bank.abbr];if(val){var old=row.banks[bank.id]||{};row.banks[bank.id]={v:val,load:val*row.k,lead:old.lead || row.lead===bank.id || ((state.tasks||[]).find(function(t){return t.id===tid;})||{}).lead_department===bank.id};}else delete row.banks[bank.id];});
+    kpRerender(); if(then)then();return Promise.resolve();
 }
 function kpLdEdit(td, first) {
-    if (!kp.ld || !kp.ld.can_edit || td.querySelector('input')) return;
+    if (!kp.ldSession || kp.ldSaving || !kp.ld || !kp.ld.can_edit || td.querySelector('input')) return;
     var tr = td.closest('tr'), tid = tr && tr.getAttribute('data-id'), bank = td.getAttribute('data-ld-bank'), abbr = td.getAttribute('data-ld-abbr');
     var x = kp.ld.tasks[tid] && kp.ld.tasks[tid].banks[bank], old = td.innerHTML, done = false;
     td.classList.add('kp-ld-editing');
@@ -1306,6 +1334,7 @@ function kpLdEdit(td, first) {
         inp.disabled = true;
         kpLdSave(tid, abbr, v, go).catch(function(e) { done = false; inp.disabled = false; inp.classList.add('bad'); notify('❌ ' + ((e && e.message) || 'Ошибка'), 'error'); inp.focus(); });
     }
+    inp._kpCommit = function(){commit(0,0);};
     inp.addEventListener('keydown', function(e) {
         if (e.key === 'Enter') { e.preventDefault(); commit(e.shiftKey ? -1 : 1, 0); }
         else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
@@ -1317,7 +1346,7 @@ function kpLdEdit(td, first) {
 /* клавиатура по выбранной ячейке, как в Excel */
 function kpLdKey(e) {
     var td = e.target.closest && e.target.closest('td.kp-ld[data-ld-bank]');
-    if (!td || e.target !== td || !kp.ld || !kp.ld.can_edit) return;
+    if (!td || e.target !== td || !kp.ldSession || kp.ldSaving || !kp.ld || !kp.ld.can_edit) return;
     var mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
     if (mv) { e.preventDefault(); kpLdFocus(kpLdNear(td, mv[0], mv[1]) || td); return; }
     if (e.key === 'Tab') { var n = kpLdNear(td, 0, e.shiftKey ? -1 : 1); if (n) { e.preventDefault(); kpLdFocus(n); } return; }
@@ -1330,31 +1359,57 @@ function kpLdKey(e) {
     if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.,]$/.test(e.key)) { e.preventDefault(); kpLdEdit(td, e.key); }
 }
 var KP_LD_ROWS = [
-    { k: 'lead', l: 'Нагрузка руковод.' }, { k: 'part', l: 'Нагрузка участник' }, { k: 'total', l: 'Нагрузка всего', main: true },
-    { k: 'n_lead', l: 'Кол-во, в кот. отв.', n: true }, { k: 'n_all', l: 'Кол-во, всего', n: true }
+    { k: 'total', l: 'Общая нагрузка', main: true },
+    { k: 'lead', l: 'Нагрузка руководителя', group: 'Состав нагрузки' },
+    { k: 'part', l: 'Нагрузка участника' },
+    { k: 'n_lead', l: 'Проверок как руководитель', n: true, group: 'Проверки с участием ТБ' },
+    { k: 'n_all', l: 'Проверок всего', n: true }
 ];
+/* Only actual overload is red. Never classify the rounded display percentage,
+   another bank's maximum, or a legacy capacityMode/under preference. */
+function kpLdHeat(total, capacity) {
+    if (typeof capacity !== 'number' || !isFinite(capacity) || capacity <= 0 ||
+        typeof total !== 'number' || !isFinite(total) || total < 0) return 'neutral';
+    if (total > capacity) return 'over';
+    var utilization = total / capacity;
+    return utilization < 0.7 ? 'low' : utilization < 0.9 ? 'green' : 'yellow';
+}
 function kpLdSumHtml() {
     var d = kp.ld; if (!d) return '';
-    var warning = '';
-    var mx = 0; d.banks.forEach(function(b) { mx = Math.max(mx, (d.totals[b.id] || {}).total || 0); });
-    var h = '<table class="kp-ldsum"><thead><tr><th></th>';
-    d.banks.forEach(function(b) { h += '<th title="' + escapeHtml(b.name) + '">' + escapeHtml(b.abbr) + '</th>'; });
+    var h = '<table class="kp-ldsum"><thead><tr><th scope="col">Показатель</th>';
+    d.banks.forEach(function(b) { h += '<th scope="col" title="' + escapeHtml(b.name) + '">' + escapeHtml(b.abbr) + '</th>'; });
     h += '</tr></thead><tbody>';
-    KP_LD_ROWS.forEach(function(r) {
-        h += '<tr class="' + (r.main ? 'kp-ldsum-main' : '') + (r.n ? ' kp-ldsum-n' : '') + '" data-metric="' + r.k + '"><th>' + r.l + '</th>';
+    [{k:'capacity',l:'Норматив ТБ',group:'Норматив и загрузка'},
+     {k:'utilization',l:'Загрузка / норматив, %'}].concat(KP_LD_ROWS).forEach(function(r) {
+        if (r.group) h += '<tr class="kp-ldsum-group"><th colspan="' + (d.banks.length + 1) + '">' + r.group + '</th></tr>';
+        h += '<tr class="' + (r.main ? 'kp-ldsum-main' : '') + (r.n ? ' kp-ldsum-n' : '') + '" data-metric="' + r.k + '"><th scope="row">' + r.l + '</th>';
         d.banks.forEach(function(b) {
-            var v = (d.totals[b.id] || {})[r.k] || 0, st = '';
-            if (r.main && mx > 0 && v > 0) st = ' style="--ld-h:' + Math.round(v / mx * 100) / 100 + '"';
-            h += '<td' + st + (r.main && v > 0 ? ' class="kp-ldsum-heat"' : '') + '>' + (v ? (r.n ? v : kpLdNum(v)) : '<span class="kp-muted">0</span>') + '</td>';
+            var totals = d.totals[b.id] || {}, raw = totals[r.k], cap = totals.capacity;
+            var heat = kpLdHeat(totals.total, cap), ratio = heat === 'neutral' ? null : totals.total / cap;
+            var v = r.k === 'utilization' ? (ratio == null ? null : ratio * 100)
+                : (raw == null ? (r.k === 'capacity' ? null : 0) : raw);
+            var diagnostic = r.main || r.k === 'utilization';
+            var cls = diagnostic ? 'kp-cap-' + heat : 'kp-sum-' + r.k;
+            var tip = diagnostic ? (ratio == null ? 'Норматив не задан или равен нулю: нейтрально'
+                : 'Нагрузка ' + kpLdNum(totals.total) + ' / норматив ' + kpLdNum(cap)
+                    + ' = ' + String(ratio * 100).replace('.', ',') + '%'
+                    + (heat === 'over' ? ' · фактическая перегрузка >100%' : ' · без перегрузки')) : '';
+            h += '<td class="' + cls + '"' + (tip ? ' title="' + escapeHtml(tip) + '"' : '')
+                + '>' + (v == null ? '—' : (r.n ? v : kpLdNum(v))) + '</td>';
         });
         h += '</tr>';
     });
-    return warning + h + '</tbody></table>';
+    return h + '</tbody></table><div class="kp-cap-legend" aria-label="Шкала загрузки относительно собственного норматива">'
+        + 'Общая нагрузка и процент: <span class="kp-cap-low">&lt;70%</span> '
+        + '<span class="kp-cap-green">70–&lt;90%</span> <span class="kp-cap-yellow">90–100% включительно</span> '
+        + '<span class="kp-cap-over">&gt;100% · перегрузка</span> '
+        + '<span class="kp-cap-neutral">Нет норматива / 0 — нейтрально</span>.'
+        + ' Цвет определяется по точным значениям, до округления процента.</div>';
 }
 function kpLdRefreshSum() {
     var m = $('kpLdSumModal'); if (!m || !m.classList.contains('active') || !kp.ld) return;
     m.querySelector('.kp-ldsum-body').innerHTML = kpLdSumHtml();
-    m.querySelector('.kp-ldsum-meta').textContent = 'На ' + formatDateShort(kp.ld.today) + ' · по «Карте проверок»';
+    m.querySelector('.kp-ldsum-meta').textContent = 'На ' + formatDateShort(kp.ld.today) + ' · по «Карте проверок»' + (kp.ldSession ? ' · сводка сохранённых данных, без черновика' : '');
 }
 function kpLdOpenSum() {
     var m = $('kpLdSumModal');
@@ -1363,7 +1418,7 @@ function kpLdOpenSum() {
         m.innerHTML = '<div class="modal-content wide kp-ldsum-box" role="dialog" aria-modal="true" aria-labelledby="kpLdSumTitle">'
             + '<div class="kp-ldsum-head"><h2 id="kpLdSumTitle">📊 Текущая нагрузка ТБ</h2><button type="button" class="kp-ldsum-x" aria-label="Закрыть">✕</button></div>'
             + '<div class="kp-ldsum-meta"></div><div class="kp-ldsum-body" tabindex="0" aria-label="Таблица нагрузки банков, прокрутка стрелками"></div>'
-            + '<div class="kp-ldsum-hint">Нагрузка = балл «Загрузки ТБ» × коэффициент «Статуса АП»: Подготовка 0,7 · Проверка 1 · В работе 1 · Реализация 0,5 · Оценка, План, Завершено, Отмена 0. «Кол-во» — проверки, где у банка есть балл. Правки в столбцах «⚖ Нагрузка ТБ» пересчитывают таблицу сразу.</div></div>';
+            + '<div class="kp-ldsum-hint">Нагрузка = балл банка в карте × коэффициент «Статуса АП»: Подготовка 0,7 · Проверка 1 · В работе 1 · Реализация 0,5 · Оценка, План, Завершено, Отмена 0. Счётчики — проверки с ненулевым баллом банка. Сводка обновляется после общего сохранения; локальный черновик не включён.</div></div>';
         document.body.appendChild(m);
         function close() { m.classList.remove('active'); if (m._returnFocus && m._returnFocus.isConnected) m._returnFocus.focus(); }
         m.addEventListener('click', function(e) { if (e.target === m || (e.target.closest && e.target.closest('.kp-ldsum-x'))) close(); });
@@ -1378,7 +1433,7 @@ function kpLdOpenSum() {
     m.querySelector('.kp-ldsum-x').focus();
 }
 function kpRerender() { if (typeof renderTasksFull === 'function') renderTasksFull(); }
-function kpResetFilters() { kp.filters = {}; kp.sort = { id: '', dir: 0 }; kpClosePop(); kpRerender(); }
+function kpResetFilters() { kp.search=''; kp.toolbarSort='deadline_asc'; if($('kpMapSearch'))$('kpMapSearch').value='';if($('kpMapSort'))$('kpMapSort').value='deadline_asc'; kp.filters = {}; kp.sort = { id: '', dir: 0 }; kpClosePop(); kpRerender(); }
 /* ---- панель: Колонки / Компактно / Масштаб / Сбросить фильтры ---- */
 function kpRenderTools(isList) {
     var box = $('kpTools'); if (!box) return;
@@ -1390,11 +1445,18 @@ function kpRenderTools(isList) {
             + '<input type="range" id="kpZoom" min="0" max="100" step="10" value="' + kp.zoom + '">'
             + '<span class="kp-znum"><input type="number" id="kpZoomNum" min="0" max="100" step="1" inputmode="numeric" value="' + kp.zoom + '" aria-label="Масштаб таблицы, %">%</span></span>'
             + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadBtn" aria-pressed="false" title="Показать столбцы банков с «Загрузкой ТБ» (правка прямо в ячейке, как в Excel)">⚖ Нагрузка ТБ</button>'
+            + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadEditBtn" hidden>Корректировать нагрузку</button>'
+            + '<button type="button" class="kp-tbtn" id="kpLoadSaveBtn" hidden>Сохранить</button><button type="button" class="kp-tbtn" id="kpLoadCancelBtn" hidden>Отмена</button><span id="kpLoadDraftCount" hidden></span>'
+            + '<input type="search" id="kpMapSearch" placeholder="Поиск по карте" aria-label="Поиск по карте"><select id="kpMapSort" aria-label="Сортировка карты"><option value="deadline_asc">Срок ↑</option><option value="deadline_desc">Срок ↓</option><option value="name_asc">Название А–Я</option><option value="name_desc">Название Я–А</option><option value="status">Статус</option></select><button type="button" class="kp-tbtn kp-list-only" id="kpFilterBtn">Фильтры и сортировка ▾</button>'
             + '<button type="button" class="kp-tbtn" id="kpLoadSumBtn" aria-haspopup="dialog" title="Текущая нагрузка по всем ТБ">📊 Текущая нагрузка</button>'
             + '<button type="button" class="kp-tbtn kp-reset" id="kpResetBtn" hidden title="Снять все фильтры и сортировку столбцов">✕ Сбросить фильтры <b id="kpResetN"></b></button>';
         $('kpColsBtn').addEventListener('click', function(e) { e.stopPropagation(); kpOpenColsPop(this); });
         $('kpCompactBtn').addEventListener('click', function() { kp.compact = !kp.compact; kpSavePrefs(); kpRerender(); });
         $('kpResetBtn').addEventListener('click', kpResetFilters);
+        $('kpLoadEditBtn').addEventListener('click',kpLdBegin); $('kpLoadSaveBtn').addEventListener('click',kpLdSubmit); $('kpLoadCancelBtn').addEventListener('click',kpLdCancel);
+        $('kpMapSearch').addEventListener('input',function(){kp.search=this.value;kpRerender();});
+        $('kpMapSort').addEventListener('change',function(){kp.toolbarSort=this.value;kp.sort={id:'',dir:0};kpRerender();});
+        $('kpFilterBtn').addEventListener('click',function(){var b=document.querySelector('.kp-hbtn');if(b)kpOpenColMenu(b);});
         document.addEventListener('keydown', kpLdKey);
         $('kpLoadBtn').addEventListener('click', function() { kp.load = !kp.load; kpSavePrefs(); if (kp.load) kpLdFetch(); else kpRerender(); });
         $('kpLoadSumBtn').addEventListener('click', function() { kpLdFetch(kpLdOpenSum); });
@@ -1407,9 +1469,10 @@ function kpRenderTools(isList) {
     box.querySelectorAll('.kp-list-only').forEach(function(el) { el.hidden = !isList; });
     var cb = $('kpCompactBtn'); if (cb) { cb.setAttribute('aria-pressed', kp.compact ? 'true' : 'false'); cb.classList.toggle('active', kp.compact); }
     var lb = $('kpLoadBtn'); if (lb) { lb.setAttribute('aria-pressed', kp.load ? 'true' : 'false'); lb.classList.toggle('active', kp.load); }
+    kpLdControls();
     if (kp.load && !kp.ld && !kp.ldBusy) kpLdFetch();
     var bd = $('kpColsBadge'); if (bd) bd.textContent = kpVisCols().length + '/' + kpAllCols().length;
-    var n = kpActiveFilters().length + (kp.sort.dir ? 1 : 0);
+    var n = kpActiveFilters().length + (kp.sort.dir ? 1 : 0) + (kp.search ? 1 : 0) + (kp.toolbarSort && kp.toolbarSort !== 'deadline_asc' ? 1 : 0);
     var rb = $('kpResetBtn'); if (rb) rb.hidden = !n;
     var rn = $('kpResetN'); if (rn) rn.textContent = n ? '(' + n + ')' : '';
 }
@@ -2461,6 +2524,7 @@ function _tskDirMark() {
     });
 }
 function renderTasksFull() {
+    if(kp.ldSession && document.querySelector('.kp-ld-editing input:not([disabled])')) return;
     var list = $('tasksFullList'); if (!list) return;
     // PATCH v1.0.12: восстанавливаем колонки из localStorage до рендера
     try {
@@ -2470,7 +2534,10 @@ function renderTasksFull() {
     /* Фильтры панели (банк, куратор, карман, тип, направление, поиск, статус) убраны:
        фильтрация и сортировка — из шапки столбцов таблицы (kpApply). */
     var sort = 'deadline_asc';
-    var tasks = state.tasks.slice();
+    var tasks = state.tasks.filter(function(t){return !kpTaskClosed(t);});
+    var sq=String(kp.search||'').trim().toLowerCase();
+    if(sq) tasks=tasks.filter(function(t){return [t.name,t.pocket,t.map_status,t.status].join(' ').toLowerCase().indexOf(sq)>=0;});
+    sort=kp.toolbarSort||sort;
 
     function statusRank(t) {
         if (t.status === 'cancelled') return 5;
@@ -2578,7 +2645,7 @@ function renderTasksFull() {
 function renderCompletedFull() {
     /* Вкладка в разработке: только список завершённых проверок и дата завершения */
     var list = $('completedFullList'); if (!list) return;
-    var tasks = (state.tasks || []).filter(function(t) { return t.status === 'done'; });
+    var tasks = (state.tasks || []).filter(function(t) { return kpTaskClosed(t); });
     tasks.sort(function(a, b) {
         var da = a.completed_at || '', db = b.completed_at || '';
         if (da !== db) return da < db ? 1 : -1;
@@ -2602,7 +2669,7 @@ function renderCompletedFull() {
     tasks.forEach(function(t) {
         var d = t.completed_at ? String(t.completed_at).slice(0, 10).split('-').reverse().join('.') : '—';
         var tb = t.department_ids || [];
-        html += '<tr><td class="cmp-td-name" title="' + escapeHtml(t.name || '') + '">' + escapeHtml(t.name || '') + '</td>'
+        html += '<tr data-id="' + escapeHtml(t.id) + '"><td class="cmp-td-name" title="' + escapeHtml(t.name || '') + '">' + escapeHtml(t.name || '') + '</td>'
             + '<td class="cmp-td-date">' + escapeHtml(d) + '</td>';
         banks.forEach(function(b) {
             if (tb.indexOf(b) < 0) { html += '<td class="cmp-td-sc cmp-sc-none">·</td>'; return; }

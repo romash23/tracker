@@ -11787,3 +11787,72 @@ body.trk-theme-light .kp-ld-inp { background:#fff; }
 .kp-table td.kp-ld-ed:focus { outline:2px solid #4d9dde; outline-offset:-2px; background:rgba(77,157,222,.16); }
 .kp-table td.kp-ld-empty { color:transparent; }
 .kp-table td.kp-ld-zero { opacity:.6; }
+
+/* Explicit map correction session: empty cells must not make input transparent. */
+.kp-table td.kp-ld-editing{opacity:1!important;color:#f1f5f9!important;overflow:visible}
+.kp-table td.kp-ld-editing .kp-ld-inp{color:#f1f5f9!important;-webkit-text-fill-color:#f1f5f9!important;caret-color:#f1f5f9!important;background:#17283b!important;font-family:inherit;font-size:14px;font-weight:600;line-height:1.3;opacity:1!important;min-height:30px}
+body.trk-theme-light .kp-table td.kp-ld-editing .kp-ld-inp{color:#14283f!important;-webkit-text-fill-color:#14283f!important;caret-color:#14283f!important;background:#fff!important}
+#kpMapSearch,#kpMapSort{max-width:210px;min-height:32px;color:inherit;background:var(--card-bg,#17283b);border:1px solid #718096;border-radius:6px;padding:4px 8px}
+body.trk-theme-light #kpMapSearch,body.trk-theme-light #kpMapSort{background:#fff;color:#14283f}
+#kpLoadDraftCount{font-size:12px;padding:4px}
+#kpLoadSaveBtn{background:#176b44;color:white}
+
+.kp-table td.kp-ld-editing .kp-ld-inp{color:var(--ui-text,#ededed)!important;-webkit-text-fill-color:var(--ui-text,#ededed)!important;caret-color:var(--ui-text,#ededed)!important;background:var(--ui-surface,#1a1d1a)!important}
+body.trk-theme-light .kp-table td.kp-ld-editing .kp-ld-inp{color:var(--ui-text,#141414)!important;-webkit-text-fill-color:var(--ui-text,#141414)!important;caret-color:var(--ui-text,#141414)!important;background:var(--ui-surface,#fff)!important}
+/* Summary palette is local to this dialog: only total and percentage use heat.
+   Dark theme uses muted surfaces, never the light theme's white/pastel fills. */
+#kpLdSumModal {
+    --kp-sum-base:var(--ui-surface,#1a1d1a);
+    --kp-sum-ink:var(--ui-text,#ededed);
+    --kp-sum-meta:var(--ui-text-2,#bfc4bf);
+    --kp-sum-line:var(--ui-border,#454b45);
+    --kp-sum-low-bg:#222a24; --kp-sum-low-ink:#dce9de;
+    --kp-sum-green-bg:#263b2d; --kp-sum-green-ink:#d2ecd9;
+    --kp-sum-yellow-bg:#403b25; --kp-sum-yellow-ink:#f5e9b8;
+    --kp-sum-over-bg:#482e30; --kp-sum-over-ink:#ffcbcb;
+    --kp-sum-neutral-bg:var(--ui-surface-2,#282c28);
+    --kp-sum-neutral-ink:var(--ui-text-2,#bfc4bf);
+}
+body.trk-theme-light #kpLdSumModal {
+    --kp-sum-base:var(--ui-surface,#fff);
+    --kp-sum-ink:var(--ui-text,#141414);
+    --kp-sum-meta:var(--ui-text-2,#595f59);
+    --kp-sum-line:var(--ui-border,#d8e1d8);
+    --kp-sum-low-bg:#f7fbf7; --kp-sum-low-ink:#314b38;
+    --kp-sum-green-bg:#e5f3e8; --kp-sum-green-ink:#245235;
+    --kp-sum-yellow-bg:#fff5d6; --kp-sum-yellow-ink:#655019;
+    --kp-sum-over-bg:#fbe8e7; --kp-sum-over-ink:#8c2626;
+    --kp-sum-neutral-bg:var(--ui-surface-2,#f2f4f2);
+    --kp-sum-neutral-ink:var(--ui-text-2,#595f59);
+}
+#kpLdSumModal .kp-ldsum-box {background:var(--kp-sum-base);color:var(--kp-sum-ink)}
+#kpLdSumModal .kp-ldsum-meta,#kpLdSumModal .kp-ldsum-hint {color:var(--kp-sum-meta)}
+#kpLdSumModal .kp-ldsum th,#kpLdSumModal .kp-ldsum td {border-color:var(--kp-sum-line)}
+#kpLdSumModal .kp-ldsum thead th {background:var(--kp-sum-neutral-bg);color:var(--kp-sum-ink)}
+#kpLdSumModal .kp-ldsum tbody th {background:var(--kp-sum-base);color:var(--kp-sum-ink)}
+#kpLdSumModal .kp-ldsum tr.kp-ldsum-group th {
+    background:var(--kp-sum-neutral-bg);color:var(--kp-sum-meta);text-align:left;
+    padding:9px 10px;font-size:12px;font-weight:600;letter-spacing:.025em;
+    border-top:2px solid var(--kp-sum-line);
+}
+#kpLdSumModal .kp-ldsum-main th,#kpLdSumModal .kp-ldsum-main td {font-weight:700}
+#kpLdSumModal .kp-cap-legend {font-size:12px;line-height:1.6;margin-top:12px;color:var(--kp-sum-meta)}
+#kpLdSumModal .kp-cap-legend span {display:inline-block;padding:3px 7px;margin:2px 2px 2px 0;border-radius:6px}
+#kpLdSumModal .kp-cap-low {background:var(--kp-sum-low-bg);color:var(--kp-sum-low-ink)}
+#kpLdSumModal .kp-cap-green {background:var(--kp-sum-green-bg);color:var(--kp-sum-green-ink)}
+#kpLdSumModal .kp-cap-yellow {background:var(--kp-sum-yellow-bg);color:var(--kp-sum-yellow-ink)}
+#kpLdSumModal .kp-cap-over {background:var(--kp-sum-over-bg);color:var(--kp-sum-over-ink)}
+#kpLdSumModal .kp-cap-neutral {background:var(--kp-sum-neutral-bg);color:var(--kp-sum-neutral-ink)}
+#kpLdSumModal .kp-sum-capacity,#kpLdSumModal .kp-sum-n_all {background:var(--kp-sum-low-bg);color:var(--kp-sum-low-ink)}
+#kpLdSumModal .kp-sum-lead,#kpLdSumModal .kp-sum-n_lead {background:var(--kp-sum-green-bg);color:var(--kp-sum-green-ink)}
+#kpLdSumModal .kp-sum-part {background:var(--kp-sum-yellow-bg);color:var(--kp-sum-yellow-ink)}
+
+/* Keep the Excel-width map inside its scroll container, not across the toolbar. */
+#panel-tasks{min-width:0;max-width:100%;box-sizing:border-box}
+#panel-tasks .tsk-toolbar{flex-wrap:wrap;min-width:0;max-width:100%}
+#kpTools{flex-wrap:wrap;min-width:0;max-width:100%;flex:1 1 100%;box-sizing:border-box}
+#tasksFullList.tasks-list-view{width:100%;max-width:100%;min-width:0;overflow-x:auto!important;box-sizing:border-box}
+.kp-ldsum-meta,.kp-ldsum-foot{color:var(--ui-text-2,#bfc4bf);font-size:13px}
+#kpMapSearch,#kpMapSort{color:var(--ui-text,#ededed);background:var(--ui-surface,#1a1d1a);border-color:var(--ui-border,#777)}
+
+#panel-tasks .sum-toolbar{flex-wrap:wrap;min-width:0;max-width:100%}

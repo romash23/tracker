@@ -766,19 +766,122 @@ def live_load(db, today=None):
                        'name': d.get('full_name') or d.get('name') or d['id']} for d in deps]}
 
 
+def canonical_scores(scores):
+    """Normalize a complete score map; zero/blank means no participation."""
+    if not isinstance(scores, dict):
+        raise ValueError('Некорректный формат загрузки ТБ')
+    out, seen = {}, set()
+    for key, value in scores.items():
+        bank = str(key).strip().upper()
+        if bank not in tb_banks.ABBRS or bank in seen:
+            raise ValueError('Неизвестный или повторный банк «%s»' % bank[:20])
+        seen.add(bank)
+        if value is None or isinstance(value, str) and not value.strip():
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError('%s: загрузка должна быть числом от 0 до 100' % bank)
+        try:
+            number = float(str(value).replace(',', '.').replace(' ', '').replace('\xa0', ''))
+        except (ValueError, OverflowError):
+            raise ValueError('%s: загрузка должна быть числом от 0 до 100' % bank)
+        if not math.isfinite(number) or not 0 <= number <= 100:
+            raise ValueError('%s: загрузка должна быть числом от 0 до 100' % bank)
+        number = round(number, 4)
+        if number:
+            out[bank] = number
+    return {bank: out[bank] for bank in tb_banks.ABBRS if bank in out}
+
+
+def map_closed(task):
+    return task.get('status') in ('done', 'cancelled') or tracker_status(task.get('map_status')) in ('done', 'cancelled')
+
+
+def map_task_public(row, changed=False):
+    return {'success': True, 'changed': bool(changed), 'id': row['id'], 'status': row['status'] or '',
+            'map_status': row['map_status'] or '', 'map_scores_json': row['map_scores_json'] or '',
+            'map_points_json': row['map_points_json'] or '', 'map_project_json': row['map_project_json'] or '',
+            'in_rating': in_rating(row['map_status'])}
+
+
+def bank_capacity(dep, direction='all'):
+    """Current department capacity, matching rating._map_load, not employee counts."""
+    dirs = ('retail', 'corp') if direction == 'all' else (direction,)
+    terms, missing, breakdown = [], False, {}
+    for item in dirs:
+        count, coef = dep.get('headcount_' + item), dep.get('expert_coef_' + item)
+        term = None
+        if isinstance(count, (int, float)) and count >= 0:
+            if count == 0:
+                term = 0
+            elif isinstance(coef, (int, float)) and coef >= 0:
+                term = count * coef
+                terms.append(term)
+            else:
+                missing = True
+        breakdown[item] = {'headcount': count, 'expert_coef': coef, 'capacity': term}
+    return {'capacity': sum(terms) if terms and not missing else None, 'breakdown': breakdown}
+
+
+class MapScoresConflict(ValueError):
+    pass
+
+
+def set_map_scores_batch(db, items, user):
+    if not isinstance(items, list) or not 1 <= len(items) <= 500:
+        raise ValueError('Нужно от 1 до 500 проверок')
+    prepared, ids = [], set()
+    for item in items:
+        if not isinstance(item, dict) or not {'task_id', 'scores', 'expected_scores'} <= item.keys():
+            raise ValueError('Нужны task_id, scores и expected_scores')
+        tid = item['task_id']
+        if not isinstance(tid, str) or not tid.strip() or tid != tid.strip() or tid in ids:
+            raise ValueError('Некорректный или повторный task_id')
+        ids.add(tid)
+        prepared.append((tid, canonical_scores(item['scores']), canonical_scores(item['expected_scores'])))
+    result = []
+    with db.transaction() as raw_tx:
+        tx = _LoadTx(raw_tx)
+        validated = []
+        for tid, scores, expected in prepared:
+            row = tx.query_one('SELECT * FROM tasks WHERE id=?', (tid,))
+            if not row:
+                raise MapScoresConflict('Проверка не найдена: %s' % tid)
+            if map_closed(row):
+                raise MapScoresConflict('Проверка закрыта: %s' % tid)
+            current = canonical_scores(scores_of(row['map_scores_json']))
+            if current != expected:
+                raise MapScoresConflict('Загрузка ТБ уже изменена: %s' % tid)
+            validated.append((row, scores, current))
+        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        for row, scores, current in validated:
+            changed = current != scores
+            if changed:
+                row['map_scores_json'] = json.dumps(scores, ensure_ascii=False) if scores else ''
+                tx.exec('UPDATE tasks SET map_scores_json=? WHERE id=?', (row['map_scores_json'], row['id']))
+                tx.exec('INSERT INTO audit_log (ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+                        (now, (user or {}).get('id'), (user or {}).get('username', ''), 'edit', 'audit_map', row['id'],
+                         json.dumps({'name': row['name'], 'before': {'scores': current},
+                                     'after': {'scores': scores}}, ensure_ascii=False)))
+            result.append(map_task_public(row, changed))
+        load = map_load(tx)
+    return result, load
+
+
 def map_load(db):
     """Текущая нагрузка ТБ по «Карте проверок» (как правая таблица листа Excel), без дат этапов и Ганта.
 
     нагрузка ячейки = балл «Загрузки ТБ» (map_scores_json) × коэффициент «Статуса АП» (LOAD_COEF);
     руководитель — банк из «Рук. ТБ» (lead_department, иначе первый банк из текста map_lead_tb);
     «Кол-во» — строки с ненулевым баллом банка (как в Excel), «в кот. отв.» — из них, где банк руководит."""
-    deps = [dict(d) for d in db.query('SELECT * FROM departments')]
+    deps = [dict(d) for d in db.query('SELECT * FROM departments ORDER BY id')]
     by_abbr = {}
     for d in deps:
         by_abbr.setdefault(tb_banks.dep_abbr(d), d['id'])
     totals = {d['id']: {'lead': 0.0, 'part': 0.0, 'total': 0.0, 'n_lead': 0, 'n_all': 0} for d in deps}
     tasks = {}
-    for t in db.query('SELECT id, map_status, map_scores_json, map_lead_tb, lead_department FROM tasks'):
+    for t in db.query('SELECT id, status, map_status, map_scores_json, map_lead_tb, lead_department FROM tasks'):
+        if map_closed(t):
+            continue
         k = load_coef(t['map_status'])
         lead_id = t['lead_department'] or ''
         if lead_id not in totals:
@@ -801,10 +904,17 @@ def map_load(db):
     for tot in totals.values():
         for key in ('lead', 'part', 'total'):
             tot[key] = round(tot[key], 2)
+    banks = []
+    for dep in deps:
+        total = totals[dep['id']]
+        capacity = bank_capacity(dep)
+        cap = capacity['capacity']
+        capacity['utilization'] = total['total'] / cap if cap is not None and cap > 0 else None
+        total.update(capacity)
+        banks.append(dict(capacity, id=dep['id'], abbr=tb_banks.dep_abbr(dep),
+                          name=dep.get('full_name') or dep.get('name') or dep['id']))
     return {'source': 'map', 'today': samara_today().isoformat(), 'coef': dict(LOAD_COEF),
-            'tasks': tasks, 'totals': totals,
-            'banks': [{'id': d['id'], 'abbr': tb_banks.dep_abbr(d),
-                       'name': d.get('full_name') or d.get('name') or d['id']} for d in deps]}
+            'tasks': tasks, 'totals': totals, 'banks': banks}
 
 
 class _LoadTx:

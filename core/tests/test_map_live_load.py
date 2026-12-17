@@ -381,7 +381,7 @@ def test_map_load_excel_formula(db):
     pb, ub = abbr['ПБ'], abbr['УБ']
     t = lambda b, k: round(d['totals'][b][k] - base[b][k], 4)
     assert t(pb, 'total') == 2.2 and t(pb, 'lead') == 1.5 and t(pb, 'part') == 0.7   # 1.5×1 + 1×0.7
-    assert t(pb, 'n_all') == 4 and t(pb, 'n_lead') == 1                               # «Кол-во»: все строки с баллом
+    assert t(pb, 'n_all') == 3 and t(pb, 'n_lead') == 1                               # «Кол-во»: открытые строки с баллом
     assert t(ub, 'total') == 1.75 and t(ub, 'lead') == 0.75                           # 1×1 + 1.5×0.5
     row = d['tasks']['mx1']['banks'][pb]
     assert row == {'v': 1.5, 'load': 1.5, 'lead': True} and d['tasks']['mx4']['banks'][pb]['load'] == 0
