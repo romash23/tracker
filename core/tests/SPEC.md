@@ -18,3 +18,7 @@
 Не использовать рабочую БД как цель теста; не добавлять тестовые маршруты авторизации в код приложения. Браузерный сценарий реального Flask-приложения запускается отдельно на временной копии приложения и данных.
 
 - `test_rating_values.py`: канонические алиасы, сохранность неизвестных/годовых значений, импорты и чтение без записи, строгие API выбора, карта проверок, баллы независимо от регистра, нормативная ёмкость/пропуски коэффициентов, запрет будущей численности.
+
+## Экспертные коэффициенты планирования
+`test_planning_coefficients.py` — новый банк через реальное department/save, fresh state/SQLite, corp/retail isolation, auth/CSRF, finite/nonnegative/zero/null/comma, optimistic409, rollback UPDATE/audit и конкурентное сохранение.
+`browser_planning_coefficients.py` — отдельная disposable Flask-копия и read-only backup исходной БД; воспроизводит старый blur-autosave и stale opposite-field overwrite через JS базового коммита 1543a84 (TRACKER_BASELINE_REF), проверяет новый readonly/edit/save/cancel/reload и сохранение нового банка, два стиля × две темы ×1440/390. Артефакты вне репозитория в output/patch_dec17/coefficients.

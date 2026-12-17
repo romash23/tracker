@@ -372,6 +372,28 @@ setTimeout(buildGanttTab, 1500);
     var ab = (base || s).slice(0,3).toUpperCase();
     return ab;
   }
+  var coefSessions = {};
+  function coefCanEdit(){ return !!(window.REESTR_PERMS || {})['action.department.edit']; }
+  function coefField(dir){ return 'expert_coef_' + dir; }
+  function coefValue(raw){
+    if (raw === null || String(raw).trim() === '') return null;
+    var text = String(raw).trim().replace(',', '.');
+    if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) throw new Error('Введите неотрицательное число (точка или запятая)');
+    var n = Number(text);
+    if (!isFinite(n) || n < 0) throw new Error('Введите конечное неотрицательное число');
+    return n;
+  }
+  function coefControls(dir){
+    if (!coefCanEdit()) return 'Экспертный коэффициент';
+    var ses = coefSessions[dir], busy = ses && ses.saving;
+    var attrs = ' data-coef-dir="'+dir+'"'+(busy?' disabled':'');
+    var controls = ses
+      ? '<button type="button" class="plan-coef-action" data-coef-act="save"'+attrs+' aria-label="Сохранить коэффициенты">'+(busy?'Сохранение…':'Сохранить')+'</button>'
+        + '<button type="button" class="plan-coef-action" data-coef-act="cancel"'+attrs+' title="Отменить изменения" aria-label="Отменить изменения">×</button>'
+      : '<button type="button" class="plan-coef-action" data-coef-act="edit"'+attrs+' title="Изменить коэффициенты" aria-label="Изменить коэффициенты">✎</button>';
+    return '<span class="plan-coef-label'+(ses?' is-editing':'')+'"><span class="plan-coef-title">Экспертный коэффициент</span><span class="plan-coef-actions">'+controls+'</span></span>'
+      + '<span class="plan-coef-status" role="status" aria-live="polite">'+esc(ses && ses.error || '')+'</span>';
+  }
   function buildTable(tableId, dir){
     var tbl = document.getElementById(tableId);
     if (!tbl) return;
@@ -396,16 +418,21 @@ setTimeout(buildGanttTab, 1500);
       var coef = coefByDir(d, dir);
       normCells.push('<td>'+(norm===null?'–':fmt(norm))+'</td>');
       factCells.push('<td>'+fmt(fact)+'</td>');
-      coefCells.push('<td><input class="plan-coef-input" type="number" step="0.1" min="0" '
+      var ses = coefSessions[dir];
+      var editing = !!(ses && Object.prototype.hasOwnProperty.call(ses.draft, String(d.id)));
+      var value = editing ? ses.draft[String(d.id)] : (coef===null?'':String(coef));
+      coefCells.push('<td><input class="plan-coef-input" type="text" inputmode="decimal" '
         + 'data-dep="'+esc(d.id)+'" data-dir="'+dir+'" '
-        + 'value="'+(coef===null?'':fmt(coef))+'" placeholder="–"></td>');
+        + 'aria-label="Коэффициент '+esc(d.name)+' '+(dir==='corp'?'корпоративный':'розничный')+'" '
+        + (!editing || ses.saving ? 'readonly aria-readonly="true" ' : 'aria-readonly="false" ')
+        + 'value="'+esc(value)+'" placeholder="–"></td>');
       var poss = (norm===null || coef===null) ? null : (norm*coef);
       possCells.push('<td class="plan-poss">'+(poss===null?'–':fmt(poss))+'</td>');
     });
     var body = '<tbody>'
       + row('Нормативная численность', normCells)
       + row('Фактическая численность', factCells)
-      + row('Экспертный коэффициент', coefCells, 'plan-coef-row')
+      + row(coefControls(dir), coefCells, 'plan-coef-row')
       + row('Возможное число проверок', possCells, 'plan-poss-row')
       + '</tbody>';
     tbl.innerHTML = head + body;
@@ -560,41 +587,67 @@ setTimeout(buildGanttTab, 1500);
   }
   window.__trkPlanRender = render;
 
-  /* сохранение экспертного коэффициента по blur / Enter */
-  function saveCoef(inp){
-    var depId = inp.getAttribute('data-dep');
-    var dir = inp.getAttribute('data-dir');
-    var deps = (st().departments || []);
-    var dep = deps.filter(function(x){ return x.id === depId; })[0];
-    if (!dep) return;
-    var raw = inp.value.trim();
-    var val = (raw === '') ? null : num(raw);
-    /* локально обновим state, чтобы «возможное число» пересчиталось мгновенно */
-    if (dir === 'retail') dep.expert_coef_retail = val; else dep.expert_coef_corp = val;
-    var payload = {
-      id: dep.id, name: dep.name, color: dep.color || (window.uiC||String)('#00897b','#1c4415'),
-      head_employee_id: dep.head_employee_id || '',
-      headcount_retail: (dep.headcount_retail===undefined?null:dep.headcount_retail),
-      headcount_corp: (dep.headcount_corp===undefined?null:dep.headcount_corp),
-      expert_coef_retail: (dep.expert_coef_retail===undefined?null:dep.expert_coef_retail),
-      expert_coef_corp: (dep.expert_coef_corp===undefined?null:dep.expert_coef_corp)
-    };
-    apiJson('/api/tracker/department/save', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify(payload)
-    }).then(function(d){
-      if (!d || !d.success){ try{ if(window.notify) notify('❌ '+((d&&d.error)||'Ошибка'),'error'); }catch(e){} }
-    }).catch(function(){});
-    render();
-  }
-
-  document.addEventListener('blur', function(e){
-    if (e.target && e.target.classList && e.target.classList.contains('plan-coef-input')) saveCoef(e.target);
-  }, true);
+  /* Локальный черновик: blur/Enter не пишут в БД. */
+  document.addEventListener('input', function(e){
+    var inp=e.target;
+    if (!inp || !inp.classList.contains('plan-coef-input')) return;
+    var ses=coefSessions[inp.dataset.dir];
+    if (ses && !ses.saving && !inp.readOnly) ses.draft[inp.dataset.dep]=inp.value;
+  });
   document.addEventListener('keydown', function(e){
-    if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('plan-coef-input')){
+    if (e.target && e.target.classList.contains('plan-coef-input') && e.key==='Enter'){
       e.preventDefault(); e.target.blur();
     }
+  });
+  document.addEventListener('click', function(e){
+    var btn=e.target.closest && e.target.closest('[data-coef-act]');
+    if (!btn || btn.disabled || !coefCanEdit()) return;
+    var dir=btn.dataset.coefDir, action=btn.dataset.coefAct, field=coefField(dir);
+    var ses=coefSessions[dir];
+    if (action==='edit'){
+      if (ses) return;
+      ses={draft:{}, expected:{}, saving:false, error:''};
+      (st().departments||[]).forEach(function(d){
+        var value=coefByDir(d,dir), id=String(d.id);
+        ses.expected[id]=value; ses.draft[id]=value===null?'':String(value);
+      });
+      coefSessions[dir]=ses; render();
+      var first=document.querySelector('.plan-coef-input[data-dir="'+dir+'"]:not([readonly])');
+      if(first) first.focus();
+      return;
+    }
+    if (!ses || ses.saving) return;
+    if (action==='cancel'){delete coefSessions[dir];render();return;}
+    if (action!=='save') return;
+    var items=[];
+    try {
+      Object.keys(ses.draft).forEach(function(id){
+        var value=coefValue(ses.draft[id]);
+        if(value!==ses.expected[id]) items.push({id:id,value:value,expected_value:ses.expected[id]});
+      });
+    } catch(err){ses.error=err.message;render();return;}
+    if(!items.length){delete coefSessions[dir];render();return;}
+    ses.saving=true;ses.error='';render();
+    apiJson('/api/tracker/departments/coefficients',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({direction:dir,items:items})
+    }).then(function(data){
+      if (!data || !data.success) throw new Error(((data && data.error)||'Не удалось сохранить коэффициенты') + (data && data.error && /изменён|не найден/.test(data.error) ? '. Отмените правку и обновите страницу.' : ''));
+      (data.departments||[]).forEach(function(saved){
+        (st().departments||[]).forEach(function(dep){
+          if(String(dep.id)===String(saved.id)) dep[field]=saved[field];
+        });
+      });
+      delete coefSessions[dir]; render();
+    }).catch(function(err){
+      ses.saving=false;ses.error=err.message||'Ошибка сети. Черновик сохранён, повторите сохранение.';render();
+    });
+  });
+  window.addEventListener('beforeunload',function(e){
+    var dirty=Object.keys(coefSessions).some(function(dir){var ses=coefSessions[dir];return Object.keys(ses.draft).some(function(id){
+      try{return coefValue(ses.draft[id])!==ses.expected[id];}catch(err){return true;}
+    });});
+    if(dirty){e.preventDefault();e.returnValue='';}
   });
 
   /* автозапуск при открытии вкладки (panel-calendar теперь = планирование) */

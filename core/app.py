@@ -1,5 +1,9 @@
 """Standalone-приложение трекера задач. Flask + SQLite + пользователи + аудит + плагины."""
+import os
+os.environ['OPENBLAS_NUM_THREADS'] = '1'
+
 import json
+import math
 import secrets
 import mimetypes as _mimetypes
 import traceback
@@ -1930,6 +1934,71 @@ def create_app():
         _audit(db, u, 'create' if created else 'update', 'department', dep_id,
                {'name': name, 'head_employee_id': head_employee_id})
         return jsonify({'success': True, 'id': dep_id, 'created': created})
+
+    @app.route('/api/tracker/departments/coefficients', methods=['POST'])
+    @login_required
+    @permission_required('action.department.edit')
+    def api_department_coefficients():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get('direction') not in ('corp', 'retail'):
+            return jsonify({'success': False, 'error': 'Нужно направление corp или retail'}), 400
+        items = body.get('items')
+        if not isinstance(items, list) or not 1 <= len(items) <= 500:
+            return jsonify({'success': False, 'error': 'Нужен список от 1 до 500 банков'}), 400
+
+        def coefficient(value):
+            if value is None or isinstance(value, str) and not value.strip():
+                return None
+            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                raise ValueError('Коэффициент должен быть конечным неотрицательным числом')
+            try:
+                number = float(value.replace(',', '.') if isinstance(value, str) else value)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError('Коэффициент должен быть конечным неотрицательным числом') from None
+            if not math.isfinite(number) or number < 0:
+                raise ValueError('Коэффициент должен быть конечным неотрицательным числом')
+            return number
+
+        prepared, ids = [], set()
+        try:
+            for item in items:
+                if not isinstance(item, dict) or not {'id', 'value', 'expected_value'} <= item.keys():
+                    raise ValueError('Нужны id, value и expected_value')
+                dep_id = item['id']
+                if not isinstance(dep_id, str) or not dep_id.strip() or dep_id != dep_id.strip() or dep_id in ids:
+                    raise ValueError('Некорректный или повторный id банка')
+                ids.add(dep_id)
+                prepared.append((dep_id, coefficient(item['value']), coefficient(item['expected_value'])))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+
+        column = 'expert_coef_' + body['direction']
+        user = current_user(db)
+        departments = []
+        with db.transaction() as tx:
+            validated = []
+            for dep_id, value, expected in prepared:
+                row = tx.exec('SELECT id, expert_coef_corp, expert_coef_retail FROM departments WHERE id=?',
+                              (dep_id,)).fetchone()
+                if row is None:
+                    return jsonify({'success': False, 'error': 'Банк не найден: ' + dep_id}), 409
+                row = dict(row)
+                if row[column] != expected:
+                    return jsonify({'success': False, 'error': 'Коэффициент уже изменён: ' + dep_id}), 409
+                validated.append((row, value))
+            now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            for row, value in validated:
+                previous = row[column]
+                if previous != value:
+                    tx.exec('UPDATE departments SET ' + column + '=? WHERE id=?', (value, row['id']))
+                    tx.exec('INSERT INTO audit_log (ts,user_id,username,kind,entity,entity_id,details) '
+                            'VALUES (?,?,?,?,?,?,?)',
+                            (now, user.get('id'), user.get('username', ''), 'update', 'department', row['id'],
+                             json.dumps({'source': 'planning_coefficients', 'direction': body['direction'],
+                                         'before': {column: previous}, 'after': {column: value}}, ensure_ascii=False)))
+                    row[column] = value
+                departments.append(row)
+        return jsonify({'success': True, 'departments': departments})
 
     @app.route('/api/tracker/department/delete', methods=['POST'])
     @login_required

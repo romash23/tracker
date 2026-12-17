@@ -11856,3 +11856,33 @@ body.trk-theme-light #kpLdSumModal {
 #kpMapSearch,#kpMapSort{color:var(--ui-text,#ededed);background:var(--ui-surface,#1a1d1a);border-color:var(--ui-border,#777)}
 
 #panel-tasks .sum-toolbar{flex-wrap:wrap;min-width:0;max-width:100%}
+
+/* Planning coefficient editor: local, explicit, direction-scoped. */
+#panel-calendar .plan-coef-label{display:block;position:relative;padding-right:34px;white-space:nowrap;line-height:1.35;}
+#panel-calendar .plan-coef-row .plan-rowhead{min-width:240px;max-width:none;z-index:4;}
+#panel-calendar .plan-coef-label .plan-coef-actions{position:absolute;right:0;top:50%;transform:translateY(-50%);}
+#panel-calendar .plan-coef-label.is-editing{padding-right:0;}
+#panel-calendar .plan-coef-label.is-editing .plan-coef-actions{left:0;right:auto;top:100%;transform:none;z-index:4;}
+#panel-calendar .plan-coef-actions{display:inline-flex;align-items:center;gap:4px;}
+#panel-calendar .plan-coef-action{font:inherit;font-size:12px;line-height:1.2;min-width:28px;min-height:28px;padding:4px 6px;border:1px solid var(--border,#cbd5e1);border-radius:6px;background:var(--bg-card,#f8fafc);color:var(--text-primary,#334155);cursor:pointer;}
+#panel-calendar .plan-coef-action:hover{border-color:var(--accent,#168071);}
+#panel-calendar .plan-coef-action:focus-visible{outline:2px solid #168071;outline-offset:2px;}
+#panel-calendar .plan-coef-action:disabled{opacity:.6;cursor:wait;}
+#panel-calendar .plan-coef-status{display:block;white-space:normal;font-size:12px;color:var(--text-primary,#334155);max-width:230px;}
+#panel-calendar .plan-coef-status:empty{display:none;}
+#panel-calendar .plan-coef-input{color:var(--text-primary,#1e293b);-webkit-text-fill-color:currentColor;background:var(--bg-card,#fff);caret-color:currentColor;width:58px;}
+#panel-calendar .plan-coef-input[readonly]{border-color:transparent;background:transparent;box-shadow:none;cursor:default;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-row td{background:#242d2a;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-input{color:#e2e8f0;background:#172321;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-input[readonly]{background:transparent;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-action{background:#243431;color:#e2e8f0;border-color:#536561;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-status{color:#e2e8f0;}
+
+/* Keep long planning labels readable on narrow horizontally scrolled tables. */
+#panel-calendar .plan-rowhead{white-space:normal !important;min-width:175px;max-width:230px;overflow-wrap:normal;line-height:1.35;}
+#panel-calendar .plan-coef-label{white-space:nowrap;}
+
+#panel-calendar .plan-rowhead{z-index:3;isolation:isolate;}
+#panel-calendar .plan-poss-row .plan-rowhead{background:#eef6ff;}
+[data-trk-theme="dark"] #panel-calendar .plan-rowhead{background:#202a27;color:#e2e8f0;}
+[data-trk-theme="dark"] #panel-calendar .plan-poss-row .plan-rowhead{background:#243a2c;}
