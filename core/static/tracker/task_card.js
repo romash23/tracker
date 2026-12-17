@@ -1819,6 +1819,11 @@ function _apply(){
     if (colsSel && String(colsSel.value) !== String(st.tskGridCols)) {
         colsSel.value = String(st.tskGridCols);
     }
+    /* Повторные отложенные _wire (400/1200/2500 мс) не должны перерисовывать таблицу,
+       если вид не изменился: иначе пропадает открытая на правку ячейка нагрузки ТБ. */
+    var key = st.tskView + '|' + st.tskGridCols;
+    if (key === _apply._key) return;
+    _apply._key = key;
     if (typeof window.__trkRenderTasksFull === 'function') {
         try { window.__trkRenderTasksFull(); } catch(e){}
     }

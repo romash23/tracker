@@ -11782,3 +11782,8 @@ body.trk-theme-light .kp-ld-inp { background:#fff; }
 .kp-ldsum-box { box-sizing:border-box; min-width:0; max-height:90vh; overflow-y:auto; }
 .kp-ldsum-body { max-width:100%; }
 @media (max-width:600px) { .kp-ldsum-box { width:96vw; padding:14px; } .kp-ldsum-head h2 { font-size:1.1rem; } .kp-ldsum tbody th { position:sticky; left:0; background:#24334a; z-index:1; white-space:normal; min-width:115px; } body.trk-theme-light .kp-ldsum tbody th { background:#f3f5f8; } }
+
+/* Нагрузка ТБ по карте: выбор ячейки как в Excel */
+.kp-table td.kp-ld-ed:focus { outline:2px solid #4d9dde; outline-offset:-2px; background:rgba(77,157,222,.16); }
+.kp-table td.kp-ld-empty { color:transparent; }
+.kp-table td.kp-ld-zero { opacity:.6; }

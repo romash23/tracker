@@ -4202,9 +4202,9 @@ def create_app():
     @login_required
     def api_map_live_load():
         u = current_user(db)
-        data = _amap.live_load(db)
+        data = _amap.map_load(db)   # текущая нагрузка — из «Карты проверок»; история — на Ганте
         data['success'] = True
-        data['can_edit'] = bool(user_has(db, u, 'action.load.override'))
+        data['can_edit'] = bool(user_has(db, u, 'action.task.edit'))
         return jsonify(data)
 
     @app.route('/api/tracker/map/load', methods=['POST'])

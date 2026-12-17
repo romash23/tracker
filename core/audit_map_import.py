@@ -766,6 +766,47 @@ def live_load(db, today=None):
                        'name': d.get('full_name') or d.get('name') or d['id']} for d in deps]}
 
 
+def map_load(db):
+    """Текущая нагрузка ТБ по «Карте проверок» (как правая таблица листа Excel), без дат этапов и Ганта.
+
+    нагрузка ячейки = балл «Загрузки ТБ» (map_scores_json) × коэффициент «Статуса АП» (LOAD_COEF);
+    руководитель — банк из «Рук. ТБ» (lead_department, иначе первый банк из текста map_lead_tb);
+    «Кол-во» — строки с ненулевым баллом банка (как в Excel), «в кот. отв.» — из них, где банк руководит."""
+    deps = [dict(d) for d in db.query('SELECT * FROM departments')]
+    by_abbr = {}
+    for d in deps:
+        by_abbr.setdefault(tb_banks.dep_abbr(d), d['id'])
+    totals = {d['id']: {'lead': 0.0, 'part': 0.0, 'total': 0.0, 'n_lead': 0, 'n_all': 0} for d in deps}
+    tasks = {}
+    for t in db.query('SELECT id, map_status, map_scores_json, map_lead_tb, lead_department FROM tasks'):
+        k = load_coef(t['map_status'])
+        lead_id = t['lead_department'] or ''
+        if lead_id not in totals:
+            ab, _rest = split_banks(t['map_lead_tb'])
+            lead_id = by_abbr.get(ab[0], '') if ab else ''
+        row = {'k': k, 'status': canon_status(t['map_status']), 'lead': lead_id, 'banks': {}}
+        for ab, score in scores_of(t['map_scores_json']).items():
+            bank = by_abbr.get(ab)
+            if not bank or score <= 0:
+                continue
+            load = round(score * k, 4)
+            lead = bank == lead_id
+            row['banks'][bank] = {'v': round(score, 2), 'load': round(load, 2), 'lead': lead}
+            tot = totals[bank]
+            tot['total'] += load
+            tot['lead' if lead else 'part'] += load
+            tot['n_all'] += 1
+            tot['n_lead'] += int(lead)
+        tasks[t['id']] = row
+    for tot in totals.values():
+        for key in ('lead', 'part', 'total'):
+            tot[key] = round(tot[key], 2)
+    return {'source': 'map', 'today': samara_today().isoformat(), 'coef': dict(LOAD_COEF),
+            'tasks': tasks, 'totals': totals,
+            'banks': [{'id': d['id'], 'abbr': tb_banks.dep_abbr(d),
+                       'name': d.get('full_name') or d.get('name') or d['id']} for d in deps]}
+
+
 class _LoadTx:
     def __init__(self, tx):
         self.exec = tx.exec

@@ -1138,13 +1138,6 @@ var KP_COLS = [
           return '<td class="kp-parts"' + (ids.length ? ' title="' + escapeHtml(ids.map(c.full).join(', ')) + '"' : '') + '>'
               + (p.length ? escapeHtml(p.join(', ')) : (t.map_participants ? '<span class="kp-maptxt" title="Из таблицы">' + escapeHtml(t.map_participants) + '</span>' : kpMuted())) + '</td>';
       } },
-    { id: 'scores', label: 'Загрузка ТБ',
-      vals: function(t) { return kpScoreBanks(t); },
-      sort: function(t) { var o = trkMapScores(t) || {}, s = 0; Object.keys(o).forEach(function(b) { if (typeof o[b] === 'number') s += o[b]; }); return s ? [0, s] : [2, 0]; },
-      cell: function(t) {
-          var h = trkMapScoresHtml(t);
-          return '<td class="kp-scores">' + (hasPerm('action.task.edit') ? '<button type="button" class="kp-edit" data-kp-edit="scores" title="Изменить «Загрузку ТБ»">' + h + '</button>' : h) + '</td>';
-      } },
     /* «Комментарий» — то же поле, что «📁 Комментарии» в окне проверки (tasks.folder); только администратору */
     { id: 'comment', label: 'Комментарий', admin: true,
       vals: function(t) { var f = kpFlat(t.folder); return f ? [f.length > 80 ? f.slice(0, 80) + '…' : f] : []; },
@@ -1218,8 +1211,7 @@ function trkMapTableHtml(tasks) {
     var c = kpCtx();
     var canDel = hasPerm('action.task.delete') && !!(state.currentUser && state.currentUser.role === 'admin');
     var cols = kpVisCols();
-    var missing = kp.load && kp.ld ? Object.keys(kp.ld.tasks).filter(function(id) { return !kp.ld.tasks[id].until && !kp.ld.tasks[id].zero; }).length : 0;
-    var h = (missing ? '<div class="kp-ld-warning" role="status">Нет текущего этапа/периода у проверок: ' + missing + '. Без дат этапов расчётная нагрузка равна 0; правка недоступна.</div>' : '') + '<table class="kp-table"><thead><tr>';
+    var h = '<table class="kp-table' + (kp.load && kp.ld ? ' kp-has-ld' : '') + '"><thead><tr>';
     cols.forEach(function(col) {
         var f = kp.filters[col.id], filt = !!(f && (f.nonEmpty || f.values));
         var srt = kp.sort.id === col.id ? kp.sort.dir : 0;
@@ -1229,13 +1221,12 @@ function trkMapTableHtml(tasks) {
     });
     var ldOn = kp.load && kp.ld, ldBanks = ldOn ? kp.ld.banks : [];
     if (ldOn) {
-        ldBanks.forEach(function(b, i) { h += '<th class="kp-th-ld' + (i ? '' : ' kp-ld-first') + '" title="' + escapeHtml(b.name) + ': нагрузка этой недели">' + escapeHtml(b.abbr) + '</th>'; });
-        h += '<th class="kp-th-ld kp-ld-sum" title="Сумма нагрузки проверки за неделю">Σ</th>';
+        ldBanks.forEach(function(b, i) { h += '<th class="kp-th-ld' + (i ? '' : ' kp-ld-first') + '" title="' + escapeHtml(b.name) + ': балл «Загрузки ТБ» из карты проверок">' + escapeHtml(b.abbr) + '</th>'; });
     }
     if (canDel) h += '<th class="kp-th-act"></th>';
     h += '</tr></thead><tbody>';
     if (!tasks.length) {
-        h += '<tr class="kp-empty-row"><td colspan="' + (cols.length + (canDel ? 1 : 0) + (ldOn ? ldBanks.length + 1 : 0)) + '"><div class="dict-empty trk-empty">Нет проверок по фильтру · <a href="#" class="trk-empty-reset">сбросить фильтры</a></div></td></tr>';
+        h += '<tr class="kp-empty-row"><td colspan="' + (cols.length + (canDel ? 1 : 0) + (ldOn ? ldBanks.length : 0)) + '"><div class="dict-empty trk-empty">Нет проверок по фильтру · <a href="#" class="trk-empty-reset">сбросить фильтры</a></div></td></tr>';
     }
     tasks.forEach(function(t) {
         var sv = t.status || 'active';
@@ -1247,68 +1238,96 @@ function trkMapTableHtml(tasks) {
     });
     return h + '</tbody></table>';
 }
-/* ---- Нагрузка ТБ в реальном времени: столбцы банков (по кнопке «⚖ Нагрузка ТБ») и окно «📊 Текущая нагрузка».
-   Источник — /api/tracker/map/load: коэффициент роли (руководитель 2/1.5, участник 1) × вес текущего этапа.
-   Правка ячейки пишет ручные значения Ганта (gantt_task_load_overrides) с текущей недели до конца этапа. ---- */
+/* ---- Нагрузка ТБ по «Карте проверок»: столбцы банков (кнопка «⚖ Нагрузка ТБ») и окно «📊 Текущая нагрузка».
+   Источник — /api/tracker/map/load (audit_map_import.map_load): балл «Загрузки ТБ» (tasks.map_scores_json)
+   × коэффициент «Статуса АП». Ячейка хранит балл; правка пишет map_scores_json через /api/tracker/map/task,
+   после чего итоги перечитываются. Даты этапов и Гант не используются: история нагрузки — на Ганте. ---- */
 function kpLdNum(v) { var r = Math.round((+v || 0) * 100) / 100; return String(r).replace('.', ','); }
 function kpLdFetch(after) {
     kp.ldBusy = true;
     return apiJson('/api/tracker/map/load', { label: 'Нагрузка ТБ' })
-        .then(function(r) { kp.ldBusy = false; if (!r || !r.success) throw new Error((r && r.error) || 'нет данных'); kp.ld = r; if (!document.querySelector('.kp-ld-editing')) kpRerender(); kpLdRefreshSum(); if (after) after(); })
+        .then(function(r) { kp.ldBusy = false; if (!r || !r.success) throw new Error((r && r.error) || 'нет данных'); kp.ld = r; if (!document.querySelector('.kp-ld-editing input:not([disabled])')) kpRerender(); kpLdRefreshSum(); if (after) after(); })
         .catch(function(e) { kp.ldBusy = false; notify('❌ Нагрузка ТБ: ' + ((e && e.message) || 'ошибка'), 'error'); });
 }
 function kpLdCells(t, banks) {
-    var row = kp.ld && kp.ld.tasks[t.id], h = '', sum = 0, edit = !!(kp.ld && kp.ld.can_edit);
+    var row = (kp.ld && kp.ld.tasks[t.id]) || { k: 0, status: '', banks: {} }, edit = !!(kp.ld && kp.ld.can_edit), h = '';
     banks.forEach(function(b, i) {
-        var x = row && row.banks[b.id], editable = edit && !!(x && x.can_edit), cls = 'kp-ld' + (i ? '' : ' kp-ld-first');
-        if (!x) { h += '<td class="' + cls + ' kp-ld-none"></td>'; return; }
-        sum += x.load;
-        cls += (x.lead ? ' kp-ld-lead' : '') + (x.man ? ' kp-ld-man' : '') + (x.load ? '' : ' kp-ld-zero') + (editable ? ' kp-ld-ed' : '');
-        var tip = b.name + (x.lead ? ' · руководитель' : ' · участник') + '\nКоэффициент роли с долей: ' + kpLdNum(x.v) + (x.man ? '\nАбсолютная нагрузка задана вручную' : '')
-            + '\nНагрузка недели: ' + kpLdNum(x.load) + (row.stage ? ' · ' + row.stage + (row.w !== 1 ? ' (вес ' + kpLdNum(row.w) + ')' : '') : '')
-            + (editable ? '\nПравка абсолютной нагрузки действует с текущей недели' + (row.until ? ' до ' + formatDateShort(row.until) : '') + '. Пусто — вернуть расчёт.' : (!x.can_edit ? '\nНет текущего этапа/периода: правка недоступна.' : ''));
-        h += '<td class="' + cls + '"' + (editable ? ' role="button" aria-label="Нагрузка ' + escapeHtml(b.abbr) + '" data-ld-bank="' + escapeHtml(b.id) + '" tabindex="0"' : '') + ' title="' + escapeHtml(tip) + '">'
-            + (x.lead ? '<i class="kp-ld-crown" aria-label="руководитель">👑</i>' : '') + kpLdNum(x.load) + '</td>';
+        var x = row.banks[b.id], cls = 'kp-ld' + (i ? '' : ' kp-ld-first');
+        cls += (x && x.lead ? ' kp-ld-lead' : '') + (x && !x.load ? ' kp-ld-zero' : '') + (x ? '' : ' kp-ld-empty') + (edit ? ' kp-ld-ed' : '');
+        var tip = b.name + (x ? (x.lead ? ' · руководитель' : ' · участник') + '\nБалл: ' + kpLdNum(x.v) + ' × ' + (row.status || 'статус не задан') + ' ' + kpLdNum(row.k) + ' = нагрузка ' + kpLdNum(x.load) : ' · не участвует')
+            + (edit ? '\nВвод числа, Enter/F2 или двойной щелчок — правка; Delete — очистить; стрелки — переход' : '');
+        h += '<td class="' + cls + '" data-ld-bank="' + escapeHtml(b.id) + '" data-ld-abbr="' + escapeHtml(b.abbr) + '"' + (edit ? ' tabindex="0" role="gridcell" aria-label="' + escapeHtml(b.abbr) + ': ' + (x ? kpLdNum(x.v) : 'пусто') + '"' : '') + ' title="' + escapeHtml(tip) + '">'
+            + (x && x.lead ? '<i class="kp-ld-crown" aria-label="руководитель">👑</i>' : '') + (x ? kpLdNum(x.v) : '') + '</td>';
     });
-    return h + '<td class="kp-ld kp-ld-sum">' + kpLdNum(sum) + '</td>';
+    return h;
 }
-function kpLdEdit(td) {
-    var tr = td.closest('tr'), tid = tr && tr.getAttribute('data-id'), bank = td.getAttribute('data-ld-bank');
-    var x = kp.ld && kp.ld.tasks[tid] && kp.ld.tasks[tid].banks[bank]; if (!x || !x.can_edit || td.querySelector('input')) return;
-    var old = td.innerHTML, done = false;
+function kpLdCell(tid, bank) { return document.querySelector('.kp-row[data-id="' + tid + '"] td.kp-ld[data-ld-bank="' + bank + '"]'); }
+/* соседняя ячейка как в Excel: dr — строка (±1), dc — столбец банка (±1) */
+function kpLdNear(td, dr, dc) {
+    var tr = td.closest('tr');
+    if (dc) { var cells = Array.prototype.slice.call(tr.querySelectorAll('td.kp-ld[data-ld-bank]')); return cells[cells.indexOf(td) + dc] || null; }
+    var rows = Array.prototype.slice.call(td.closest('tbody').querySelectorAll('tr.kp-row')), r = rows[rows.indexOf(tr) + dr];
+    return r ? r.querySelector('td.kp-ld[data-ld-bank="' + td.getAttribute('data-ld-bank') + '"]') : null;
+}
+function kpLdFocus(td) { if (!td) return; try { td.focus({ preventScroll: false }); } catch (e) { td.focus(); } }
+function kpLdSave(tid, abbr, v, then) {
+    var t = (state.tasks || []).find(function(x) { return x.id === tid; }); if (!t) return Promise.reject(new Error('проверка не найдена'));
+    var sc = {}, cur = trkMapScores(t) || {};
+    Object.keys(cur).forEach(function(k) { if (typeof cur[k] === 'number' && cur[k]) sc[k] = cur[k]; });
+    var was = sc[abbr] || 0;
+    if (v) sc[abbr] = v; else delete sc[abbr];
+    if (Math.abs((v || 0) - was) < 0.005) { if (then) then(); return Promise.resolve(); }
+    return apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: tid, scores: sc }), label: 'Сохранение нагрузки' })
+        .then(function(r) {
+            if (!r || !r.success) throw new Error((r && r.error) || 'не сохранено');
+            kpApplyMapResp(tid, r, true);
+            return kpLdFetch(then);
+        });
+}
+function kpLdEdit(td, first) {
+    if (!kp.ld || !kp.ld.can_edit || td.querySelector('input')) return;
+    var tr = td.closest('tr'), tid = tr && tr.getAttribute('data-id'), bank = td.getAttribute('data-ld-bank'), abbr = td.getAttribute('data-ld-abbr');
+    var x = kp.ld.tasks[tid] && kp.ld.tasks[tid].banks[bank], old = td.innerHTML, done = false;
     td.classList.add('kp-ld-editing');
-    td.innerHTML = '<input type="text" inputmode="decimal" class="kp-ld-inp" value="' + kpLdNum(x.load) + '" aria-label="Абсолютная нагрузка от 0 до 100; пусто — сброс">';
-    var inp = td.querySelector('input'); inp.focus(); inp.select();
+    td.innerHTML = '<input type="text" inputmode="decimal" class="kp-ld-inp" value="' + (first != null ? escapeHtml(first) : (x ? kpLdNum(x.v) : '')) + '" aria-label="Балл ' + escapeHtml(abbr) + ' от 0 до 100; пусто — банк не участвует">';
+    var inp = td.querySelector('input'); inp.focus();
+    if (first == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
     inp.addEventListener('click', function(e) { e.stopPropagation(); });
-    function cancel() { if (done) return; done = true; td.classList.remove('kp-ld-editing'); td.innerHTML = old; td.focus(); }
-    function commit(next) {
+    inp.addEventListener('dblclick', function(e) { e.stopPropagation(); });
+    function restore() { td.classList.remove('kp-ld-editing'); td.innerHTML = old; }
+    function cancel() { if (done) return; done = true; restore(); kpLdFocus(td); }
+    function commit(dr, dc) {
         if (done) return; var raw = String(inp.value).trim().replace(',', '.');
-        var v = raw === '' ? null : (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) ? Number(raw) : NaN);
-        if (raw !== '' && (!isFinite(v) || v < 0 || v > 100)) { inp.classList.add('bad'); inp.setAttribute('aria-invalid', 'true'); inp.title = 'Введите число от 0 до 100 или очистите для сброса'; inp.focus(); return; }
-        if (v != null) v = Math.round(v * 100) / 100;
-        done = true;
-        if ((v == null && !x.man) || (v != null && Math.abs(v - x.load) < 0.005 && x.man)) { td.classList.remove('kp-ld-editing'); td.innerHTML = old; if (next) kpLdEdit(next); else td.focus(); return; }
+        var v = raw === '' ? 0 : (/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) ? Number(raw) : NaN);
+        if (!isFinite(v) || v < 0 || v > 100) { inp.classList.add('bad'); inp.setAttribute('aria-invalid', 'true'); inp.title = 'Введите число от 0 до 100 или очистите'; inp.focus(); return; }
+        v = Math.round(v * 100) / 100; done = true;
+        var go = function() { var c = kpLdCell(tid, bank); kpLdFocus(c && (dr || dc) ? (kpLdNear(c, dr, dc) || c) : c); };
+        if (Math.abs(v - (x ? x.v : 0)) < 0.005) { restore(); go(); return; }
         inp.disabled = true;
-        apiJson('/api/tracker/map/load', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task_id: tid, bank: bank, value: v }), label: 'Сохранение нагрузки' })
-            .then(function(r) {
-                if (!r || !r.success) throw new Error((r && r.error) || 'не сохранено');
-                kp.ld = r; kpRerender(); kpLdRefreshSum();
-                var n = (r.weeks || []).length;
-                notify('✅ ' + (v == null ? 'Возвращён расчёт' : 'Нагрузка ' + kpLdNum(v)) + ' · недель: ' + n + (r.tasks[tid] && r.tasks[tid].until ? ' (до ' + formatDateShort(r.tasks[tid].until) + ')' : ''), 'success');
-                if (next) { var nt = document.querySelector('.kp-row[data-id="' + next.closest('tr').getAttribute('data-id') + '"] td.kp-ld[data-ld-bank="' + next.getAttribute('data-ld-bank') + '"]'); if (nt) kpLdEdit(nt); } else { var saved = document.querySelector('.kp-row[data-id="' + tid + '"] td[data-ld-bank="' + bank + '"]'); if (saved) saved.focus(); }
-            })
-            .catch(function(e) { done = false; inp.disabled = false; inp.classList.add('bad'); notify('❌ ' + ((e && e.message) || 'Ошибка'), 'error'); });
+        kpLdSave(tid, abbr, v, go).catch(function(e) { done = false; inp.disabled = false; inp.classList.add('bad'); notify('❌ ' + ((e && e.message) || 'Ошибка'), 'error'); inp.focus(); });
     }
     inp.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter') { e.preventDefault(); commit(); }
+        if (e.key === 'Enter') { e.preventDefault(); commit(e.shiftKey ? -1 : 1, 0); }
         else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
-        else if (e.key === 'Tab') {
-            e.preventDefault();
-            var all = Array.prototype.slice.call(td.closest('table').querySelectorAll('td.kp-ld[data-ld-bank]')), i = all.indexOf(td);
-            commit(all[i + (e.shiftKey ? -1 : 1)] || null);
-        }
+        else if (e.key === 'Tab') { e.preventDefault(); commit(0, e.shiftKey ? -1 : 1); }
+        else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && first != null) { e.preventDefault(); commit(e.key === 'ArrowUp' ? -1 : 1, 0); }
     });
-    inp.addEventListener('blur', function() { setTimeout(function() { if (!done && document.activeElement !== inp) commit(); }, 0); });
+    inp.addEventListener('blur', function() { setTimeout(function() { if (!done && document.activeElement !== inp) commit(0, 0); }, 0); });
+}
+/* клавиатура по выбранной ячейке, как в Excel */
+function kpLdKey(e) {
+    var td = e.target.closest && e.target.closest('td.kp-ld[data-ld-bank]');
+    if (!td || e.target !== td || !kp.ld || !kp.ld.can_edit) return;
+    var mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+    if (mv) { e.preventDefault(); kpLdFocus(kpLdNear(td, mv[0], mv[1]) || td); return; }
+    if (e.key === 'Tab') { var n = kpLdNear(td, 0, e.shiftKey ? -1 : 1); if (n) { e.preventDefault(); kpLdFocus(n); } return; }
+    if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); kpLdEdit(td); return; }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault(); var tid = td.closest('tr').getAttribute('data-id'), bank = td.getAttribute('data-ld-bank');
+        kpLdSave(tid, td.getAttribute('data-ld-abbr'), 0, function() { kpLdFocus(kpLdCell(tid, bank)); }).catch(function(er) { notify('❌ ' + ((er && er.message) || 'Ошибка'), 'error'); });
+        return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.,]$/.test(e.key)) { e.preventDefault(); kpLdEdit(td, e.key); }
 }
 var KP_LD_ROWS = [
     { k: 'lead', l: 'Нагрузка руковод.' }, { k: 'part', l: 'Нагрузка участник' }, { k: 'total', l: 'Нагрузка всего', main: true },
@@ -1316,8 +1335,7 @@ var KP_LD_ROWS = [
 ];
 function kpLdSumHtml() {
     var d = kp.ld; if (!d) return '';
-    var missing = Object.keys(d.tasks).filter(function(id) { return !d.tasks[id].until && !d.tasks[id].zero; }).length;
-    var warning = missing ? '<div class="kp-ld-warning" role="status">Нет текущего этапа/периода у проверок: ' + missing + '. Без дат этапов расчётная нагрузка равна 0; правка недоступна.</div>' : '';
+    var warning = '';
     var mx = 0; d.banks.forEach(function(b) { mx = Math.max(mx, (d.totals[b.id] || {}).total || 0); });
     var h = '<table class="kp-ldsum"><thead><tr><th></th>';
     d.banks.forEach(function(b) { h += '<th title="' + escapeHtml(b.name) + '">' + escapeHtml(b.abbr) + '</th>'; });
@@ -1336,7 +1354,7 @@ function kpLdSumHtml() {
 function kpLdRefreshSum() {
     var m = $('kpLdSumModal'); if (!m || !m.classList.contains('active') || !kp.ld) return;
     m.querySelector('.kp-ldsum-body').innerHTML = kpLdSumHtml();
-    m.querySelector('.kp-ldsum-meta').textContent = 'Неделя с ' + formatDateShort(kp.ld.week) + ' · на ' + formatDateShort(kp.ld.today) + ' · с учётом ручных правок';
+    m.querySelector('.kp-ldsum-meta').textContent = 'На ' + formatDateShort(kp.ld.today) + ' · по «Карте проверок»';
 }
 function kpLdOpenSum() {
     var m = $('kpLdSumModal');
@@ -1345,7 +1363,7 @@ function kpLdOpenSum() {
         m.innerHTML = '<div class="modal-content wide kp-ldsum-box" role="dialog" aria-modal="true" aria-labelledby="kpLdSumTitle">'
             + '<div class="kp-ldsum-head"><h2 id="kpLdSumTitle">📊 Текущая нагрузка ТБ</h2><button type="button" class="kp-ldsum-x" aria-label="Закрыть">✕</button></div>'
             + '<div class="kp-ldsum-meta"></div><div class="kp-ldsum-body" tabindex="0" aria-label="Таблица нагрузки банков, прокрутка стрелками"></div>'
-            + '<div class="kp-ldsum-hint">Нагрузка = коэффициент роли (руководитель 2 — розница / 1,5 — корпоратив, участник 1) × доля участия × вес текущего этапа. Правка задаёт абсолютную нагрузку, без повторного умножения. Ручные правки из столбцов «⚖ Нагрузка ТБ» и Ганта учитываются.</div></div>';
+            + '<div class="kp-ldsum-hint">Нагрузка = балл «Загрузки ТБ» × коэффициент «Статуса АП»: Подготовка 0,7 · Проверка 1 · В работе 1 · Реализация 0,5 · Оценка, План, Завершено, Отмена 0. «Кол-во» — проверки, где у банка есть балл. Правки в столбцах «⚖ Нагрузка ТБ» пересчитывают таблицу сразу.</div></div>';
         document.body.appendChild(m);
         function close() { m.classList.remove('active'); if (m._returnFocus && m._returnFocus.isConnected) m._returnFocus.focus(); }
         m.addEventListener('click', function(e) { if (e.target === m || (e.target.closest && e.target.closest('.kp-ldsum-x'))) close(); });
@@ -1371,13 +1389,13 @@ function kpRenderTools(isList) {
             + '<span class="kp-zoom kp-list-only"><label for="kpZoom">Масштаб</label>'
             + '<input type="range" id="kpZoom" min="0" max="100" step="10" value="' + kp.zoom + '">'
             + '<span class="kp-znum"><input type="number" id="kpZoomNum" min="0" max="100" step="1" inputmode="numeric" value="' + kp.zoom + '" aria-label="Масштаб таблицы, %">%</span></span>'
-            + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadBtn" aria-pressed="false" title="Показать столбцы нагрузки ТБ на текущую неделю (правка прямо в ячейке)">⚖ Нагрузка ТБ</button>'
+            + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadBtn" aria-pressed="false" title="Показать столбцы банков с «Загрузкой ТБ» (правка прямо в ячейке, как в Excel)">⚖ Нагрузка ТБ</button>'
             + '<button type="button" class="kp-tbtn" id="kpLoadSumBtn" aria-haspopup="dialog" title="Текущая нагрузка по всем ТБ">📊 Текущая нагрузка</button>'
             + '<button type="button" class="kp-tbtn kp-reset" id="kpResetBtn" hidden title="Снять все фильтры и сортировку столбцов">✕ Сбросить фильтры <b id="kpResetN"></b></button>';
         $('kpColsBtn').addEventListener('click', function(e) { e.stopPropagation(); kpOpenColsPop(this); });
         $('kpCompactBtn').addEventListener('click', function() { kp.compact = !kp.compact; kpSavePrefs(); kpRerender(); });
         $('kpResetBtn').addEventListener('click', kpResetFilters);
-        document.addEventListener('keydown', function(e) { var td = e.target.closest && e.target.closest('td.kp-ld[data-ld-bank]'); if (td && e.target === td && (e.key === 'Enter' || e.key === 'F2' || e.key === ' ')) { e.preventDefault(); kpLdEdit(td); } });
+        document.addEventListener('keydown', kpLdKey);
         $('kpLoadBtn').addEventListener('click', function() { kp.load = !kp.load; kpSavePrefs(); if (kp.load) kpLdFetch(); else kpRerender(); });
         $('kpLoadSumBtn').addEventListener('click', function() { kpLdFetch(kpLdOpenSum); });
         $('kpZoom').addEventListener('input', function() { kpSetZoom(+this.value); });
@@ -1650,11 +1668,12 @@ function kpEdSave(t, body, el) {
 }
 /* ---- v1.17: «Статус АП» -> «Реализация»: баллы банкам и поля «Таблицы текущих проектов» ---- */
 var KP_NEEDS_POINTS = ['реализация', 'завершено'];
-function kpApplyMapResp(id, r) {
+function kpApplyMapResp(id, r, noLd) {
     (state.tasks || []).forEach(function(x) {
         if (x.id !== id) return;
         ['status', 'map_status', 'map_scores_json', 'map_points_json', 'map_project_json'].forEach(function(k) { if (r[k] !== undefined) x[k] = r[k]; });
     });
+    if (!noLd && kp.ld) kpLdFetch();  // «Загрузка ТБ» и «Статус АП» меняют текущую нагрузку
     if (window.trkRatingReload) try { window.trkRatingReload(); } catch (e) {}
 }
 function kpPoints(t) { try { var o = JSON.parse((t && t.map_points_json) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch (e) { return {}; } }
@@ -1855,7 +1874,7 @@ function kpBindList(list) {
         var hb = t.closest('.kp-hbtn');
         if (hb && list.contains(hb)) { e.preventDefault(); e.stopPropagation(); kpOpenColMenu(hb); return; }
         var ld = t.closest('td.kp-ld');
-        if (ld && list.contains(ld)) { e.preventDefault(); e.stopPropagation(); if (ld.hasAttribute('data-ld-bank') && !ld.querySelector('input')) kpLdEdit(ld); return; }
+        if (ld && list.contains(ld)) { e.preventDefault(); e.stopPropagation(); if (ld.hasAttribute('data-ld-bank') && !ld.querySelector('input')) { if (e.detail > 1) kpLdEdit(ld); else kpLdFocus(ld); } return; }
         var eb = t.closest('[data-kp-edit]');
         if (eb && list.contains(eb)) { e.preventDefault(); e.stopPropagation(); kpOpenEditor(eb); }
     }, true);

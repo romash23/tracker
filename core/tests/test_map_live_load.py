@@ -274,11 +274,12 @@ def test_api_auth_csrf_permissions_and_grant(db, task, client):
         assert result.status_code == 400 and result.json['error'] == 'csrf'
     uid = db.exec("INSERT INTO users(username,kody_hash,role,is_active,created_at) VALUES ('reg_user','','user',1,'2026-12-16')")
     login(client, uid)
-    db.exec('INSERT INTO user_permissions(user_id,perm_key,allowed) VALUES (?,?,?)', (uid, 'action.task.edit', 1))
     assert not client.get('/api/tracker/map/load').json['can_edit']
+    # столбцы карты правят «Загрузку ТБ» через /api/tracker/map/task — нужно право action.task.edit
+    db.exec('INSERT INTO user_permissions(user_id,perm_key,allowed) VALUES (?,?,?)', (uid, 'action.task.edit', 1))
+    assert client.get('/api/tracker/map/load').json['can_edit']
     assert post(client, task, 2).status_code == 403
     db.exec('INSERT INTO user_permissions(user_id,perm_key,allowed) VALUES (?,?,?)', (uid, 'action.load.override', 1))
-    assert client.get('/api/tracker/map/load').json['can_edit']
     assert post(client, task, 2).status_code == 200
     db.exec("UPDATE users SET role='guest' WHERE id=?", (uid,))
     assert post(client, task, 2).status_code == 403
@@ -360,3 +361,40 @@ def test_api_rollback_mid_batch(db, task, client):
     with pytest.raises(sqlite3.IntegrityError):
         post(client, task, 2)
     assert snapshot(db) == before
+
+
+# ---- Текущая нагрузка ТБ из «Карты проверок» (map_load): балл × коэффициент «Статуса АП» ----
+def _map_task(db, tid, status, scores, lead=''):
+    db.exec("INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)", (tid, tid, 'active', status, json.dumps(scores, ensure_ascii=False), '', lead, '2026-12-17'))
+
+
+def test_map_load_excel_formula(db):
+    abbr = {b['abbr']: b['id'] for b in amap.map_load(db)['banks']}
+    base = amap.map_load(db)['totals']
+    _map_task(db, 'mx1', 'Проверка', {'ПБ': 1.5, 'УБ': 1.0}, 'ПБ')
+    _map_task(db, 'mx2', 'Подготовка', {'ПБ': 1.0}, '')
+    _map_task(db, 'mx3', 'Реализация', {'УБ': 1.5}, 'УБ')
+    _map_task(db, 'mx4', 'Оценка', {'ПБ': 2.0}, '')
+    _map_task(db, 'mx5', 'отмена', {'ПБ': 3.0}, '')
+    d = amap.map_load(db)
+    pb, ub = abbr['ПБ'], abbr['УБ']
+    t = lambda b, k: round(d['totals'][b][k] - base[b][k], 4)
+    assert t(pb, 'total') == 2.2 and t(pb, 'lead') == 1.5 and t(pb, 'part') == 0.7   # 1.5×1 + 1×0.7
+    assert t(pb, 'n_all') == 4 and t(pb, 'n_lead') == 1                               # «Кол-во»: все строки с баллом
+    assert t(ub, 'total') == 1.75 and t(ub, 'lead') == 0.75                           # 1×1 + 1.5×0.5
+    row = d['tasks']['mx1']['banks'][pb]
+    assert row == {'v': 1.5, 'load': 1.5, 'lead': True} and d['tasks']['mx4']['banks'][pb]['load'] == 0
+    assert d['source'] == 'map'
+
+
+def test_map_load_follows_score_edit_api(db, client):
+    login(client)
+    abbr = {b['abbr']: b['id'] for b in amap.map_load(db)['banks']}
+    _map_task(db, 'mx6', 'Проверка', {'ББ': 1.0}, 'ББ')
+    before = client.get('/api/tracker/map/load').json['totals'][abbr['ББ']]['total']
+    r = client.post('/api/tracker/map/task', json={'id': 'mx6', 'scores': {'ББ': 0.5}}, headers={'X-CSRF-Token': 'reg-csrf'})
+    assert r.status_code == 200, r.json
+    after = client.get('/api/tracker/map/load').json
+    assert round(before - after['totals'][abbr['ББ']]['total'], 4) == 0.5
+    assert after['tasks']['mx6']['banks'][abbr['ББ']]['v'] == 0.5

@@ -6,7 +6,7 @@ from datetime import date, timedelta
 CORE = Path(__file__).resolve().parents[1]
 W = Path(os.environ.get('TRACKER_WORKSPACE', str(CORE.parents[1]))).resolve()
 sys.path[:0] = [str(W/'output/test_vendor'), str(W/'output/pylib')]
-OUT = W/'output/patch_dec16/ui'
+OUT = W/'output/patch_dec17/no_pencil'
 OUT.mkdir(parents=True, exist_ok=True)
 C = OUT/'live_app'
 shutil.rmtree(C, ignore_errors=True)
@@ -43,196 +43,133 @@ res = {'checks': {}, 'screenshots': [], 'errors': [], 'source_sha256': initial}
 def ck(k, v, info=None):
     res['checks'][k] = {'ok':bool(v), 'info':info}
     if not v: print('FAIL', k, str(info)[:250], flush=True)
+
+"""Регрессия «⚖ Нагрузка ТБ» по «Карте проверок» на копии реальной БД (Chromium):
+  * столбца «Загрузка ТБ» нет; по кнопке — ✎ + 11 банков с баллами map_scores_json, без Σ;
+  * Excel-ввод: клик выделяет, цифра начинает ввод, Enter сохраняет и идёт вниз, стрелки/Tab двигают выделение,
+    Delete очищает, двойной щелчок + Escape — отмена; значения пишутся в БД и сразу меняют окно итогов;
+  * окно «📊 Текущая нагрузка» = audit_map_import.map_load (балл × коэффициент «Статуса АП»);
+  * ровно 11 банков без отдельного столбца карандаша; темы light/dark, ширина 1440/390, консоль чистая."""
+import audit_map_import as amap
+def abbr_ids():
+    return {b['abbr']: b['id'] for b in amap.map_load(db)['banks']}
+def score(tid, ab):
+    r = db.query_one('SELECT map_scores_json FROM tasks WHERE id=?', (tid,))
+    return amap.scores_of(r['map_scores_json']).get(ab)
+def fmt(v):
+    return ('%g' % round(v, 2)).replace('.', ',')
+async def ready(page):
+    await page.wait_for_load_state('networkidle')
+    await page.wait_for_function("""() => {
+        const l = document.getElementById('globalLoader');
+        return !(l && l.classList.contains('active')) && (typeof _reqCount === 'undefined' || _reqCount === 0);
+    }""", timeout=20000)
+    await page.evaluate("() => document.fonts.ready")
+    await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+PG = {}
+async def shot(name):
+    page = PG['pg']
+    await ready(page)
+    await page.evaluate("()=>{const n=document.getElementById('trackerNotif'); if(n) n.classList.remove('show');}")
+    path = OUT/(name+'.png')
+    await page.screenshot(path=str(path), full_page=False)
+    res['screenshots'].append(str(path.relative_to(W)))
 async def main():
     async with async_playwright() as pw:
         br = await pw.chromium.launch(headless=True, args=['--no-sandbox'])
         ctx = await br.new_context(viewport={'width':1440,'height':1000})
-        pg = await ctx.new_page()
+        pg = await ctx.new_page(); PG['pg'] = pg
         pg.on('pageerror', lambda e: res['errors'].append(str(e)))
         pg.on('console', lambda m: res['errors'].append(m.text) if m.type == 'error' else None)
         await pg.goto(B+'/__test_login')
         await pg.goto(B+'/', wait_until='networkidle')
         await pg.wait_for_selector('#kpLoadBtn', state='attached', timeout=20000)
-        # Use the real map tab, not a synthetic rendering.
-        info = await pg.evaluate("""()=>({buttons:[...document.querySelectorAll('[data-tab]')].map(e=>[e.getAttribute('data-tab'),e.textContent.trim().slice(0,35)]), loadVisible:!!document.querySelector('#kpLoadBtn').offsetWidth})""")
-        res['navigation'] = info
-        if not info['loadVisible']:
+        if not await pg.locator('#kpLoadBtn').is_visible():
             await pg.locator('[data-tab="tasks"]').first.click()
+        await pg.evaluate("()=>{ if (typeof kp!=='undefined' && kp.load) document.getElementById('kpLoadBtn').click(); }")
+        heads = await pg.locator('.kp-table thead th').evaluate_all('(es)=>es.map(e=>e.textContent.trim())')
+        ck('no_scores_column', not any('Загрузка ТБ' in h or 'Загр' in h for h in heads), heads)
         ck('hidden_default', await pg.locator('td.kp-ld').count() == 0)
-        real = await (await ctx.request.get(B+'/api/tracker/map/load')).json()
-        ck('source_task_count', len(real['tasks']) == db.query_one('SELECT COUNT(*) AS n FROM tasks')['n'])
-        private = os.environ.get('TRACKER_TEST_PRIVATE_SOURCE_DB', '')
-        if private and Path(private).expanduser().resolve() == SOURCE:
-            ck('real_42_tasks', len(real['tasks']) == 42)
-        ck('real_zero_no_edit', all(not x['load'] and not x['can_edit'] for r in real['tasks'].values() for x in r['banks'].values()))
-        ck('real_11_banks', len(real['banks']) == 11)
+        api = await (await ctx.request.get(B+'/api/tracker/map/load')).json()
+        ref = amap.map_load(db)
+        ck('api_source_map', api.get('source') == 'map' and api['totals'] == ref['totals'], api.get('source'))
+        A = abbr_ids()
+        # реальная проверка с баллами: «АП дефолтов по розничным…», руководитель МБ
+        row = db.query_one("SELECT id FROM tasks WHERE map_scores_json LIKE '%МБ%' AND map_status='Проверка' AND name LIKE 'АП дефолтов по розничным%'")
+        tid = row['id']
         await pg.click('#kpLoadBtn')
-        await pg.wait_for_selector('td.kp-ld')
-        ck('real_no_editors', await pg.locator('td[data-ld-bank]').count() == 0)
-        ck('real_warning_visible', await pg.locator('.kp-ld-warning').first.is_visible())
-        ck('12_load_columns', await pg.locator('.kp-table thead th.kp-th-ld').count() == 12, await pg.locator('.kp-table thead th').evaluate_all('(es)=>es.map(e=>e.className)'))
-        async def ready(page):
-            await page.wait_for_load_state('networkidle')
-            await page.wait_for_function("""() => {
-                const l = document.getElementById('globalLoader');
-                const n = document.getElementById('trackerNotif');
-                return !(l && l.classList.contains('active')) &&
-                    !(n && n.classList.contains('show')) &&
-                    (typeof _reqCount === 'undefined' || _reqCount === 0) &&
-                    !document.getAnimations().some(a => a.playState === 'running' &&
-                        a.effect && a.effect.getComputedTiming().iterations !== Infinity);
-            }""", timeout=20000)
-            await page.evaluate("() => document.fonts.ready")
-            await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-        async def shot(name, page=None):
-            page = page or pg
-            await ready(page)
-            state = await page.evaluate("""() => ({
-                loader: !!document.querySelector('#globalLoader.active'),
-                toast: !!document.querySelector('#trackerNotif.show'),
-                animations: document.getAnimations().filter(a => a.playState === 'running' &&
-                    a.effect && a.effect.getComputedTiming().iterations !== Infinity).length
-            })""")
-            assert not state['loader'] and not state['toast'] and state['animations'] == 0, state
-            path = OUT/(name+'.png')
-            await page.screenshot(path=str(path), full_page=False)
-            res['screenshots'].append(str(path.relative_to(W)))
-            res.setdefault('screenshot_readiness', {})[name] = state
-        for w in (1440,390):
-            await pg.set_viewport_size({'width':w,'height':1000 if w==1440 else 844})
-            for theme in ('light','dark'):
-                await pg.evaluate("t=>document.body.classList.toggle('trk-theme-light',t==='light')", theme)
-                await pg.wait_for_function("()=>document.querySelectorAll('.kp-table .kp-th-ld').length===12 && !document.querySelector('#globalLoader.active')")
-                await pg.locator('.kp-table .kp-th-ld').last.evaluate('(e)=>e.scrollIntoView({block:"nearest",inline:"end"})')
-                await shot(f'real_map_{w}_{theme}')
-                await pg.click('#kpLoadSumBtn')
-                await pg.wait_for_selector('#kpLdSumModal.active')
-                ck(f'summary_{w}_{theme}', await pg.locator('.kp-ldsum tbody tr').count() == 5 and await pg.locator('#kpLdSumModal .kp-ld-warning').is_visible())
-                ck(f'modal_fit_{w}_{theme}', await pg.locator('.kp-ldsum-box').evaluate('(e)=>{let b=e.getBoundingClientRect();return b.x>=0&&b.right<=innerWidth+1&&b.bottom<=innerHeight+1}'))
-                await shot(f'real_summary_{w}_{theme}')
-                await pg.keyboard.press('Tab')
-                ck(f'modal_focus_trap_{w}_{theme}', await pg.evaluate("()=>!!document.activeElement.closest('#kpLdSumModal')"))
-                await pg.keyboard.press('Escape')
-                ck(f'escape_focus_{w}_{theme}', await pg.evaluate("()=>!document.querySelector('#kpLdSumModal').classList.contains('active')&&document.activeElement.id==='kpLoadSumBtn'"))
-        await pg.set_viewport_size({'width':1440,'height':1000})
-        await pg.click('#kpLoadSumBtn')
-        await pg.wait_for_selector('#kpLdSumModal.active')
-        await pg.locator('#kpLdSumModal').click(position={'x':3,'y':3})
-        ck('backdrop_focus', await pg.evaluate("()=>!document.querySelector('#kpLdSumModal').classList.contains('active')&&document.activeElement.id==='kpLoadSumBtn'"))
-        # Add an explicitly named regression fixture to the disposable copy only, using live server date.
-        td = date.fromisoformat(real['today'])
-        banks = [b['id'] for b in real['banks'][:2]]
-        start, nxt, end = [(td+timedelta(days=n)).isoformat() for n in (-14,14,35)]
-        db.exec('INSERT INTO tasks(id,name,status,task_kind,task_type,lead_department,start_date,deadline,stage_подготовка_start,stage_проверка_нжя_start,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', ('reg_ui_live','[REGRESSION FIXTURE ONLY] UI live load','active','audit','розничная',banks[0],start,end,start,nxt,real['today']))
-        for bank, share in zip(banks,(50,25)):
-            db.exec('INSERT INTO task_departments(task_id,department_id,share) VALUES (?,?,?)',('reg_ui_live',bank,share))
-        res['fixture']={'id':'reg_ui_live','banks':banks,'today':real['today'],'start':start,'next_stage':nxt,'shares':[50,25],'copy_only':True}
-        await pg.reload(wait_until='networkidle')
-        await pg.wait_for_selector('.kp-row[data-id="reg_ui_live"] td[data-ld-bank]')
-        ck('toggle_persisted_F5', await pg.locator('#kpLoadBtn').get_attribute('aria-pressed') == 'true')
-        sel='.kp-row[data-id="reg_ui_live"] td[data-ld-bank="'+banks[0]+'"]'
-        async def data(): return await (await ctx.request.get(B+'/api/tracker/map/load')).json()
-        async def cell(): return (await data())['tasks']['reg_ui_live']['banks'][banks[0]]
-        base = await cell()
-        ck('share_formula', abs(base['load']-.7)<.001 and abs((await data())['tasks']['reg_ui_live']['banks'][banks[1]]['load']-.175)<.011, base)
-        ck('cell_shows_weighted_load', (await pg.locator(sel).inner_text()).replace('👑','').strip() == '0,7')
-        await pg.locator(sel).focus()
+        await pg.wait_for_selector('td.kp-ld[data-ld-bank]')
+        ths = await pg.locator('.kp-table thead th.kp-th-ld').evaluate_all('(es)=>es.map(e=>e.textContent.trim())')
+        ck('bank_headers', len(ths) == 11 and 'Σ' not in ths and '✎' not in ths, ths)
+        cell = lambda ab: f'.kp-row[data-id="{tid}"] td.kp-ld[data-ld-bank="{A[ab]}"]'
+        ck('cell_values_from_map', (await pg.locator(cell('МБ')).inner_text()).strip().endswith('1,5') and (await pg.locator(cell('ББ')).inner_text()).strip() == '', [await pg.locator(cell(x)).inner_text() for x in ('МБ','ББ','ВВБ')])
+        ck('lead_crown', await pg.locator(cell('МБ') + ' .kp-ld-crown').count() == 1)
+        async def sum_cell(ab, metric='total'):
+            await pg.click('#kpLoadSumBtn'); await pg.wait_for_selector('#kpLdSumModal.active')
+            idx = [b['abbr'] for b in api['banks']].index(ab)
+            v = await pg.locator(f'#kpLdSumModal tr[data-metric="{metric}"] td').nth(idx).inner_text()
+            await pg.keyboard.press('Escape'); return v.strip()
+        bb0 = ref['totals'][A['ББ']]['total']
+        ck('summary_matches_backend', await sum_cell('ББ') == fmt(bb0), bb0)
+        # Excel: клик выделяет, ввод цифры сразу начинает правку, Enter — сохранить и вниз
+        await pg.locator(cell('ББ')).scroll_into_view_if_needed()
+        await pg.locator(cell('ББ')).click()
+        ck('click_selects', await pg.evaluate(f"()=>document.activeElement===document.querySelector('{cell('ББ')}') && !document.querySelector('.kp-ld-inp')"))
+        await pg.keyboard.type('0,5')
+        ck('type_starts_edit', await pg.locator(cell('ББ') + ' input').input_value() == '0,5')
         await pg.keyboard.press('Enter')
-        inp=pg.locator(sel+' input')
-        for invalid in ['abc','1abc','1.2.3','NaN','Infinity','-1','100.1','1e2']:
-            await inp.fill(invalid)
-            await inp.press('Enter')
-            ck('reject_'+invalid, await inp.get_attribute('aria-invalid') == 'true' and not (await cell())['man'])
-        await inp.fill('9')
-        await inp.press('Escape')
-        ck('cancel_escape', not (await cell())['man'] and await pg.locator(sel+' input').count()==0)
-        await pg.keyboard.press('Enter')
-        await inp.fill('3,25')
-        await inp.press('Enter')
-        await pg.wait_for_selector(sel+'.kp-ld-man')
-        ck('absolute_enter_save', (await cell())['load']==3.25 and (await cell())['man'])
-        await pg.reload(wait_until='networkidle')
-        await ready(pg)
-        await pg.wait_for_selector(sel+'.kp-ld-man')
-        ck('override_persisted_F5', (await pg.locator(sel).inner_text()).replace('👑','').strip()=='3,25')
-        gdata=await (await ctx.request.get(B+'/api/plugins/gantt/data?from='+real['week']+'&to='+end)).json()
-        ovs=[r for r in gdata.get('task_overrides',[]) if r['task']=='reg_ui_live']
-        ck('actual_gantt_API_shared', bool(ovs) and all(r['value']==3.25 and r['bank']==banks[0] for r in ovs), ovs)
-        gp=await ctx.new_page()
-        gp.on('pageerror', lambda e:res['errors'].append('gantt:'+str(e)))
-        await gp.goto(B+'/plugins/gantt/',wait_until='networkidle')
-        res['gantt_controls']=await gp.locator('select,input[type=date]').evaluate_all('(es)=>es.map(e=>({id:e.id,v:e.value,opts:e.options?[...e.options].map(o=>[o.value,o.text]):null}))')
-        # Set the real date controls to the current fixture period, preserving the app event handlers.
-        await gp.evaluate("""args=>{for(const [id,v] of [['fFrom',args[0]],['fTo',args[1]],['fView','week']]){let e=document.getElementById(id);if(e){e.value=v;e.dispatchEvent(new Event('change',{bubbles:true}))}}}""", [real['week'],end])
-        await gp.click('#ggShowSeg [data-v="tasks"]')
-        await gp.wait_for_selector('[data-tid="reg_ui_live"]:visible')
-        await ready(gp)
-        res['gantt_manual_count']=await gp.locator('[data-tid="reg_ui_live"] .gg-man').count()
-        await ready(gp)
-        marks=await gp.locator('[data-tid="reg_ui_live"] .gg-man:visible').evaluate_all("es=>es.map(e=>({title:e.title,mark:getComputedStyle(e,'::after').content}))")
-        ck('gantt_actual_pencil',any('✎' in m['mark'] for m in marks),marks)
-        visible_row = gp.locator('[data-tid="reg_ui_live"]:visible')
-        if await visible_row.count():
-            await visible_row.first.evaluate('(e)=>e.scrollIntoView({block:"center",inline:"nearest"})')
-        ck('gantt_UI_manual_marks',res['gantt_manual_count']>0)
-        await shot('fixture_gantt_manual', gp)
-        await gp.close()
-        await ready(pg)
-        await pg.locator(sel).click()
-        await inp.fill('4.5')
-        await inp.press('Tab')
-        sel2='.kp-row[data-id="reg_ui_live"] td[data-ld-bank="'+banks[1]+'"]'
-        await pg.wait_for_selector(sel2+' input')
-        res['Tab_behavior'] = await pg.locator(sel2+' input').evaluate('(e)=>({active:document.activeElement===e, bank:e.closest("td").dataset.ldBank, value:e.value})')
-        ck('Tab_saves_and_moves',(await cell())['load']==4.5 and await pg.locator(sel2+' input').evaluate('(e)=>document.activeElement===e'))
-        await pg.locator(sel2+' input').fill('2.5')
-        await pg.locator(sel2+' input').press('Shift+Tab')
-        await pg.wait_for_selector(sel+' input')
-        res['ShiftTab_behavior'] = await inp.evaluate('(e)=>({active:document.activeElement===e, bank:e.closest("td").dataset.ldBank, value:e.value})')
-        ck('ShiftTab_saves_and_moves',(await data())['tasks']['reg_ui_live']['banks'][banks[1]]['load']==2.5 and await inp.evaluate('(e)=>document.activeElement===e'))
-        await inp.press('Escape')
-        await pg.locator(sel2).click()
-        await pg.locator(sel2+' input').fill('')
-        await pg.locator(sel2+' input').press('Enter')
-        await pg.wait_for_timeout(150)
-        await pg.locator(sel).click()
-        await inp.fill('0')
-        await pg.click('#kpLoadBtn')
-        await pg.wait_for_timeout(150)
-        ck('blur_zero_manual',(await cell())['load']==0 and (await cell())['man'])
-        if await pg.locator(sel).count()==0:
-            await pg.click('#kpLoadBtn')
-            await pg.wait_for_selector(sel)
-        await pg.locator(sel).click()
-        await inp.fill('')
-        await inp.press('Enter')
-        await pg.wait_for_timeout(200)
-        ck('empty_reset_formula',not (await cell())['man'] and (await cell())['load']==base['load'])
-        await pg.reload(wait_until='networkidle')
-        await pg.wait_for_selector(sel)
-        ck('reset_persisted_F5', not (await cell())['man'] and not await pg.locator(sel).evaluate("e=>e.classList.contains('kp-ld-man')"))
-        ck('reset_actual_gantt_API',not [r for r in (await (await ctx.request.get(B+'/api/plugins/gantt/data?from='+real['week']+'&to='+end)).json()).get('task_overrides',[]) if r['task']=='reg_ui_live'])
-        await pg.locator(sel).click()
-        await inp.fill('3.25')
-        await inp.press('Enter')
-        await pg.wait_for_selector(sel+'.kp-ld-man')
-        await pg.click('#kpLoadSumBtn')
-        await pg.wait_for_selector('#kpLdSumModal.active')
-        d=await data()
-        for metric in ['lead','part','total','n_lead','n_all']:
-            actual=await pg.locator(f'.kp-ldsum tr[data-metric="{metric}"] td').all_text_contents()
-            expected=[str(d['totals'][b['id']][metric]).replace('.',',').removesuffix(',0') for b in d['banks']]
-            ck('summary_'+metric,actual==expected,{'actual':actual,'expected':expected})
-        await shot('fixture_summary_absolute')
+        await pg.wait_for_function(f"()=>!document.querySelector('.kp-ld-inp') && document.querySelector('{cell('ББ')}').textContent.trim()==='0,5'", timeout=10000)
+        ck('saved_to_db', score(tid, 'ББ') == 0.5, score(tid, 'ББ'))
+        moved = await pg.evaluate(f"""()=>{{const a=document.activeElement; const tr=a.closest&&a.closest('tr'); const rows=[...document.querySelectorAll('.kp-table tbody tr.kp-row')]; const me=document.querySelector('.kp-row[data-id="{tid}"]'); return {{down: rows.indexOf(tr)===rows.indexOf(me)+1, bank: a.getAttribute('data-ld-bank')}}}}""")
+        ck('enter_moves_down', moved['down'] and moved['bank'] == A['ББ'], moved)
+        ck('summary_live_update', await sum_cell('ББ') == fmt(bb0 + 0.5), bb0)
+        # стрелки и Tab
+        await pg.locator(cell('ББ')).click()
+        await pg.keyboard.press('ArrowRight')
+        ck('arrow_right', await pg.evaluate("()=>document.activeElement.getAttribute('data-ld-bank')") == A['ВВБ'])
+        await pg.keyboard.press('Tab')
+        ck('tab_right', await pg.evaluate("()=>document.activeElement.getAttribute('data-ld-bank')") == A['ДВБ'])
+        # двойной щелчок + Escape — без изменений
+        await pg.locator(cell('ВВБ')).dblclick()
+        ck('dblclick_edit', await pg.locator(cell('ВВБ') + ' input').count() == 1)
+        await pg.keyboard.type('9'); await pg.keyboard.press('Escape')
+        ck('escape_cancel', score(tid, 'ВВБ') == 1.0 and await pg.locator('.kp-ld-inp').count() == 0)
+        # ошибка ввода не сохраняется
+        await pg.locator(cell('ВВБ')).click(); await pg.keyboard.press('F2')
+        await pg.locator(cell('ВВБ') + ' input').fill('abc'); await pg.keyboard.press('Enter')
+        ck('invalid_blocked', await pg.locator(cell('ВВБ') + ' input.bad').count() == 1 and score(tid, 'ВВБ') == 1.0)
         await pg.keyboard.press('Escape')
-        await pg.locator(sel).scroll_into_view_if_needed()
-        marker = await pg.locator(sel).evaluate("e=>({content:getComputedStyle(e,'::after').content,size:getComputedStyle(e,'::after').fontSize})")
-        ck('map_visible_pencil', '✎' in marker['content'] and float(marker['size'].replace('px','')) >= 12, marker)
-        await shot('fixture_manual_marker')
-        await pg.locator(sel).click()
-        await shot('fixture_inline_edit')
-        await inp.press('Escape')
-        ck('console_clean',not res['errors'],res['errors'])
+        # Delete очищает
+        await pg.locator(cell('ББ')).click(); await pg.keyboard.press('Delete')
+        await pg.wait_for_function(f"()=>document.querySelector('{cell('ББ')}').textContent.trim()===''", timeout=10000)
+        ck('delete_clears', score(tid, 'ББ') is None)
+        # Отдельный столбец карандаша удалён; ввод остаётся непосредственно в ячейках.
+        ck('no_pencil_column', await pg.locator('.kp-table .kp-ld-popc, .kp-table .kp-ld-popbtn').count() == 0)
+        ck('eleven_bank_cells_per_row', await pg.locator(f'.kp-row[data-id="{tid}"] td.kp-ld').count() == 11)
+        ck('first_bank_separator', await pg.locator('.kp-table th.kp-th-ld.kp-ld-first').count() == 1 and await pg.locator(f'.kp-row[data-id="{tid}"] td.kp-ld-first').count() == 1)
+        await pg.locator(cell('СРБ')).dblclick()
+        await pg.locator(cell('СРБ') + ' input').fill('2')
+        await pg.keyboard.press('Enter')
+        await pg.wait_for_function(f"()=>!document.querySelector('.kp-ld-inp') && document.querySelector('{cell('СРБ')}').textContent.trim()==='2'", timeout=10000)
+        ck('srb_inline_saved', score(tid, 'СРБ') == 2.0)
+        ck('srb_summary_update', await sum_cell('СРБ') == fmt(ref['totals'][A['СРБ']]['total'] + 2), ref['totals'][A['СРБ']])
+        # экраны
+        await pg.locator(cell('МБ')).click()
+        for w in (1440, 390):
+            await pg.set_viewport_size({'width': w, 'height': 1000 if w == 1440 else 844})
+            for theme in ('light', 'dark'):
+                await pg.evaluate("t=>document.body.classList.toggle('trk-theme-light',t==='light')", theme)
+                await pg.locator(cell('ЮЗБ')).scroll_into_view_if_needed()
+                await pg.locator(cell('МБ')).focus()
+                ck(f'no_pencil_{w}_{theme}', await pg.locator('.kp-table .kp-ld-popc, .kp-table .kp-ld-popbtn').count() == 0)
+                ck(f'headers_11_{w}_{theme}', await pg.locator('.kp-table th.kp-th-ld').count() == 11)
+                await shot(f'map_{w}_{theme}')
+                await pg.click('#kpLoadSumBtn'); await pg.wait_for_selector('#kpLdSumModal.active')
+                ck(f'modal_fit_{w}_{theme}', await pg.locator('.kp-ldsum-box').evaluate('(e)=>{let b=e.getBoundingClientRect();return b.x>=0&&b.right<=innerWidth+1&&b.bottom<=innerHeight+1}'))
+                ck(f'no_stage_warning_{w}_{theme}', await pg.locator('#kpLdSumModal .kp-ld-warning').count() == 0)
+                await shot(f'summary_{w}_{theme}')
+                await pg.keyboard.press('Escape')
+        ck('console_clean', not res['errors'], res['errors'])
         await br.close()
 try:
     asyncio.run(main())
@@ -245,7 +182,7 @@ finally:
     ck('source_db_unchanged',hashlib.sha256(source.read_bytes()).hexdigest()==initial)
     (OUT/'report.json').write_text(json.dumps(res,ensure_ascii=False,indent=2,default=str))
     res['status']='passed' if not res.get('exception') and all(v['ok'] for v in res['checks'].values()) else 'failed'
-    res['limitations']=['Fixture inserted only into disposable live_app/task_tracker.db after untouched 42-task acceptance.','Screenshots require visual review by parent; geometry and real Chromium behavior asserted here.']
+    res['limitations']=['Edits are made only in disposable live_app/task_tracker.db; the source DB is opened read-only.','Chromium only.']
     (OUT/'report.json').write_text(json.dumps(res,ensure_ascii=False,indent=2,default=str))
     print('CHECKS',len(res['checks']),'FAILURES',[k for k,v in res['checks'].items() if not v['ok']])
 
