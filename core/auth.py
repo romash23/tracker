@@ -93,10 +93,17 @@ DEFAULT_USER_PERMISSIONS = {
 
 # Гость: вход без пароля, всё видит, ничего не меняет.
 GUEST_ROLE = 'guest'
+ADMIN_ROLES = ('admin', 'superadmin')
+
 GUEST_PERMISSIONS = {
     k for k in ALL_PERMISSIONS
     if not k.startswith('action.') and k not in ('tab.settings', 'tab.updater', 'plugin.my_profile.use')
 }
+
+
+def is_admin_role(role):
+    """Проверка, является ли роль административной (admin или superadmin)."""
+    return role in ADMIN_ROLES
 
 
 def _is_action(k):

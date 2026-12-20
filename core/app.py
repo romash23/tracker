@@ -27,7 +27,7 @@ from auth import (PERMISSION_GROUPS, ALL_PERMISSIONS, DEFAULT_USER_PERMISSIONS,
                   user_has, effective_permissions,
                   hash_kody, verify_kody,
                   login_user, logout_user, current_user, ensure_csrf, check_csrf,
-                  login_required, permission_required)
+                  login_required, permission_required, is_admin_role)
 from plugins_loader import load_plugins, HookRegistry
 
 
@@ -5078,7 +5078,7 @@ def create_app():
     @login_required
     def api_user_save():
         u = current_user(db)
-        if u['role'] != 'admin':
+        if not is_admin_role(u.get('role')):
             return jsonify({'success': False, 'error': 'forbidden'}), 403
         body = request.get_json() or {}
         uid = body.get('id')
@@ -5086,8 +5086,16 @@ def create_app():
         # PATCH v2: кириллица — settings.js отправляет 'kody'
         kody = body.get('kody') or ''
         role = body.get('role', 'user')
-        if role not in ('user', 'admin', GUEST_ROLE):
+        if role not in ('user', 'admin', 'superadmin', GUEST_ROLE):
             role = 'user'
+        # Защита роли superadmin: только superadmin может назначать/менять superadmin
+        caller_is_super = u.get('role') == 'superadmin'
+        if role == 'superadmin' and not caller_is_super:
+            return jsonify({'success': False, 'error': 'Только супер-администратор может назначать эту роль'}), 403
+        if uid:
+            target = db.user_get(uid)
+            if target and target.get('role') == 'superadmin' and not caller_is_super:
+                return jsonify({'success': False, 'error': 'Только супер-администратор может изменять учётную запись другого супер-администратора'}), 403
         # Гостю пароль не нужен: ставим случайный, вход идёт без проверки пароля
         if role == GUEST_ROLE and not kody and not body.get('id'):
             kody = secrets.token_urlsafe(16)
@@ -5130,7 +5138,7 @@ def create_app():
             _audit(db, u, 'create', 'user', uid,
                    {'username': username, 'role': role})
 
-        if role == 'admin':
+        if role in ('admin', 'superadmin'):
             db.user_permissions_set(uid, {k: True for k in ALL_PERMISSIONS})
         else:
             _defs = default_permissions_for(role)
@@ -5144,7 +5152,7 @@ def create_app():
     @login_required
     def api_user_delete():
         u = current_user(db)
-        if u['role'] != 'admin':
+        if not is_admin_role(u.get('role')):
             return jsonify({'success': False, 'error': 'forbidden'}), 403
         try:
             uid = int((request.get_json() or {}).get('id'))
@@ -5154,6 +5162,11 @@ def create_app():
             return jsonify({'success': False, 'error': 'Нельзя удалить самого себя'}), 400
         admins = [x for x in db.users_list() if x['role'] == 'admin']
         target = db.user_get(uid)
+        # Нельзя удалить последнего superadmin
+        if target and target['role'] == 'superadmin':
+            supers = [x for x in db.users_list() if x.get('role') == 'superadmin']
+            if len(supers) <= 1:
+                return jsonify({'success': False, 'error': 'Нельзя удалить последнего супер-администратора'}), 400
         if target and target['role'] == 'admin' and len(admins) <= 1:
             return jsonify({
                 'success': False,

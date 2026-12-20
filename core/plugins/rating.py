@@ -2104,7 +2104,9 @@ def register(app, db, hooks):
 
     def _user():
         try:
-            from auth import current_user
+            from auth import current_user, user_has
+            # Сохраняем user_has в замыкании для использования в других функциях
+            _user._has_perm = lambda u, perm: user_has(db, u, perm)
             return current_user(db)
         except Exception:
             return None
@@ -2122,8 +2124,15 @@ def register(app, db, hooks):
         u = _user()
         if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
-        if u.get('role') != 'superadmin':
-            return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
+        # Проверка права action.rating.approve (для superadmin)
+        try:
+            from auth import user_has
+            if not user_has(db, u, 'action.rating.approve'):
+                return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
+        except Exception:
+            # Fallback на проверку роли
+            if u.get('role') != 'superadmin':
+                return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
         try:
             data = request.get_json() or {}
             quarter_names = data.get('quarter_names') or []
@@ -2141,6 +2150,8 @@ def register(app, db, hooks):
                 tx.exec(f'UPDATE rating_quarters SET approved=1 WHERE name IN ({placeholders})', tuple(quarter_names))
                 # Увеличить version
                 tx.exec('UPDATE rating_state SET version=version+1 WHERE id=1')
+            # Аудит
+            _audit(u, 'approve', '', {'quarters': list(found_names), 'count': len(found_names)}, 'rating_quarters')
             # Сбросить кеш
             with _LOCK:
                 _CACHE['key'] = None

@@ -200,7 +200,7 @@ function openUserModal(u){
 
 function syncRoleUI(){
     var role = $('user_role').value;
-    $('permsWrap').style.display = (role === 'admin') ? 'none' : '';
+    $('permsWrap').style.display = (role === 'admin' || role === 'superadmin') ? 'none' : '';
     var pg = $('userPwdGroup'); if (pg) pg.style.display = (role === 'guest') ? 'none' : '';
     /* у гостя действия недоступны: блокируем галочки action.* */
     $('permsTree').querySelectorAll('input[data-perm^="action."]').forEach(function(cb){
