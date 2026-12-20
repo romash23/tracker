@@ -12,7 +12,7 @@
             </button>
             <span class="user-chip"><span class="user-avatar">{{ (current_user.display_name or current_user.username)[:1]|upper }}</span>
                 <span class="user-name">{{ current_user.display_name or current_user.username }}</span>
-                {% if current_user.role == 'admin' %}<span class="user-role">admin</span>{% endif %}
+                {% if current_user.role in ('admin', 'superadmin') %}<span class="user-role">{{ current_user.role }}</span>{% endif %}
             </span>
             <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="user-btn">🚪</button></form>
         </div>
@@ -30,12 +30,12 @@
     <div class="settings-panel active" id="sp-users">
         <div class="settings-toolbar">
             <div class="dict-section-title">Пользователи системы</div>
-            {% if current_user.role == 'admin' %}
+            {% if current_user.role in ('admin', 'superadmin') %}
             <button class="dict-add-btn" id="addUserBtn">➕ Добавить пользователя</button>
             {% endif %}
         </div>
         <div id="usersList" class="settings-users"><div class="dict-empty">Загрузка...</div></div>
-        <div class="settings-hint">ℹ️ Администратор имеет доступ ко всем вкладкам и действиям без ограничений. Для обычных пользователей права настраиваются индивидуально.</div>
+        <div class="settings-hint">ℹ️ Супер-администратор имеет все права, включая согласование оценок рейтинга. Администратор имеет все обычные права без согласования. Для пользователей права настраиваются индивидуально; гость может только просматривать данные.</div>
     </div>
     <div class="settings-panel" id="sp-holidays">
         <div class="settings-toolbar">
@@ -152,6 +152,7 @@
                     <option value="update">Изменение</option>
                     <option value="delete">Удаление</option>
                     <option value="login">Вход</option>
+                    <option value="approve">Согласование</option>
                 </select>
             </label>
             <button class="dict-add-btn" id="auditRefreshBtn">🔄 Обновить</button>
@@ -177,7 +178,7 @@
         <div id="aboutInfo" style="padding:10px 0;font-size:0.9rem;line-height:1.7;"></div>
     </div>
 </div>
-<div class="modal" id="userModal"><div class="modal-content">
+<div class="modal" id="userModal" role="dialog" aria-modal="true" aria-labelledby="userModalTitle"><div class="modal-content">
     <h2 id="userModalTitle">Пользователь</h2>
     <input type="hidden" id="user_id">
     <div class="form-row">
@@ -189,7 +190,7 @@
     <div class="form-row">
         <div class="form-group"><label>Отображаемое имя</label><input type="text" id="user_display_name" maxlength="100"></div>
         <div class="form-group"><label>Роль</label>
-            <select id="user_role">
+            <select id="user_role" aria-describedby="userRoleHint userGuardHint">
                 <option value="superadmin">Супер-администратор</option>
                 <option value="admin">Администратор</option>
                 <option value="guest">Гость (без пароля, только просмотр)</option>
@@ -202,14 +203,16 @@
             <select id="user_employee"><option value="">— не привязан —</option></select></div>
         <div class="form-group"><label>Активен</label>
             <label class="sum-toggle" style="justify-content:flex-start;">
-                <input type="checkbox" id="user_is_active" checked><span>Разрешить вход</span>
+                <input type="checkbox" id="user_is_active" aria-describedby="userGuardHint" checked><span>Разрешить вход</span>
             </label>
         </div>
     </div>
+    <p class="assignees-hint" id="userRoleHint" role="status"></p>
+    <p class="assignees-hint" id="userGuardHint" role="status"></p>
     <div class="form-group" id="permsWrap">
         <label>Права доступа</label>
         <div id="permsTree" class="perms-tree"></div>
-        <div class="assignees-hint">Для роли «Администратор» права выдаются автоматически. Гость не может ничего изменять, даже если отметить действия.</div>
+        <div class="assignees-hint">Согласование оценок доступно только супер-администратору и не настраивается здесь. Действия изменения для гостя недоступны.</div>
     </div>
     <div class="modal-actions">
         <button class="btn btn-secondary" data-close="userModal">Отмена</button>

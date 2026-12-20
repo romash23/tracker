@@ -23,7 +23,7 @@ from flask import (Flask, render_template, request, jsonify, session,
 
 from db import TrackerDB
 from auth import (PERMISSION_GROUPS, ALL_PERMISSIONS, DEFAULT_USER_PERMISSIONS,
-                  GUEST_ROLE, GUEST_PERMISSIONS, default_permissions_for,
+                  GUEST_ROLE, GUEST_PERMISSIONS, APPROVAL_PERMISSIONS, default_permissions_for,
                   user_has, effective_permissions,
                   hash_kody, verify_kody,
                   login_user, logout_user, current_user, ensure_csrf, check_csrf,
@@ -1035,6 +1035,7 @@ def create_app():
     app.secret_key = cfg.get('secret_key') or secrets.token_urlsafe(48)
     app.config['SESSION_COOKIE_HTTPONLY'] = True
     app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+    app.config['SESSION_REFRESH_EACH_REQUEST'] = False
     app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(
         days=int(cfg.get('session_lifetime_days', 14))
     )
@@ -1109,32 +1110,39 @@ def create_app():
         uid = db.user_create(
             'admin', hash_kody(admin_pwd), 'admin', 'Администратор', ''
         )
-        db.user_permissions_set(uid, {k: True for k in ALL_PERMISSIONS})
+        db.user_permissions_set(uid, {k: k in default_permissions_for('admin') for k in ALL_PERMISSIONS})
         print('=' * 60)
         print(f'[INIT] Создан пользователь admin, пароль: {admin_pwd}')
         print('[INIT] Смените пароль после первого входа!')
         print('=' * 60)
 
-    # 10.11.2026: роль «Гость» (вход без пароля, только просмотр).
-    # Пользователь «Гость»/guest с ролью user переводится в guest; если гостя нет — создаётся.
     try:
-        _g = db.query_one("SELECT * FROM users WHERE role=?", (GUEST_ROLE,))
-        if not _g:
-            _g = next((x for x in db.users_list()
-                       if (x.get('username') or '').strip().lower() in ('гость', 'guest')), None)
-            if _g:
-                _dn = (_g.get('display_name') or '').strip()
-                if not _dn or _dn.lower() == 'guest':
-                    _dn = 'Гость'
-                db.exec("UPDATE users SET role=?, display_name=? WHERE id=?", (GUEST_ROLE, _dn, _g['id']))
-                db.user_permissions_set(_g['id'], {k: (k in GUEST_PERMISSIONS) for k in ALL_PERMISSIONS})
-                print(f"[INIT] пользователь {_g['username']} переведён в роль «Гость»")
-            else:
-                _gid = db.user_create('Гость', hash_kody(secrets.token_urlsafe(16)), GUEST_ROLE, 'Гость', '')
-                db.user_permissions_set(_gid, {k: (k in GUEST_PERMISSIONS) for k in ALL_PERMISSIONS})
-                print('[INIT] создан пользователь «Гость» (вход без пароля, только просмотр)')
-    except Exception as _e:
-        print(f'[INIT] guest migration: {_e}')
+        with db.transaction() as tx:
+            users = [dict(row) for row in tx.exec('SELECT * FROM users').fetchall()]
+            if not any(row['role'] == GUEST_ROLE for row in users):
+                guest = next((row for row in users if row['role'] == 'user'
+                              and row['username'].strip().casefold() in ('guest', 'гость')), None)
+                if guest:
+                    gid = guest['id']
+                    tx.exec('UPDATE users SET role=? WHERE id=?', (GUEST_ROLE, gid))
+                else:
+                    names = {row['username'].strip().casefold() for row in users}
+                    login = 'Гость'
+                    suffix = 0
+                    while login.casefold() in names:
+                        suffix += 1
+                        login = f'guest_{suffix}'
+                    gid = tx.exec(
+                        'INSERT INTO users (username,kody_hash,role,display_name,employee_id,'
+                        'is_active,created_at,last_login) VALUES (?,?,?,?,?,1,?,?)',
+                        (login, hash_kody(secrets.token_urlsafe(16)), GUEST_ROLE, 'Гость', '',
+                         datetime.now().strftime('%Y-%m-%d %H:%M:%S'), '')).lastrowid
+                tx.exec('DELETE FROM user_permissions WHERE user_id=?', (gid,))
+                for key in ALL_PERMISSIONS:
+                    tx.exec('INSERT INTO user_permissions (user_id,perm_key,allowed) VALUES (?,?,?)',
+                            (gid, key, int(key in GUEST_PERMISSIONS)))
+    except Exception as exc:
+        print(f'[INIT] guest migration: {exc}')
 
     if not db.query('SELECT 1 FROM holidays LIMIT 1'):
         today = date.today()
@@ -1448,12 +1456,6 @@ def create_app():
     def _bind_db_and_csrf():
         g.db = db
         g.cfg = cfg
-        # PATCH 1.0.34: sliding session lifetime — продлеваем при активности
-        try:
-            if session.get('uid'):
-                session.modified = True
-        except Exception:
-            pass
         # PATCH v1.0.6: CSRF также на /logout
         _need_csrf = (
             request.path.startswith('/api/') or request.path == '/logout'
@@ -1521,7 +1523,8 @@ def create_app():
         resp.headers.setdefault('X-Frame-Options', 'SAMEORIGIN' if editor_response else 'DENY')
         resp.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
         resp.headers.setdefault('Permissions-Policy', 'geolocation=(), microphone=(), camera=()')
-        if request.path.startswith('/static/') or resp.mimetype == 'text/html':
+        if (request.path.startswith(('/static/', '/api/'))
+                or request.path in ('/login', '/logout') or resp.mimetype == 'text/html'):
             resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         return resp
 
@@ -5040,16 +5043,7 @@ def create_app():
         u = current_user(db)
         out = []
         for r in db.users_list():
-            raw = db.user_permissions(r['id'])
-            if r['role'] == 'admin':
-                perms_full = {k: True for k in ALL_PERMISSIONS}
-            else:
-                _defs = default_permissions_for(r['role'])
-                perms_full = {
-                    k: (False if (r['role'] == GUEST_ROLE and k.startswith('action.'))
-                        else raw.get(k, k in _defs))
-                    for k in ALL_PERMISSIONS
-                }
+            perms_full = effective_permissions(db, r)
             out.append({
                 'id': r['id'],
                 'username': r['username'],
@@ -5060,7 +5054,7 @@ def create_app():
                 'created_at': r.get('created_at', ''),
                 'last_login': r.get('last_login', ''),
                 'permissions': perms_full,
-                'is_admin': r['role'] == 'admin',
+                'is_admin': is_admin_role(r['role']),
             })
         return jsonify({
             'success': True, 'users': out,
@@ -5071,8 +5065,87 @@ def create_app():
             'default_user': sorted(DEFAULT_USER_PERMISSIONS),
             'default_guest': sorted(GUEST_PERMISSIONS),
             'current_user_id': u['id'],
-            'is_admin': u['role'] == 'admin',
+            'is_admin': is_admin_role(u['role']),
+            'current_role': u['role'],
+            'can_assign_super': (u['role'] == 'superadmin' or (u['role'] == 'admin'
+                                 and not db.query_one("SELECT id FROM users WHERE role='superadmin' AND is_active=1"))),
         })
+
+    class _UserAccessTx:
+        def __init__(self, tx):
+            self.tx = tx
+
+        def query_one(self, sql, params=()):
+            row = self.tx.exec(sql, params).fetchone()
+            return dict(row) if row else None
+
+        def user_permissions(self, uid):
+            return {row['perm_key']: bool(row['allowed']) for row in self.tx.exec(
+                'SELECT perm_key,allowed FROM user_permissions WHERE user_id=?', (uid,))}
+
+    def _user_id(value, create=False):
+        if create and value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise ValueError('uid')
+        if isinstance(value, str) and (not value.isascii() or not value.isdecimal()):
+            raise ValueError('uid')
+        uid = int(value)
+        if uid <= 0 or uid > 9223372036854775807:
+            raise ValueError('uid')
+        return uid
+
+    def _access_bool(value):
+        if isinstance(value, bool):
+            return value
+        if type(value) is int and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str) and value.lower() in ('true', 'false', '0', '1'):
+            return value.lower() in ('true', '1')
+        raise ValueError('is_active/permission must be boolean')
+
+    def _user_metadata(user):
+        if user is None:
+            return None
+        return {key: bool(user.get(key)) if key == 'is_active' else user.get(key)
+                for key in ('id', 'username', 'role', 'display_name', 'employee_id', 'is_active')}
+
+    def _user_change_guard(store, caller, target, role, active, delete=False):
+        if not caller or not caller['is_active'] or not is_admin_role(caller['role']):
+            return 'forbidden', 403
+        active_supers = store.query_one(
+            "SELECT COUNT(*) AS n FROM users WHERE role='superadmin' AND is_active=1")['n']
+        bootstrap = (not delete and target and target['id'] == caller['id']
+                     and caller['role'] == 'admin' and target['is_active']
+                     and active and role == 'superadmin' and active_supers == 0)
+        if caller['role'] != 'superadmin' and not bootstrap and (
+                role == 'superadmin' or (target and target['role'] == 'superadmin')):
+            return 'Только супер-администратор может изменять или назначать эту роль', 403
+        if target and target['id'] == caller['id']:
+            if delete:
+                return 'Нельзя удалить самого себя', 400
+            if not active or not is_admin_role(role) or (caller['role'] == 'superadmin' and role != 'superadmin'):
+                return 'Нельзя понизить роль или отключить самого себя', 400
+        if target and target['is_active']:
+            active_admins = store.query_one(
+                "SELECT COUNT(*) AS n FROM users WHERE role IN ('admin','superadmin') AND is_active=1")['n']
+            if is_admin_role(target['role']) and (delete or not active or not is_admin_role(role)) and active_admins <= 1:
+                return 'Нельзя изменить последнего активного администратора', 400
+            if target['role'] == 'superadmin' and (delete or not active or role != 'superadmin') and active_supers <= 1:
+                return 'Нельзя изменить последнего активного супер-администратора', 400
+        return None
+
+    def _user_access_audit(tx, caller, kind, uid, before, after, before_perms, after_perms, password_changed):
+        changed = sorted(key for key in before_perms.keys() | after_perms.keys()
+                         if before_perms.get(key) != after_perms.get(key))
+        details = {'before': _user_metadata(before), 'after': _user_metadata(after),
+                   'changed_permission_keys': changed,
+                   'permissions_before': before_perms, 'permissions_after': after_perms,
+                   'password_changed': bool(password_changed)}
+        tx.exec('INSERT INTO audit_log (ts,user_id,username,kind,entity,entity_id,details) '
+                'VALUES (?,?,?,?,?,?,?)',
+                (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), caller['id'], caller['username'],
+                 kind, 'user', str(uid), json.dumps(details, ensure_ascii=False)))
 
     @app.route('/api/settings/users/save', methods=['POST'])
     @login_required
@@ -5080,72 +5153,75 @@ def create_app():
         u = current_user(db)
         if not is_admin_role(u.get('role')):
             return jsonify({'success': False, 'error': 'forbidden'}), 403
-        body = request.get_json() or {}
-        uid = body.get('id')
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'success': False, 'error': 'body'}), 400
+        try:
+            uid = _user_id(body.get('id'), create=True)
+            role = body.get('role', 'user')
+            if role not in ('user', 'admin', 'superadmin', GUEST_ROLE):
+                raise ValueError('role')
+            active = _access_bool(body.get('is_active', True))
+            raw_perms = body.get('permissions', {})
+            if not isinstance(raw_perms, dict):
+                raise ValueError('permissions')
+            supplied = {key: _access_bool(value) for key, value in raw_perms.items() if key in ALL_PERMISSIONS}
+            kody = body.get('kody') or ''
+            if not isinstance(kody, str):
+                raise ValueError('kody')
+        except (ValueError, TypeError) as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
         username = str(body.get('username', '')).strip()
-        # PATCH v2: кириллица — settings.js отправляет 'kody'
-        kody = body.get('kody') or ''
-        role = body.get('role', 'user')
-        if role not in ('user', 'admin', 'superadmin', GUEST_ROLE):
-            role = 'user'
-        # Защита роли superadmin: только superadmin может назначать/менять superadmin
-        caller_is_super = u.get('role') == 'superadmin'
-        if role == 'superadmin' and not caller_is_super:
-            return jsonify({'success': False, 'error': 'Только супер-администратор может назначать эту роль'}), 403
-        if uid:
-            target = db.user_get(uid)
-            if target and target.get('role') == 'superadmin' and not caller_is_super:
-                return jsonify({'success': False, 'error': 'Только супер-администратор может изменять учётную запись другого супер-администратора'}), 403
-        # Гостю пароль не нужен: ставим случайный, вход идёт без проверки пароля
-        if role == GUEST_ROLE and not kody and not body.get('id'):
-            kody = secrets.token_urlsafe(16)
         display_name = str(body.get('display_name', '')).strip()[:100]
         employee_id = str(body.get('employee_id', '')).strip()
-        is_active = bool(body.get('is_active', True))
-        perms = body.get('permissions') or {}
-        if not isinstance(perms, dict):
-            perms = {}
-
-        if uid:
-            try:
-                uid = int(uid)
-            except (ValueError, TypeError):
-                uid = None
-
-        if not uid and not username:
+        if uid is None and not username:
             return jsonify({'success': False, 'error': 'Логин обязателен'}), 400
-        if not uid and not kody:
+        if uid is None and role == GUEST_ROLE and not kody:
+            kody = secrets.token_urlsafe(16)
+        if uid is None and not kody:
             return jsonify({'success': False, 'error': 'Пароль обязателен'}), 400
-
-        existing = db.user_get_by_name(username) if username else None
-        if existing and existing['id'] != uid:
-            return jsonify({'success': False, 'error': 'Такой логин уже занят'}), 400
-
-        if uid:
-            target = db.user_get(uid)
-            if not target:
+        pwd_hash = hash_kody(kody) if kody else None
+        with db.transaction() as tx:
+            store = _UserAccessTx(tx)
+            caller = store.query_one('SELECT * FROM users WHERE id=?', (u['id'],))
+            target = store.query_one('SELECT * FROM users WHERE id=?', (uid,)) if uid is not None else None
+            if uid is not None and not target:
                 return jsonify({'success': False, 'error': 'Пользователь не найден'}), 404
-            # PATCH v2: hash_kody (кириллица)
-            pwd_hash = hash_kody(kody) if kody else None
-            db.user_update(uid, role, display_name, employee_id, is_active, pwd_hash=pwd_hash)
-            _audit(db, u, 'update', 'user', uid,
-                   {'username': username, 'role': role})
-        else:
-            # PATCH v2: hash_kody (кириллица)
-            uid = db.user_create(
-                username, hash_kody(kody), role, display_name, employee_id
-            )
-            _audit(db, u, 'create', 'user', uid,
-                   {'username': username, 'role': role})
-
-        if role in ('admin', 'superadmin'):
-            db.user_permissions_set(uid, {k: True for k in ALL_PERMISSIONS})
-        else:
-            _defs = default_permissions_for(role)
-            clean = {k: bool(perms.get(k, k in _defs)) for k in ALL_PERMISSIONS}
-            if role == GUEST_ROLE:
-                clean = {k: (False if k.startswith('action.') else v) for k, v in clean.items()}
-            db.user_permissions_set(uid, clean)
+            denial = _user_change_guard(store, caller, target, role, active)
+            if denial:
+                return jsonify({'success': False, 'error': denial[0]}), denial[1]
+            existing = store.query_one('SELECT id FROM users WHERE username=?', (username,)) if username else None
+            if existing and existing['id'] != uid:
+                return jsonify({'success': False, 'error': 'Такой логин уже занят'}), 400
+            before_perms = store.user_permissions(uid) if target else {}
+            if target:
+                tx.exec('UPDATE users SET role=?,display_name=?,employee_id=?,is_active=? WHERE id=?',
+                        (role, display_name, employee_id, int(active), uid))
+                if pwd_hash:
+                    tx.exec('UPDATE users SET kody_hash=? WHERE id=?', (pwd_hash, uid))
+            else:
+                uid = tx.exec('INSERT INTO users (username,kody_hash,role,display_name,employee_id,'
+                              'is_active,created_at,last_login) VALUES (?,?,?,?,?,?,?,?)',
+                              (username, pwd_hash, role, display_name, employee_id, int(active),
+                               datetime.now().strftime('%Y-%m-%d %H:%M:%S'), '')).lastrowid
+            after = store.query_one('SELECT * FROM users WHERE id=?', (uid,))
+            defaults = default_permissions_for(role)
+            # Partial permission-card payloads must not reset hidden legacy keys.
+            preserved = before_perms if target and target.get('role') == role else {}
+            clean = {key: supplied.get(key, preserved.get(key, key in defaults))
+                     for key in ALL_PERMISSIONS}
+            if is_admin_role(role):
+                clean = {key: key in defaults for key in ALL_PERMISSIONS}
+            else:
+                clean = {key: (value and key not in APPROVAL_PERMISSIONS
+                               and not (role == GUEST_ROLE and key.startswith('action.')))
+                         for key, value in clean.items()}
+            tx.exec('DELETE FROM user_permissions WHERE user_id=?', (uid,))
+            for key, allowed in clean.items():
+                tx.exec('INSERT INTO user_permissions (user_id,perm_key,allowed) VALUES (?,?,?)',
+                        (uid, key, int(allowed)))
+            _user_access_audit(tx, caller, 'update' if target else 'create', uid, target, after,
+                               before_perms, clean, bool(pwd_hash))
         return jsonify({'success': True, 'id': uid})
 
     @app.route('/api/settings/users/delete', methods=['POST'])
@@ -5154,26 +5230,24 @@ def create_app():
         u = current_user(db)
         if not is_admin_role(u.get('role')):
             return jsonify({'success': False, 'error': 'forbidden'}), 403
+        body = request.get_json(silent=True)
         try:
-            uid = int((request.get_json() or {}).get('id'))
+            uid = _user_id(body.get('id') if isinstance(body, dict) else None)
         except (ValueError, TypeError):
-            return jsonify({'success': False, 'error': 'Некорректный id'}), 400
-        if uid == u['id']:
-            return jsonify({'success': False, 'error': 'Нельзя удалить самого себя'}), 400
-        admins = [x for x in db.users_list() if x['role'] == 'admin']
-        target = db.user_get(uid)
-        # Нельзя удалить последнего superadmin
-        if target and target['role'] == 'superadmin':
-            supers = [x for x in db.users_list() if x.get('role') == 'superadmin']
-            if len(supers) <= 1:
-                return jsonify({'success': False, 'error': 'Нельзя удалить последнего супер-администратора'}), 400
-        if target and target['role'] == 'admin' and len(admins) <= 1:
-            return jsonify({
-                'success': False,
-                'error': 'Нельзя удалить последнего администратора'
-            }), 400
-        db.user_delete(uid)
-        _audit(db, u, 'delete', 'user', uid, {})
+            return jsonify({'success': False, 'error': 'uid'}), 400
+        with db.transaction() as tx:
+            store = _UserAccessTx(tx)
+            caller = store.query_one('SELECT * FROM users WHERE id=?', (u['id'],))
+            target = store.query_one('SELECT * FROM users WHERE id=?', (uid,))
+            if not target:
+                return jsonify({'success': False, 'error': 'Пользователь не найден'}), 404
+            denial = _user_change_guard(store, caller, target, None, False, delete=True)
+            if denial:
+                return jsonify({'success': False, 'error': denial[0]}), denial[1]
+            before_perms = store.user_permissions(uid)
+            tx.exec('DELETE FROM user_permissions WHERE user_id=?', (uid,))
+            tx.exec('DELETE FROM users WHERE id=?', (uid,))
+            _user_access_audit(tx, caller, 'delete', uid, target, None, before_perms, {}, False)
         return jsonify({'success': True})
 
     # PATCH v2: URL роутов оставлен кириллицей — settings.js отправляет

@@ -9,6 +9,11 @@ var state = {
     employees: [],
     current_user_id: null,
     is_admin: false,
+    current_role: null,
+    can_assign_super: false,
+    saving_user: false,
+    editing_user: null,
+    modal_permissions: {},
     loaded: false,
 };
 
@@ -98,6 +103,8 @@ function loadUsers(){
         state.default_guest = d.default_guest || [];
         state.current_user_id = d.current_user_id;
         state.is_admin = !!d.is_admin;
+        state.current_role = d.current_role;
+        state.can_assign_super = d.can_assign_super === true;
         state.loaded = true;
         renderUsers();
     }).catch(function(e){ notify('❌ ' + e.message, 'error'); });
@@ -110,8 +117,8 @@ function renderUsers(){
     state.users.forEach(function(u){
         var roleCls = u.role === 'admin' || u.role === 'superadmin' ? 'admin' : 'user';
         var roleLbl = u.role === 'superadmin' ? 'СУПЕР-АДМИН' : (u.role === 'admin' ? 'ADMIN' : (u.role === 'guest' ? 'ГОСТЬ' : 'USER'));
-        var canEdit = state.is_admin;
-        var canDelete = state.is_admin && u.id !== state.current_user_id;
+        var canEdit = canEditUser(u);
+        var canDelete = canEdit && u.id !== state.current_user_id && !protectedAdmin(u);
         var empName = u.employee_id
             ? ((state.employees.find(function(e){return e.id===u.employee_id;})||{}).name || u.employee_id)
             : '';
@@ -143,28 +150,52 @@ function renderUsers(){
     });
 }
 
+function validRole(role){
+    return ['superadmin', 'admin', 'user', 'guest'].indexOf(role) !== -1;
+}
+function canEditUser(u){
+    return state.loaded && state.is_admin && validRole(state.current_role)
+        && (!u || u.role !== 'superadmin' || state.current_role === 'superadmin');
+}
+function protectedAdmin(u){
+    if (!u || !u.is_active) return false;
+    var admins = state.users.filter(function(x){
+        return x.is_active && (x.role === 'admin' || x.role === 'superadmin');
+    });
+    var supers = admins.filter(function(x){ return x.role === 'superadmin'; });
+    return ((u.role === 'admin' || u.role === 'superadmin') && admins.length <= 1)
+        || (u.role === 'superadmin' && supers.length <= 1);
+}
+function roleAllowed(role, u){
+    if (!validRole(role) || !canEditUser(u)) return false;
+    var own = u && u.id === state.current_user_id;
+    if (role === 'superadmin' && !(state.can_assign_super
+        && (state.current_role === 'superadmin' || own))) return false;
+    if (own && ((role !== 'admin' && role !== 'superadmin')
+        || (state.current_role === 'superadmin' && role !== 'superadmin'))) return false;
+    if (protectedAdmin(u) && ((role !== 'admin' && role !== 'superadmin')
+        || (u.role === 'superadmin' && role !== 'superadmin'))) return false;
+    return true;
+}
 function renderPermsTree(selected){
     var tree = $('permsTree'); if (!tree) return;
+    var role = $('user_role').value;
+    if (role === 'admin' || role === 'superadmin') { tree.innerHTML = ''; return; }
     selected = selected || {};
-    var _r = $('user_role') ? $('user_role').value : 'user';
-    var defaults = (_r === 'guest' ? state.default_guest : state.default_user) || [];
+    var defaults = (role === 'guest' ? state.default_guest : state.default_user) || [];
     var html = '';
     (state.permission_groups || []).forEach(function(grp){
-        html += '<div class="perms-group">'
-             +  '<div class="perms-group-title">' + esc(grp.title) + '</div>'
-             +  '<div class="perms-list">';
-        grp.items.forEach(function(it){
-            var v;
-            if (Object.prototype.hasOwnProperty.call(selected, it.key)) {
-                v = !!selected[it.key];
-            } else {
-                v = defaults.indexOf(it.key) !== -1;
-            }
-            var checked = v ? ' checked' : '';
-            html += '<label class="perms-item">'
-                 +  '<input type="checkbox" data-perm="' + esc(it.key) + '"' + checked + '>'
-                 +  '<span>' + esc(it.label) + '</span>'
-                 +  '</label>';
+        var items = (grp.items || []).filter(function(it){ return it.key !== 'action.rating.approve'; });
+        if (!items.length) return;
+        html += '<div class="perms-group"><div class="perms-group-title">' + esc(grp.title)
+             + '</div><div class="perms-list">';
+        items.forEach(function(it){
+            var disabled = role === 'guest' && it.key.indexOf('action.') === 0;
+            var value = Object.prototype.hasOwnProperty.call(selected, it.key)
+                ? !!selected[it.key] : defaults.indexOf(it.key) !== -1;
+            html += '<label class="perms-item"><input type="checkbox" data-perm="' + esc(it.key) + '"'
+                + (value && !disabled ? ' checked' : '') + (disabled ? ' disabled' : '')
+                + '><span>' + esc(it.label) + '</span></label>';
         });
         html += '</div></div>';
     });
@@ -173,6 +204,13 @@ function renderPermsTree(selected){
 
 function openUserModal(u){
     u = u || null;
+    if (state.saving_user) return;
+    if (!canEditUser(u)) { notify('❌ Недостаточно прав для изменения пользователя', 'error'); return; }
+    if (u && !validRole(u.role)) {
+        notify('❌ Неизвестная или отсутствующая роль пользователя. Обновите список.', 'error'); return;
+    }
+    state.editing_user = u;
+    state.modal_permissions = u ? Object.assign({}, u.permissions || {}) : {};
     $('userModalTitle').textContent = u ? ('Пользователь: ' + u.username) : 'Новый пользователь';
     $('user_id').value = u ? u.id : '';
     $('user_username').value = u ? u.username : '';
@@ -180,9 +218,8 @@ function openUserModal(u){
     $('pwd_hint').textContent = u ? '(оставьте пустым — не менять)' : '(обязательно)';
     $('user_display_name').value = u ? (u.display_name || '') : '';
     $('user_role').value = u ? u.role : 'guest';
-    $('user_is_active').checked = u ? u.is_active : true;
+    $('user_is_active').checked = u ? !!u.is_active : true;
     $('user_username').disabled = !!u;
-
     var sel = $('user_employee');
     sel.innerHTML = '<option value="">— не привязан —</option>';
     state.employees.forEach(function(e){
@@ -192,50 +229,82 @@ function openUserModal(u){
         sel.appendChild(opt);
     });
     sel.value = u ? (u.employee_id || '') : '';
-
-    renderPermsTree(u ? u.permissions : {});
     syncRoleUI();
     $('userModal').classList.add('active');
 }
 
 function syncRoleUI(){
-    var role = $('user_role').value;
-    $('permsWrap').style.display = (role === 'admin' || role === 'superadmin') ? 'none' : '';
-    var pg = $('userPwdGroup'); if (pg) pg.style.display = (role === 'guest') ? 'none' : '';
-    /* у гостя действия недоступны: блокируем галочки action.* */
-    $('permsTree').querySelectorAll('input[data-perm^="action."]').forEach(function(cb){
-        cb.disabled = (role === 'guest');
-        if (role === 'guest') cb.checked = false;
-    });
+    var role = $('user_role').value, u = state.editing_user;
+    var own = u && u.id === state.current_user_id;
+    var locked = own || protectedAdmin(u);
+    Array.from($('user_role').options).forEach(function(opt){ opt.disabled = !roleAllowed(opt.value, u); });
+    $('user_is_active').disabled = !!locked;
+    $('userGuardHint').textContent = own
+        ? 'Нельзя понизить собственную роль или отключить себе вход.'
+        : (locked ? 'Нельзя понизить или отключить последнего активного администратора этой роли.' : '');
+    if (own && state.current_role === 'admin' && state.can_assign_super) {
+        $('userGuardHint').textContent += ' Активного супер-администратора нет: можно назначить эту роль только себе.';
+    }
+    $('permsWrap').hidden = role === 'admin' || role === 'superadmin';
+    $('userRoleHint').textContent = role === 'superadmin'
+        ? 'Супер-администратор: все права предоставляются автоматически, включая согласование оценок рейтинга.'
+        : (role === 'admin'
+            ? 'Администратор: все обычные права предоставляются автоматически. Согласование оценок рейтинга доступно только супер-администратору.'
+            : (role === 'guest' ? 'Гость входит без пароля. Доступен только просмотр; действия изменения отключены.'
+                : 'Права пользователя настраиваются ниже. Согласование оценок рейтинга доступно только супер-администратору.'));
+    $('userPwdGroup').hidden = role === 'guest';
+    renderPermsTree(state.modal_permissions);
 }
 
 $('user_role').addEventListener('change', function(){
-    /* новый пользователь: при смене роли подставляем права по умолчанию для роли */
-    if (!$('user_id').value) renderPermsTree({});
+    if ($('permsTree').querySelector('input[data-perm]')) state.modal_permissions = collectPerms();
+    if (!state.editing_user) state.modal_permissions = {};
     syncRoleUI();
 });
 
 function collectPerms(){
-    var out = {};
+    // Preserve keys not represented by current permission-card controls.
+    var out = Object.assign({}, state.modal_permissions || {});
     $('permsTree').querySelectorAll('input[data-perm]').forEach(function(cb){
-        out[cb.getAttribute('data-perm')] = cb.checked;
+        out[cb.getAttribute('data-perm')] = !cb.disabled && cb.checked;
     });
     return out;
 }
 
 function saveUser(){
+    if (state.saving_user) return;
+    var rawId = $('user_id').value, id = null, u = state.editing_user;
+    if (rawId !== '') {
+        id = Number(rawId);
+        if (!/^[1-9][0-9]*$/.test(rawId) || !Number.isSafeInteger(id)) {
+            notify('❌ Некорректный идентификатор пользователя', 'error'); return;
+        }
+    }
+    if ((u && id !== u.id) || (!u && id !== null)) {
+        notify('❌ Пользователь формы изменился. Откройте форму заново.', 'error'); return;
+    }
+    var role = $('user_role').value;
+    if ((u && !validRole(u.role)) || !roleAllowed(role, u)) {
+        notify('❌ Недопустимая роль или недостаточно прав', 'error'); return;
+    }
+    if ((u && u.id === state.current_user_id || protectedAdmin(u)) && !$('user_is_active').checked) {
+        notify('❌ Нельзя отключить этого администратора', 'error'); return;
+    }
     var payload = {
-        id: $('user_id').value ? parseInt($('user_id').value, 10) : null,
+        id: id,
         username: $('user_username').value.trim(),
         kody: $('user_kody').value,
         display_name: $('user_display_name').value.trim(),
-        role: $('user_role').value,
+        role: role,
         employee_id: $('user_employee').value || '',
         is_active: $('user_is_active').checked,
         permissions: collectPerms(),
     };
     if (!payload.username) { notify('❌ Укажите логин', 'error'); return; }
-    if (!payload.id && !payload.kody && payload.role !== 'guest') { notify('❌ Укажите пароль для нового пользователя', 'error'); return; }
+    if (id === null && !payload.kody && role !== 'guest') { notify('❌ Укажите пароль для нового пользователя', 'error'); return; }
+    state.saving_user = true;
+    $('saveUserBtn').disabled = true;
+    $('userModal').setAttribute('aria-busy', 'true');
     api('/api/settings/users/save', {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify(payload),
@@ -244,12 +313,16 @@ function saveUser(){
         notify('✅ Сохранено', 'success');
         $('userModal').classList.remove('active');
         return loadUsers();
-    }).catch(function(e){ notify('❌ ' + e.message, 'error'); });
+    }).catch(function(e){ notify('❌ ' + e.message, 'error'); }).finally(function(){
+        state.saving_user = false;
+        $('saveUserBtn').disabled = false;
+        $('userModal').removeAttribute('aria-busy');
+    });
 }
 
 function deleteUser(id){
     var u = state.users.find(function(x){ return x.id === id; });
-    if (!u) return;
+    if (!u || !canEditUser(u) || u.id === state.current_user_id || protectedAdmin(u)) return;
     if (!confirm('Удалить пользователя «' + u.username + '»?\n\nДействие необратимо.')) return;
     api('/api/settings/users/delete', {
         method:'POST', headers:{'Content-Type':'application/json'},
@@ -427,6 +500,7 @@ var AUDIT_KIND = {
     create: { icon: '➕', label: 'Создание', cls: 'k-create' },
     update: { icon: '✏️', label: 'Изменение', cls: 'k-update' },
     delete: { icon: '🗑', label: 'Удаление', cls: 'k-delete' },
+    approve: { icon: '✓', label: 'Согласование', cls: 'k-approve' },
     login:  { icon: '🔑', label: 'Вход',     cls: 'k-login'  }
 };
 var AUDIT_ENTITY = {
@@ -441,7 +515,10 @@ var AUDIT_ENTITY = {
     log_clear:  'Очистка дня',
     config:     'Настройки',
     vacation:   'Отсутствие',
-    plugin:     'Плагин'
+    plugin:     'Плагин',
+    rating:     'Рейтинг',
+    rating_scores: 'Оценки рейтинга',
+    rating_load: 'Загрузка ТБ'
 };
 var AUDIT_WD = ['вс','пн','вт','ср','чт','пт','сб'];
 
@@ -595,7 +672,7 @@ document.addEventListener('keydown', function(e){
     if (e.key === 'Escape') document.querySelectorAll('.modal.active').forEach(function(m){ m.classList.remove('active'); });
 });
 
-$('addUserBtn').addEventListener('click', function(){ openUserModal(null); });
+if ($('addUserBtn')) $('addUserBtn').addEventListener('click', function(){ openUserModal(null); });
 $('saveUserBtn').addEventListener('click', saveUser);
 
 /* PATCH v1.0.4: экспорт для патчей, которым нужен прямой доступ */

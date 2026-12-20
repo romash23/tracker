@@ -94,6 +94,7 @@ DEFAULT_USER_PERMISSIONS = {
 # Гость: вход без пароля, всё видит, ничего не меняет.
 GUEST_ROLE = 'guest'
 ADMIN_ROLES = ('admin', 'superadmin')
+APPROVAL_PERMISSIONS = {'action.rating.approve'}
 
 GUEST_PERMISSIONS = {
     k for k in ALL_PERMISSIONS
@@ -111,8 +112,10 @@ def _is_action(k):
 
 
 def default_permissions_for(role):
-    if role in ('admin', 'superadmin'):
+    if role == 'superadmin':
         return set(ALL_PERMISSIONS)
+    if is_admin_role(role):
+        return set(ALL_PERMISSIONS) - APPROVAL_PERMISSIONS
     if role == GUEST_ROLE:
         return set(GUEST_PERMISSIONS)
     return set(DEFAULT_USER_PERMISSIONS)
@@ -121,7 +124,9 @@ def default_permissions_for(role):
 def user_has(db, user, perm_key):
     if not user:
         return False
-    if user.get('role') in ('admin', 'superadmin'):
+    if perm_key in APPROVAL_PERMISSIONS:
+        return user.get('role') == 'superadmin'
+    if is_admin_role(user.get('role')):
         return True
     if user.get('role') == GUEST_ROLE and _is_action(perm_key):
         return False
@@ -134,15 +139,17 @@ def user_has(db, user, perm_key):
 def effective_permissions(db, user):
     if not user:
         return {}
-    if user.get('role') in ('admin', 'superadmin'):
-        return {k: True for k in ALL_PERMISSIONS}
+    if is_admin_role(user.get('role')):
+        defaults = default_permissions_for(user['role'])
+        return {k: k in defaults for k in ALL_PERMISSIONS}
     perms = db.user_permissions(user['id'])
     defaults = default_permissions_for(user.get('role'))
     is_guest = user.get('role') == GUEST_ROLE
-    out = {}
-    for k in ALL_PERMISSIONS:
-        out[k] = False if (is_guest and _is_action(k)) else bool(perms.get(k, k in defaults))
-    return out
+    return {
+        k: False if k in APPROVAL_PERMISSIONS or (is_guest and _is_action(k))
+        else bool(perms.get(k, k in defaults))
+        for k in ALL_PERMISSIONS
+    }
 
 
 # PATCH v2: имена функций возвращены к кириллице, как было в оригинале.
@@ -164,6 +171,7 @@ verify_kody = verify_kody
 
 
 def login_user(uid):
+    session.clear()
     session['uid'] = uid
     session['csrf'] = secrets.token_urlsafe(32)
 

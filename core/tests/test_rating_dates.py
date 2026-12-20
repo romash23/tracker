@@ -233,8 +233,20 @@ def test_relationship_fallback_and_explicit_map_precedence(db, task_type, multip
 
 
 def test_real_user_database_copy(tmp_path, monkeypatch):
-    source = next((p / 'output/patch_dec14/input/task_tracker.db' for p in CORE.parents
-                   if (p / 'output/patch_dec14/input/task_tracker.db').exists()), None)
+    # This scenario needs the historical December 14 fixture, not today's DB.
+    # Search only inside the project/workspace; ancestor directories can be denied.
+    roots = [CORE.parent]
+    if os.environ.get('TRACKER_WORKSPACE'):
+        roots.append(Path(os.environ['TRACKER_WORKSPACE']).resolve())
+    source = None
+    for root in roots:
+        candidate = root / 'output/patch_dec14/input/task_tracker.db'
+        try:
+            if candidate.is_file():
+                source = candidate
+                break
+        except OSError:
+            continue
     if source is None:
         pytest.skip('User database fixture not installed')
     target = tmp_path / 'user.db'

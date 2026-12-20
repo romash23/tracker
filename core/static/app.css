@@ -11886,3 +11886,12 @@ body.trk-theme-light #kpLdSumModal {
 #panel-calendar .plan-poss-row .plan-rowhead{background:#eef6ff;}
 [data-trk-theme="dark"] #panel-calendar .plan-rowhead{background:#202a27;color:#e2e8f0;}
 [data-trk-theme="dark"] #panel-calendar .plan-poss-row .plan-rowhead{background:#243a2c;}
+
+/* User editor: author display:flex must not override semantic hidden state. */
+#userModal #permsWrap[hidden],
+#userModal #userPwdGroup[hidden] { display: none !important; }
+
+#userModal #userRoleHint, #userModal #userGuardHint {
+    font-size: 0.875rem; line-height: 1.45; font-style: normal;
+    color: var(--trk-filter-color, inherit); opacity: 1;
+}
