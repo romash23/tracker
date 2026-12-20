@@ -516,6 +516,7 @@ def _sync_quarters(tx):
             if qk is not None and (qk < key if asc else qk > key):
                 at = i + 1
         order.insert(at, (name, None))
+    saved_approved = _preserve_approved(tx)
     tx.exec('DELETE FROM rating_quarters')
     tx.exec('DELETE FROM rating_scores')
     for ni, (q, oi) in enumerate(order):
@@ -524,6 +525,7 @@ def _sync_quarters(tx):
             v = old_vals.get((rp, oi), (None, None))[1] if oi is not None else None
             tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
                     (rp, bank_of[rp], ni, v))
+    _restore_approved(tx, saved_approved)
     _fill_staff(tx)
     return [{'quarter': q, 'change': 'квартал добавлен из таблицы проектов'} for q in new], sorted(odd)
 
@@ -794,6 +796,18 @@ def _ensure_schema(db):
     with db.transaction() as tx:
         for sql in _V117_SQL:
             tx.exec(sql)
+    _migrate_118(db)
+
+
+def _migrate_118(db):
+    """v1.18: согласование оценок рейтинга — rating_quarters.approved (0/1)."""
+    if 'approved' in _cols(db, 'rating_quarters'):
+        return
+    _backup_before_schema(db, 'before_rating_v118')
+    with db.transaction() as tx:
+        if 'approved' not in _cols(tx, 'rating_quarters'):
+            tx.exec('ALTER TABLE rating_quarters ADD COLUMN approved INTEGER DEFAULT 0')
+    print('[rating] таблицы рейтинга обновлены до v1.18 (согласование оценок)')
 
 
 def _cols(db_or_tx, table):
@@ -801,6 +815,23 @@ def _cols(db_or_tx, table):
     if hasattr(db_or_tx, 'query'):
         return {r['name'] for r in db_or_tx.query(q)}
     return {r[1] for r in db_or_tx.exec(q).fetchall()}
+
+
+def _preserve_approved(tx):
+    """Сохранить флаги approved перед перезаписью rating_quarters."""
+    if 'approved' not in _cols(tx, 'rating_quarters'):
+        return {}
+    rows = tx.exec('SELECT name, approved FROM rating_quarters').fetchall()
+    return {r[0]: r[1] for r in rows}
+
+
+def _restore_approved(tx, saved):
+    """Восстановить флаги approved после INSERT rating_quarters."""
+    if not saved or 'approved' not in _cols(tx, 'rating_quarters'):
+        return
+    for name, approved in saved.items():
+        if approved:
+            tx.exec('UPDATE rating_quarters SET approved=? WHERE name=?', (approved, name))
 
 
 def _migrate(db):
@@ -927,10 +958,12 @@ def _write_data(tx, data):
         old_points, _ = _points(old_cols, old_rows, _bank_list(tx))
     sc = data.get('scores')
     if sc is not None:
+        saved_approved = _preserve_approved(tx)
         tx.exec('DELETE FROM rating_quarters')
         tx.exec('DELETE FROM rating_scores')
         for qi, name in enumerate(sc['quarters']):
             tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, name))
+        _restore_approved(tx, saved_approved)
         for ri, row in enumerate(sc['rows']):
             for qi, v in enumerate(row['values']):
                 tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
@@ -1518,10 +1551,12 @@ def _apply_rating(body):
             return []
         if not changes:
             changes.append({'change': 'порядок кварталов'})
+        saved_approved = _preserve_approved(tx)
         tx.exec('DELETE FROM rating_quarters')
         tx.exec('DELETE FROM rating_scores')
         for qi, q in enumerate(names):
             tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, q))
+        _restore_approved(tx, saved_approved)
         for bi, b in enumerate(expected):
             for qi, q in enumerate(names):
                 tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
@@ -2078,16 +2113,50 @@ def register(app, db, hooks):
         u = _user()
         if not u:
             return None, (jsonify({'success': False, 'error': 'auth'}), 401)
-        if u.get('role') != 'admin':
+        if u.get('role') not in ('admin', 'superadmin'):
             return None, (jsonify({'success': False, 'error': msg}), 403)
         return u, None
+
+    @app.route('/api/plugins/rating/approve', methods=['POST'])
+    def _rating_approve():
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') != 'superadmin':
+            return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
+        try:
+            data = request.get_json() or {}
+            quarter_names = data.get('quarter_names') or []
+            if not isinstance(quarter_names, list) or not quarter_names:
+                return jsonify({'success': False, 'error': 'Не указаны кварталы для согласования'}), 400
+            with db.transaction() as tx:
+                # Проверить наличие кварталов
+                placeholders = ','.join('?' * len(quarter_names))
+                found = tx.exec(f'SELECT name FROM rating_quarters WHERE name IN ({placeholders})', tuple(quarter_names)).fetchall()
+                found_names = {r[0] for r in found}
+                not_found = [q for q in quarter_names if q not in found_names]
+                if not_found:
+                    return jsonify({'success': False, 'error': f'Кварталы не найдены: {", ".join(not_found)}'}), 400
+                # Установить approved=1
+                tx.exec(f'UPDATE rating_quarters SET approved=1 WHERE name IN ({placeholders})', tuple(quarter_names))
+                # Увеличить version
+                tx.exec('UPDATE rating_state SET version=version+1 WHERE id=1')
+            # Сбросить кеш
+            with _LOCK:
+                _CACHE['key'] = None
+                _CACHE['data'] = None
+            return jsonify({'success': True, 'approved': list(found_names)})
+        except Exception as e:
+            print('[rating] approve error:', e)
+            return jsonify({'success': False, 'error': str(e)}), 500
 
     @app.route('/api/plugins/rating/data', methods=['GET'])
     def _rating_data():
         u = _user()
         if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
-        out = {'success': True, 'can_upload': u.get('role') == 'admin', 'can_edit': u.get('role') == 'admin'}
+        out = {'success': True, 'can_upload': u.get('role') in ('admin', 'superadmin'), 
+               'can_edit': u.get('role') in ('admin', 'superadmin')}
         stt0 = None
         try:
             import audit_map_import as amap
@@ -2108,6 +2177,27 @@ def register(app, db, hooks):
                                edited_at=_fmt_ts(stt.get('edited_at')), edited_by=stt.get('edited_by') or '')
                     return jsonify(out)
             data = _load(db, force=refresh)
+            # Фильтрация по approved для guest и user
+            if u.get('role') in ('guest', 'user'):
+                approved_quarters = {r['name']: i for i, r in enumerate(db.query('SELECT name FROM rating_quarters WHERE approved=1'))}
+                if approved_quarters:
+                    # Фильтровать quarters
+                    filtered_quarters = [q for q in data['quarters'] if q in approved_quarters]
+                    # Индексы одобренных кварталов в исходном списке
+                    approved_indices = [i for i, q in enumerate(data['quarters']) if q in approved_quarters]
+                    # Фильтровать rows[i]['values']
+                    filtered_rows = []
+                    for row in data['rows']:
+                        filtered_values = [row['values'][i] for i in approved_indices]
+                        filtered_rows.append({'bank': row['bank'], 'values': filtered_values})
+                    # Фильтровать staff и points
+                    filtered_staff = {q: data['staff'].get(q, {}) for q in filtered_quarters}
+                    filtered_points = {q: data['points'].get(q, {}) for q in filtered_quarters}
+                    data = dict(data, quarters=filtered_quarters, rows=filtered_rows, 
+                               staff=filtered_staff, points=filtered_points)
+                else:
+                    # Нет одобренных кварталов — пустой результат
+                    data = dict(data, quarters=[], rows=[], staff={}, points={})
             out.update(quarters=data['quarters'], rows=data['rows'], load=load,
                        projects=data.get('projects'), version=data['version'], updated_at=data['updated_at'],
                        source_file=data['source_file'], activated_by=data['activated_by'],

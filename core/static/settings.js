@@ -108,8 +108,8 @@ function renderUsers(){
     if (!state.users.length) { wrap.innerHTML = '<div class="dict-empty">Нет пользователей</div>'; return; }
     var html = '';
     state.users.forEach(function(u){
-        var roleCls = u.role === 'admin' ? 'admin' : 'user';
-        var roleLbl = u.role === 'admin' ? 'ADMIN' : (u.role === 'guest' ? 'ГОСТЬ' : 'USER');
+        var roleCls = u.role === 'admin' || u.role === 'superadmin' ? 'admin' : 'user';
+        var roleLbl = u.role === 'superadmin' ? 'СУПЕР-АДМИН' : (u.role === 'admin' ? 'ADMIN' : (u.role === 'guest' ? 'ГОСТЬ' : 'USER'));
         var canEdit = state.is_admin;
         var canDelete = state.is_admin && u.id !== state.current_user_id;
         var empName = u.employee_id

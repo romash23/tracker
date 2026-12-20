@@ -58,6 +58,7 @@ PERMISSION_GROUPS = [
             ('action.team.delete',            'Удалять команды'),
             ('action.updater.apply',          'Применять обновления'),
             ('action.mask.use',               'Маскирование ФИО'),
+            ('action.rating.approve',         'Согласовывать оценки рейтинга'),
         ],
     },
 ]
@@ -103,7 +104,7 @@ def _is_action(k):
 
 
 def default_permissions_for(role):
-    if role == 'admin':
+    if role in ('admin', 'superadmin'):
         return set(ALL_PERMISSIONS)
     if role == GUEST_ROLE:
         return set(GUEST_PERMISSIONS)
@@ -113,7 +114,7 @@ def default_permissions_for(role):
 def user_has(db, user, perm_key):
     if not user:
         return False
-    if user.get('role') == 'admin':
+    if user.get('role') in ('admin', 'superadmin'):
         return True
     if user.get('role') == GUEST_ROLE and _is_action(perm_key):
         return False
@@ -126,7 +127,7 @@ def user_has(db, user, perm_key):
 def effective_permissions(db, user):
     if not user:
         return {}
-    if user.get('role') == 'admin':
+    if user.get('role') in ('admin', 'superadmin'):
         return {k: True for k in ALL_PERMISSIONS}
     perms = db.user_permissions(user['id'])
     defaults = default_permissions_for(user.get('role'))
