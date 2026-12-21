@@ -661,15 +661,17 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
         <label for="task_final_doc_no">📎 Итоговый документ</label>
         <input type="text" id="task_final_doc_no" maxlength="100" placeholder="Номер документа" autocomplete="off">
     </div>
-    <div class="form-row tk-audit-only">
+    <div class="form-row">
         <div class="form-group"><label for="task_audit_type">🏷 Тип</label>
-            <select id="task_audit_type">
+            <select id="task_audit_type" title="Тип задачи определяется автоматически из выбранного вида">
                 <option value="">— не указан —</option>
                 <option value="АП">АП</option>
-                <option value="Другое">Другое</option>
+                <option value="Доп. активность в рамках кармана">Доп. активность в рамках кармана</option>
+                <option value="ЦК">ЦК</option>
+                <option value="Прочее">Прочее</option>
             </select>
         </div>
-        <div class="form-group"><label>🧭 Направление</label>
+        <div class="form-group tk-audit-only"><label>🧭 Направление</label>
             <select id="task_type">
                 <option value="">— не указан —</option>
                 <option value="розничная">Розничная</option>

@@ -613,8 +613,17 @@ def _audit_details_json(details):
 # Карта проверок: КМ, тип проверки, номер итогового документа (свободный текст, без шаблона)
 import re as _re_km
 _KM_RE = _re_km.compile(r'^\d{2}-\d{5}$')
-AUDIT_TYPES = ('АП', 'Другое')
+AUDIT_TYPES = ('АП', 'Доп. активность в рамках кармана', 'ЦК', 'Прочее')
 FINAL_DOC_NO_MAX = 100
+
+# Автоматическое определение типа из вида задачи + подвида.
+# Сервер всегда использует этот словарь: клиентское поле task_audit_type игнорируется.
+_SUBKIND_AUDIT_TYPE = {
+    'audit':       'АП',
+    'audit_extra': 'Доп. активность в рамках кармана',
+    'ck':          'ЦК',
+    'other':       'Прочее',
+}
 
 
 # PATCH task-history: снимок и дифф карточки проверки для хронологии
@@ -1416,6 +1425,24 @@ def create_app():
             if _col not in cols:
                 db.exec(f"ALTER TABLE tasks ADD COLUMN {_col} {_ddl}")
                 print(f'[INIT] tasks.{_col} добавлено')
+        # PATCH audit_type-unified: единый список типов (АП / Доп. активность / ЦК / Прочее)
+        try:
+            _fixed = db.exec("UPDATE tasks SET audit_type='Прочее' WHERE audit_type='Другое'")
+            if _fixed and getattr(_fixed, 'rowcount', 0):
+                print(f"[INIT] audit_type: «Другое» → «Прочее» у {_fixed.rowcount} задач")
+        except Exception as _ea:
+            print(f'[INIT] audit_type unify: {_ea}')
+        try:
+            _fixed2 = db.exec("""UPDATE tasks SET audit_type=CASE
+                WHEN coalesce(task_kind,'audit')='audit' THEN 'АП'
+                WHEN coalesce(other_subkind,'other')='audit_extra' THEN 'Доп. активность в рамках кармана'
+                WHEN coalesce(other_subkind,'other')='ck' THEN 'ЦК'
+                ELSE 'Прочее'
+            END WHERE coalesce(audit_type,'')='' AND coalesce(task_kind,'audit')='other'""")
+            if _fixed2 and getattr(_fixed2, 'rowcount', 0):
+                print(f"[INIT] audit_type заполнен по виду задачи у {_fixed2.rowcount} задач")
+        except Exception as _eb:
+            print(f'[INIT] audit_type fill: {_eb}')
     except Exception as _e:
         print(f'[INIT] migration task lead: {_e}')
     # PATCH v1.0.4 — миграция: JSON-поля в work_logs
@@ -2091,13 +2118,12 @@ def create_app():
         _old_row = db.query_one('SELECT description, km, audit_type, final_doc_no FROM tasks WHERE id=?', (task_id,)) if task_id else None
         if 'description' not in body and _old_row:
             description = str(_old_row.get('description') or '')
-        # КМ: формат XX-XXXXX (только цифры); тип: АП | Другое. Не присланы — не трогаем.
+        # КМ: формат XX-XXXXX (только цифры); тип определяется автоматически из вида задачи. Не присланы — не трогаем.
         km = str(body.get('km', '') or '').strip() if 'km' in body else str((_old_row or {}).get('km') or '')
         if km and not _KM_RE.match(km):
             return jsonify({'success': False, 'error': 'КМ должен быть в формате XX-XXXXX, где X — цифра'}), 400
-        audit_type = str(body.get('audit_type', '') or '').strip() if 'audit_type' in body else str((_old_row or {}).get('audit_type') or '')
-        if audit_type and audit_type not in AUDIT_TYPES:
-            return jsonify({'success': False, 'error': 'Тип проверки должен быть одним из: ' + ', '.join(AUDIT_TYPES)}), 400
+        # audit_type будет переопределён после извлечения task_kind + other_subkind
+        audit_type = str((_old_row or {}).get('audit_type') or '')
         # Итоговый документ: только номер, формат не проверяется. Не прислан — не трогаем.
         if 'final_doc_no' in body:
             final_doc_no = ' '.join(str(body.get('final_doc_no') or '').split())[:FINAL_DOC_NO_MAX]
@@ -2268,6 +2294,11 @@ def create_app():
                                 (task_id,)) if task_id else None
         other_subkind = str(body['other_subkind'] if 'other_subkind' in body
                             else ((_old_row or {}).get('other_subkind') or '')).strip()
+        # Автоматически определяем audit_type из вида задачи + подвида (единственный авторитетный источник)
+        audit_type = _SUBKIND_AUDIT_TYPE.get(
+            'audit' if task_kind == 'audit' else (other_subkind if other_subkind in _SUBKIND_AUDIT_TYPE else 'other'),
+            audit_type
+        )
         parent_task_id = str(body['parent_task_id'] if 'parent_task_id' in body
                              else ((_old_row or {}).get('parent_task_id') or '')).strip()
         if 'periods' in body:

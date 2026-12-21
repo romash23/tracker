@@ -431,7 +431,7 @@ def build_plan(db, rows):
             warns.append('Строка %d: «%s» не распознан как ТБ, остался только текстом' % (r['row'], x))
         lead_id = bank_id.get(lead_ab[0]) if lead_ab else ''
         dep_ids = [bank_id[a] for a in ([lead_ab[0]] if lead_ab else []) + part_ab if a in bank_id]
-        audit_type = 'АП' if _norm(r['activity']) in ('ап', 'аудиторская проверка') else ('Другое' if r['activity'] else '')
+        audit_type = 'АП' if _norm(r['activity']) in ('ап', 'аудиторская проверка') else ('Прочее' if r['activity'] else '')
         want = {'task_type': _direction(r['direction']), 'pocket': _pocket(r['pocket']),
                 'curator': r['responsible'][:100], 'lead_department': lead_id or '', 'audit_type': audit_type}
         mp = {'map_no': r['no'][:20], 'map_key': key, 'map_activity': r['activity'][:200],

@@ -4596,7 +4596,17 @@ function openTaskModal(task, forceKind) {
     var prev = $('taskIconPreview'); if (prev) prev.textContent = iconVal;
     g('task_name', task ? task.name : '');
     g('task_km', (task && task.km) || '');
-    g('task_audit_type', (task && task.audit_type) || '');
+    /* Тип определяется автоматически из вида задачи + подвида (тот же словарь, что на сервере) */
+    (function() {
+        var at = (task && task.audit_type) || '';
+        if (!at) {
+            var kk = $('task_kind') ? ($('task_kind').value || 'audit') : 'audit';
+            var sk = $('task_other_subkind') ? $('task_other_subkind').value : '';
+            var SQ = { audit: 'АП', audit_extra: 'Доп. активность в рамках кармана', ck: 'ЦК', other: 'Прочее' };
+            at = kk === 'audit' ? 'АП' : (SQ[sk] || 'Прочее');
+        }
+        g('task_audit_type', at);
+    })();
     g('task_final_doc_no', (task && task.final_doc_no) || '');
     g('task_status', (task && task.status) || 'planning');
     g('task_start_date', (task && task.start_date) || '');
@@ -5078,7 +5088,13 @@ function saveTask() {
         name: name,
         icon: $('task_icon') ? $('task_icon').value.trim() : '',
         km: _isOther ? '' : _km,
-        audit_type: _isOther ? '' : ($('task_audit_type') ? $('task_audit_type').value : ''),
+        audit_type: (function() {
+            /* Всегда выводим тип из вида+подвида — сервер использует тот же словарь */
+            var SQ = { audit: 'АП', audit_extra: 'Доп. активность в рамках кармана', ck: 'ЦК', other: 'Прочее' };
+            if (!_isOther) return 'АП';
+            var sk = $('task_other_subkind') ? $('task_other_subkind').value : 'other';
+            return SQ[sk] || 'Прочее';
+        })(),
         final_doc_no: _isOther ? '' : ($('task_final_doc_no') ? $('task_final_doc_no').value.trim() : ''),
         status: status,
         start_date: $('task_start_date') ? $('task_start_date').value.trim() : '',
