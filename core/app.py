@@ -414,7 +414,7 @@ def _actor_is_manager_of(db, actor_user, employee_id):
     """True если actor — manager команды сотрудника, head его отдела или admin."""
     if not actor_user or not employee_id:
         return False
-    if (actor_user.get('role') or '') == 'admin':
+    if (actor_user.get('role') or '') in ('admin', 'superadmin'):
         return True
     actor_eid = (actor_user.get('employee_id') or '').strip()
     if not actor_eid:
@@ -450,7 +450,7 @@ def _find_notification_recipients(db, employee_id, exclude_user_id=None, actor_u
     vertical = set()
     try:
         actor_eid = ((actor_user or {}).get('employee_id') or '').strip()
-        actor_is_admin = ((actor_user or {}).get('role') or '') == 'admin'
+        actor_is_admin = ((actor_user or {}).get('role') or '') in ('admin', 'superadmin')
         emp = db.query_one('SELECT department_id FROM employees WHERE id=?', (employee_id,))
         dept_id = (emp or {}).get('department_id') or ''
         head_eid = ''
@@ -483,12 +483,12 @@ def _find_notification_recipients(db, employee_id, exclude_user_id=None, actor_u
         if actor_is_boss:
             recipients |= vertical
             if actor_is_admin or (actor_eid and actor_eid == head_eid):
-                for u in db.query("SELECT id FROM users WHERE role='admin' AND is_active=1"):
+                for u in db.query("SELECT id FROM users WHERE role IN ('admin','superadmin') AND is_active=1"):
                     recipients.add(u['id'])
         else:
             recipients |= vertical
             if not recipients:
-                for u in db.query("SELECT id FROM users WHERE role='admin' AND is_active=1"):
+                for u in db.query("SELECT id FROM users WHERE role IN ('admin','superadmin') AND is_active=1"):
                     recipients.add(u['id'])
     except Exception as e:
         print(f'[notify] recipients failed: {e}')
@@ -562,7 +562,7 @@ def _notify_task_created(db, task_id, from_user):
         anchor_eid = actor_eid or (assignees[0] if assignees else '')
         if not anchor_eid:
             recipients = set()
-            for u in db.query("SELECT id FROM users WHERE role='admin' AND is_active=1"):
+            for u in db.query("SELECT id FROM users WHERE role IN ('admin','superadmin') AND is_active=1"):
                 recipients.add(u['id'])
             if from_uid is not None:
                 recipients.discard(from_uid)
@@ -1632,7 +1632,7 @@ def create_app():
         today = date.today().strftime('%Y-%m-%d')
         tasks = []
         # Комментарии проверки (tasks.folder) видит только администратор: остальным поле приходит пустым
-        _cm_admin = (u.get('role') == 'admin')
+        _cm_admin = (u.get('role') in ('admin', 'superadmin'))
         for t in data['tasks']:
             tt = dict(t)
             if not _cm_admin:
@@ -2080,7 +2080,7 @@ def create_app():
     @app.route('/api/tracker/task/save', methods=['POST'])
     @login_required
     def api_task_save():
-        if (current_user(db) or {}).get('role') != 'admin':
+        if (current_user(db) or {}).get('role') not in ('admin', 'superadmin'):
             return jsonify({'success': False, 'error': 'Редактирование доступно только администратору'}), 403
         body = request.get_json() or {}
         task_id = str(body.get('id', '')).strip()
@@ -2407,7 +2407,7 @@ def create_app():
         if not task_id:
             try:
                 _u_emp = (u.get('employee_id') or '').strip()
-                _is_admin = (u.get('role') == 'admin')
+                _is_admin = (u.get('role') in ('admin', 'superadmin'))
                 if _u_emp and not _is_admin and _u_emp not in assignees:
                     assignees.append(_u_emp)
                     print(f'[task_save] auto-assign {_u_emp} to new task')
@@ -2517,7 +2517,7 @@ def create_app():
     @app.route('/api/tracker/task/extend', methods=['POST'])
     @login_required
     def api_task_extend():
-        if (current_user(db) or {}).get('role') != 'admin':
+        if (current_user(db) or {}).get('role') not in ('admin', 'superadmin'):
             return jsonify({'success': False, 'error': 'Редактирование доступно только администратору'}), 403
         body = request.get_json() or {}
         task_id = str(body.get('id', '')).strip()
@@ -2613,7 +2613,7 @@ def create_app():
                 names[r.get('username') or ''] = r.get('display_name') or r.get('username') or ''
         except Exception:
             pass
-        _hist_admin = (current_user(db) or {}).get('role') == 'admin'
+        _hist_admin = (current_user(db) or {}).get('role') in ('admin', 'superadmin')
         events = []
         for r in db.query("SELECT ts, username, kind, details FROM audit_log "
                           "WHERE entity='task' AND entity_id=? ORDER BY ts, id", (task_id,)):
@@ -2646,7 +2646,7 @@ def create_app():
     @login_required
     @permission_required('action.task.delete')
     def api_task_delete():
-        if (current_user(db) or {}).get('role') != 'admin':
+        if (current_user(db) or {}).get('role') not in ('admin', 'superadmin'):
             return jsonify({'success': False, 'error': 'Удаление доступно только администратору'}), 403
         body = request.get_json() or {}
         tid = str(body.get('id', '')).strip()
@@ -4236,7 +4236,7 @@ def create_app():
     def _amap_upload():
         """(user, name, raw) или (None, None, ответ с ошибкой). Только администратор, .xlsx до 10 МБ."""
         u = current_user(db)
-        if (u or {}).get('role') != 'admin':
+        if (u or {}).get('role') not in ('admin', 'superadmin'):
             return None, None, (jsonify({'success': False, 'error': 'Загружать карту может только администратор'}), 403)
         lim = 10 * 1024 * 1024
         if request.content_length and request.content_length > lim + 256 * 1024:
@@ -4698,7 +4698,7 @@ def create_app():
                 'overdue': _is_overdue(t, today),
                 'description': t.get('description', ''),
                 # Комментарии — только администратору, как в /api/tracker/state
-                'folder': t.get('folder', '') if (current_user(db) or {}).get('role') == 'admin' else '',
+                'folder': t.get('folder', '') if (current_user(db) or {}).get('role') in ('admin', 'superadmin') else '',
                 'orders': list(t.get('orders') or []),
                 'links': list(t.get('links') or []),
                 'extra_meta': list(t.get('extra_meta') or []),
@@ -5067,8 +5067,7 @@ def create_app():
             'current_user_id': u['id'],
             'is_admin': is_admin_role(u['role']),
             'current_role': u['role'],
-            'can_assign_super': (u['role'] == 'superadmin' or (u['role'] == 'admin'
-                                 and not db.query_one("SELECT id FROM users WHERE role='superadmin' AND is_active=1"))),
+            'can_assign_super': is_admin_role(u['role']),
         })
 
     class _UserAccessTx:
@@ -5111,28 +5110,20 @@ def create_app():
                 for key in ('id', 'username', 'role', 'display_name', 'employee_id', 'is_active')}
 
     def _user_change_guard(store, caller, target, role, active, delete=False):
+        # Роли admin и superadmin выдаёт любой активный администратор (admin или superadmin),
+        # в том числе самому себе. Остальным пользователям управление учётками недоступно.
         if not caller or not caller['is_active'] or not is_admin_role(caller['role']):
             return 'forbidden', 403
-        active_supers = store.query_one(
-            "SELECT COUNT(*) AS n FROM users WHERE role='superadmin' AND is_active=1")['n']
-        bootstrap = (not delete and target and target['id'] == caller['id']
-                     and caller['role'] == 'admin' and target['is_active']
-                     and active and role == 'superadmin' and active_supers == 0)
-        if caller['role'] != 'superadmin' and not bootstrap and (
-                role == 'superadmin' or (target and target['role'] == 'superadmin')):
-            return 'Только супер-администратор может изменять или назначать эту роль', 403
         if target and target['id'] == caller['id']:
             if delete:
                 return 'Нельзя удалить самого себя', 400
-            if not active or not is_admin_role(role) or (caller['role'] == 'superadmin' and role != 'superadmin'):
+            if not active or not is_admin_role(role):
                 return 'Нельзя понизить роль или отключить самого себя', 400
         if target and target['is_active']:
             active_admins = store.query_one(
                 "SELECT COUNT(*) AS n FROM users WHERE role IN ('admin','superadmin') AND is_active=1")['n']
             if is_admin_role(target['role']) and (delete or not active or not is_admin_role(role)) and active_admins <= 1:
                 return 'Нельзя изменить последнего активного администратора', 400
-            if target['role'] == 'superadmin' and (delete or not active or role != 'superadmin') and active_supers <= 1:
-                return 'Нельзя изменить последнего активного супер-администратора', 400
         return None
 
     def _user_access_audit(tx, caller, kind, uid, before, after, before_perms, after_perms, password_changed):
@@ -5609,7 +5600,7 @@ def create_app():
     @login_required
     def api_plugins_toggle():
         u = current_user(db)
-        if u['role'] != 'admin':
+        if u['role'] not in ('admin', 'superadmin'):
             return jsonify({'success': False, 'error': 'forbidden'}), 403
         body = request.get_json() or {}
         name = str(body.get('name', '')).strip()
@@ -5662,7 +5653,7 @@ def create_app():
         """PATCH 1.0.25: глобальный сброс — помечает прочитанными ВСЕ
         непрочитанные уведомления всех пользователей. Только admin."""
         u = current_user(db)
-        if (u or {}).get('role') != 'admin':
+        if (u or {}).get('role') not in ('admin', 'superadmin'):
             return jsonify({'success': False, 'error': 'forbidden'}), 403
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         before = db.query_one(

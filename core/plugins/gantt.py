@@ -1589,9 +1589,11 @@ function loadMeta() {
         });
 }
 
-/* Карман ПВР: сравнение без учёта регистра и пробелов («ПВР», «пвр », «Пвр»). */
+/* Карман ПВР: любое название, где встречается «ПВР» без учёта регистра и пробелов
+   («ПВР», «ПВР_2027», «ПВР_розн», «Применение ПВР 2026»). */
 function ggIsPvrPocket(p) {
-    return String(p || '').replace(/\s+/g, '').toLowerCase() === 'пвр';
+    var t = String(p || '').replace(/\s+/g, '').toLowerCase();
+    return t.indexOf('пвр') !== -1 || t.indexOf('pvr') !== -1;
 }
 /* Фильтр «Розничная без ПВР»: карман ПВР в списке карманов недоступен. */
 var GG_TYPE_NO_PVR = 'розничная_без_пвр';
@@ -3160,7 +3162,8 @@ def register(app, db, hooks):
         # «Розничная без ПВР»: розничные проверки, кроме кармана ПВР
         # (регистр и пробелы в названии кармана не важны).
         def _is_pvr(pk):
-            return ''.join((pk or '').split()).lower() == 'пвр'
+            t = ''.join((pk or '').split()).casefold()
+            return 'пвр' in t or 'pvr' in t
         no_pvr = (f_type == 'розничная_без_пвр')
         if no_pvr:
             f_type = 'розничная'
@@ -3376,7 +3379,7 @@ def register(app, db, hooks):
         except Exception:
             task_overrides = []
         try:
-            can_override = bool(user_has(db, u, 'action.load.override')) and (u or {}).get('role') == 'admin'
+            can_override = bool(user_has(db, u, 'action.load.override')) and (u or {}).get('role') in ('admin', 'superadmin')
         except Exception:
             can_override = False
         return jsonify({
@@ -3474,7 +3477,7 @@ def register(app, db, hooks):
                 if not user_has(db, u, perm):
                     return None, (jsonify({'success': False, 'error': 'forbidden'}), 403)
                 return u, None
-            if not user_has(db, u, perm) or (u or {}).get('role') != 'admin':
+            if not user_has(db, u, perm) or (u or {}).get('role') not in ('admin', 'superadmin'):
                 return None, (jsonify({'success': False, 'error': 'Редактирование доступно только администратору'}), 403)
             return u, None
         except Exception:

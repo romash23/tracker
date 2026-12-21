@@ -154,27 +154,21 @@ function validRole(role){
     return ['superadmin', 'admin', 'user', 'guest'].indexOf(role) !== -1;
 }
 function canEditUser(u){
-    return state.loaded && state.is_admin && validRole(state.current_role)
-        && (!u || u.role !== 'superadmin' || state.current_role === 'superadmin');
+    return state.loaded && state.is_admin && validRole(state.current_role);
 }
 function protectedAdmin(u){
     if (!u || !u.is_active) return false;
     var admins = state.users.filter(function(x){
         return x.is_active && (x.role === 'admin' || x.role === 'superadmin');
     });
-    var supers = admins.filter(function(x){ return x.role === 'superadmin'; });
-    return ((u.role === 'admin' || u.role === 'superadmin') && admins.length <= 1)
-        || (u.role === 'superadmin' && supers.length <= 1);
+    return (u.role === 'admin' || u.role === 'superadmin') && admins.length <= 1;
 }
 function roleAllowed(role, u){
     if (!validRole(role) || !canEditUser(u)) return false;
     var own = u && u.id === state.current_user_id;
-    if (role === 'superadmin' && !(state.can_assign_super
-        && (state.current_role === 'superadmin' || own))) return false;
-    if (own && ((role !== 'admin' && role !== 'superadmin')
-        || (state.current_role === 'superadmin' && role !== 'superadmin'))) return false;
-    if (protectedAdmin(u) && ((role !== 'admin' && role !== 'superadmin')
-        || (u.role === 'superadmin' && role !== 'superadmin'))) return false;
+    var adminRole = role === 'admin' || role === 'superadmin';
+    if (own && !adminRole) return false;
+    if (protectedAdmin(u) && !adminRole) return false;
     return true;
 }
 function renderPermsTree(selected){
@@ -241,10 +235,7 @@ function syncRoleUI(){
     $('user_is_active').disabled = !!locked;
     $('userGuardHint').textContent = own
         ? 'Нельзя понизить собственную роль или отключить себе вход.'
-        : (locked ? 'Нельзя понизить или отключить последнего активного администратора этой роли.' : '');
-    if (own && state.current_role === 'admin' && state.can_assign_super) {
-        $('userGuardHint').textContent += ' Активного супер-администратора нет: можно назначить эту роль только себе.';
-    }
+        : (locked ? 'Нельзя понизить или отключить последнего активного администратора.' : '');
     $('permsWrap').hidden = role === 'admin' || role === 'superadmin';
     $('userRoleHint').textContent = role === 'superadmin'
         ? 'Супер-администратор: все права предоставляются автоматически, включая согласование оценок рейтинга.'

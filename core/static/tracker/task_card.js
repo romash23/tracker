@@ -213,7 +213,7 @@ function _renderList(items) {
         d.innerHTML = '<div class="trk-bell-head">Уведомления</div><div class="trk-bell-empty">Нет уведомлений</div>';
         return;
     }
-    var _isAdmin = !!(window.__trkState && window.__trkState.currentUser && window.__trkState.currentUser.role === 'admin');
+    var _isAdmin = !!(window.__trkState && window.__trkState.currentUser && /^(admin|superadmin)$/.test(window.__trkState.currentUser.role));
     var h = '<div class="trk-bell-head">Уведомления'
           + '<button type="button" class="trk-bell-markall" id="trkBellMarkAll">Прочитать все</button>'
           + (_isAdmin ? '<button type="button" class="trk-bell-markall trk-bell-markall--global" id="trkBellMarkAllGlobal" title="Пометить прочитанными у всех пользователей">Сбросить всем</button>' : '')

@@ -833,7 +833,7 @@ def register(app, db, hooks):
         u = _user()
         if not u:
             return None, (jsonify({'success': False, 'error': 'auth'}), 401)
-        if u.get('role') != 'admin':
+        if u.get('role') not in ('admin', 'superadmin'):
             return None, (jsonify({'success': False, 'error': 'Изменять карманы может только администратор'}), 403)
         return u, None
 
@@ -929,7 +929,7 @@ def register(app, db, hooks):
                                   'start': t.get('start_date') or '', 'deadline': t.get('deadline') or '',
                                   'pocket': (t.get('pocket') or '').strip(),
                                   'lead': (emp.get(t.get('lead_employee') or '') or {}).get('name') or ''})
-        return jsonify({'success': True, 'can_edit': u.get('role') == 'admin', 'pockets': pockets,
+        return jsonify({'success': True, 'can_edit': u.get('role') in ('admin', 'superadmin'), 'pockets': pockets,
                         'plans': plans, 'matrices': mats, 'nodir': nodir,
                         'year': year, 'prev_year': prev_year, 'prev_pockets': prev_pockets, 'all_pockets': all_pockets})
 

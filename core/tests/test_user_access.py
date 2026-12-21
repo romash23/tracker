@@ -173,30 +173,30 @@ def test_invalid_active_rejected(env, value):
     assert snapshot(db) == before
 
 
-def test_bootstrap_only_active_admin_self_and_only_once(env):
+def test_any_admin_can_assign_super_and_only_admins_grant_admin_roles(env):
     app, db, client, _ = env
     other = new_user(db, 'admin')
     user = new_user(db)
-    before = snapshot(db)
-    assert post(client, id=other, role='superadmin').status_code == 403
-    assert post(client, username='new_super', role='superadmin', kody='test-only').status_code == 403
-    assert post(impersonate(app, user), id=user, role='superadmin').status_code == 403
-    assert post(client, id=1, role='superadmin', is_active=False).status_code == 403
-    assert snapshot(db) == before
     assert client.get(LIST).json['can_assign_super']
+    assert post(client, id=other, role='superadmin').status_code == 200
+    assert db.user_get(other)['role'] == 'superadmin'
+    created = post(client, username='new_super', role='superadmin', kody='test-only')
+    assert created.status_code == 200 and db.user_get(created.json['id'])['role'] == 'superadmin'
+    # Обычный admin управляет супер-администраторами и может сам стать им и вернуться.
+    assert post(client, id=other, role='admin').status_code == 200
     assert post(client, id=1, role='superadmin').status_code == 200
-    other_client = impersonate(app, other)
-    assert not other_client.get(LIST).json['can_assign_super']
+    assert post(client, id=1, role='admin').status_code == 200
+    assert impersonate(app, other).get(LIST).json['can_assign_super']
     before = snapshot(db)
-    for route in (SAVE, DELETE):
-        response = post(other_client, route, id=1, role='admin')
-        assert response.status_code == 403
-    assert post(other_client, id=other, role='superadmin').status_code == 403
+    user_client = impersonate(app, user)
+    for role in ('admin', 'superadmin'):
+        assert post(user_client, id=user, role=role).status_code == 403
+        assert post(user_client, username='x_' + role, role=role, kody='test-only').status_code == 403
     assert snapshot(db) == before
 
 
 @pytest.mark.parametrize('operation', ['demote', 'disable', 'delete'])
-def test_last_active_super_protected_with_inactive_super(env, operation):
+def test_last_super_may_step_down_but_not_disable_or_delete_self(env, operation):
     app, db, client, _ = env
     assert post(client, id=1, role='superadmin').status_code == 200
     inactive = new_user(db, 'superadmin', active=False)
@@ -206,8 +206,12 @@ def test_last_active_super_protected_with_inactive_super(env, operation):
     else:
         response = post(client, id=1, role='admin' if operation == 'demote' else 'superadmin',
                         is_active=operation != 'disable')
-    assert response.status_code == 400
-    assert snapshot(db) == before
+    if operation == 'demote':
+        # Супер-администратор может сам вернуться в admin: роль остаётся административной.
+        assert response.status_code == 200 and db.user_get(1)['role'] == 'admin'
+    else:
+        assert response.status_code == 400
+        assert snapshot(db) == before
     # An inactive super cannot act as the second active super.
     assert post(impersonate(app, inactive), id=1, role='admin').status_code == 401
 
@@ -435,8 +439,8 @@ def test_concurrent_bootstrap_serialized_under_begin_immediate(env, monkeypatch)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = list(pool.map(promote, (1, other)))
-    assert sorted(statuses) == [200, 403]
-    assert db.query_one("SELECT COUNT(*) AS n FROM users WHERE role='superadmin' AND is_active=1")['n'] == 1
+    assert sorted(statuses) == [200, 200]
+    assert db.query_one("SELECT COUNT(*) AS n FROM users WHERE role='superadmin' AND is_active=1")['n'] == 2
     assert sum(sql == 'BEGIN IMMEDIATE' for sql in traces) >= 2
     for i, sql in enumerate(traces):
         if 'COUNT(*)' in sql and 'users' in sql:

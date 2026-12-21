@@ -1510,7 +1510,7 @@ def register(app, db, hooks):
                      'overdue': overdue, 'hours_month': round(hours_month * 4) / 4},
             'tasks': tasks_out, 'vacations': vacs_out, 'quotas': quotas,
             'default_quota': DEFAULT_QUOTA_DAYS, 'heatmap': heatmap,
-            'is_admin': (u.get('role') == 'admin'), 'year': year,
+            'is_admin': (u.get('role') in ('admin', 'superadmin')), 'year': year,
         }
 
     def _collect_vac_warnings(db, emp_id, vtype, dfrom, dto, exclude_vac_id=None):
@@ -1691,7 +1691,7 @@ def register(app, db, hooks):
     def _mp_import():
         u = _auth_user()
         if not u: return jsonify({'success': False, 'error': 'auth'}), 401
-        if u.get('role') != 'admin': return jsonify({'success': False, 'error': 'forbidden'}), 403
+        if u.get('role') not in ('admin', 'superadmin'): return jsonify({'success': False, 'error': 'forbidden'}), 403
         emp_id = (u.get('employee_id') or '').strip()
         if not emp_id: return jsonify({'success': False, 'error': 'у вашей учётки нет employee_id'}), 400
         file = request.files.get('file')

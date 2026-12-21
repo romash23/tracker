@@ -51,7 +51,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
             {% set _p1 = _parts[0] if _parts else '?' %}
             {% set _p2 = _parts[1] if _parts|length > 1 else '' %}
             {% set _ini = (_p1[:1] + (_p2[:1] if _p2 else _p1[1:2]))|upper %}
-            <button type="button" class="user-chip" id="userChip" aria-haspopup="true" aria-expanded="false" title="{{ _disp }}{% if current_user.role == 'admin' %} · admin{% endif %}">
+            <button type="button" class="user-chip" id="userChip" aria-haspopup="true" aria-expanded="false" title="{{ _disp }}{% if current_user.role in ('admin', 'superadmin') %} · admin{% endif %}">
                 <span class="user-avatar">{{ _ini }}</span>
                 <span class="user-caret">▾</span>
             </button>
@@ -271,7 +271,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
             </div>
             <div class="kp-tools" id="kpTools" aria-label="Таблица карты проверок"></div>
             <span class="kp-tools-gap"></span>
-            {% if current_user and current_user.role == 'admin' %}
+            {% if current_user and current_user.role in ('admin', 'superadmin') %}
             <button class="dict-add-btn" id="mapImportBtn" type="button" title="Загрузить лист «Карта проверок» из banks_by_season.xlsx">📥 Загрузить из таблицы</button>
             {% endif %}
             {% if P.get('action.task.create') %}

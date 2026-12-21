@@ -2532,7 +2532,7 @@ function renderBankStatsPanel(bank){
             notify(anyDraft ? 'Изменений нет' : 'Сначала выберите проверку или нажмите «+ Создать проверку»', anyDraft ? 'info' : 'error');
             return;
         }
-        if (!(window.__trkState && window.__trkState.currentUser && window.__trkState.currentUser.role === 'admin')) { notify('Сохранение доступно только администратору', 'error'); return; }
+        if (!(window.__trkState && window.__trkState.currentUser && /^(admin|superadmin)$/.test(window.__trkState.currentUser.role))) { notify('Сохранение доступно только администратору', 'error'); return; }
         var _rd = [];
         res.items.forEach(function(it){
             var tid = it.payload && it.payload.id;
@@ -4496,7 +4496,7 @@ function renderBankStatsPanel(bank){
             notify(anyDraft ? 'Изменений нет' : 'Сначала выберите проверку или нажмите «+ Создать проверку»', anyDraft ? 'info' : 'error');
             return;
         }
-        if (!(window.__trkState && window.__trkState.currentUser && window.__trkState.currentUser.role === 'admin')) { notify('Сохранение доступно только администратору', 'error'); return; }
+        if (!(window.__trkState && window.__trkState.currentUser && /^(admin|superadmin)$/.test(window.__trkState.currentUser.role))) { notify('Сохранение доступно только администратору', 'error'); return; }
         var _rd = [];
         res.items.forEach(function(it){
             var tid = it.payload && it.payload.id;

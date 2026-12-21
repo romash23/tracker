@@ -338,7 +338,8 @@ def _num(v):
 
 
 def _is_pvr(pk):
-    return ''.join((pk or '').split()).lower() == 'пвр'
+    t = ''.join((pk or '').split()).casefold()
+    return 'пвр' in t or 'pvr' in t
 
 
 _NO_CUR = ('', 'нет', '-', '—', '–')
@@ -830,7 +831,7 @@ def register(app, db, hooks):
                + ': смен статуса ' + str(len(rep['status_changes'])) + ', продлений ' + str(len(rep['extensions']))
                + ', перегрузов ТБ ' + str(len(rep['overloads'])) + ', индекс здоровья ' + str(h.get('index', '—'))
                + '. Статистика → Свод → Недельный срез.')
-        for adm in db.query("SELECT id FROM users WHERE role='admin'"):
+        for adm in db.query("SELECT id FROM users WHERE role IN ('admin','superadmin')"):
             db.exec("INSERT INTO notifications (ts, to_user_id, from_user_id, from_username, kind, task_id, employee_id, message, status, read_at) "
                     "VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (now.strftime('%Y-%m-%d %H:%M:%S'), adm['id'], None, 'Свод', 'weekly_report', '', '', msg, 'new', ''))

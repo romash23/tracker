@@ -1156,7 +1156,7 @@ var KP_COLS = [
 /* короткие подписи в шапке (в «☰ Колонки» и меню столбца — полные): узкий столбец без переносов посреди слова */
 var KP_HYPH = { lead: 'Рук. ТБ', days: 'Длит. этапа', planend: 'План. заверш.', comment: 'Коммент.', fdoc: 'Итог. док.' };
 function kpAllCols() {
-    var isAdm = !!(state.currentUser && state.currentUser.role === 'admin');
+    var isAdm = !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
     return KP_COLS.filter(function(c) { return !c.admin || isAdm; });
 }
 function kpColById(id) { return KP_COLS.find(function(c) { return c.id === id; }) || null; }
@@ -1210,7 +1210,7 @@ function kpApply(tasks) {
 }
 function trkMapTableHtml(tasks) {
     var c = kpCtx();
-    var canDel = hasPerm('action.task.delete') && !!(state.currentUser && state.currentUser.role === 'admin');
+    var canDel = hasPerm('action.task.delete') && !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
     var cols = kpVisCols();
     var h = '<table class="kp-table' + (kp.load && kp.ld ? ' kp-has-ld' : '') + '"><thead><tr>';
     cols.forEach(function(col) {
@@ -2120,6 +2120,12 @@ function _mapImpGo(can, why) {
     b.setAttribute('aria-disabled', can ? 'false' : 'true');
     b.title = can ? 'Записать изменения из файла в трекер' : (why || '');
 }
+/* Карман ПВР: любое название с «ПВР» без учёта регистра и пробелов
+   («ПВР», «ПВР_2027», «ПВР_розн», «Применение ПВР 2026»). То же правило в svod.py и gantt.py. */
+function kpIsPvrPocket(p) {
+    var t = String(p || '').replace(/\s+/g, '').toLowerCase();
+    return t.indexOf('пвр') !== -1 || t.indexOf('pvr') !== -1;
+}
 var MAP_FIELD_LABELS = { task_type: 'направление', pocket: 'карман', curator: 'куратор ЦА', lead_department: 'руководитель', audit_type: 'тип' };
 function _mapImpStatus(msg, kind) {
     var el = $('mapImportStatus'); if (!el) return;
@@ -2621,8 +2627,7 @@ function renderTasksFull() {
             if (kp.direction === 'retail_no_pvr') {
                 if (t.task_type !== 'розничная') return false;
                 // Проверить: карман не ПВР
-                var pocket = String(t.pocket || '').replace(/\s+/g, '').toLowerCase();
-                return pocket !== 'пвр';
+                return !kpIsPvrPocket(t.pocket);
             }
             return true;
         });
@@ -3451,7 +3456,7 @@ on('dayCopyPrevBtn', 'click', function() {
     var me = state.currentUser || {};
     var myEmp = (me.employee_id || '').trim();
     if (myEmp) { _doCopyPrevDay(myEmp); return; }
-    if (me.role === 'admin') {
+    if (/^(admin|superadmin)$/.test(me.role)) {
         var sel = $('copyDayEmpSelect');
         if (sel) {
             sel.innerHTML = '<option value="">— выберите сотрудника —</option>'
@@ -4438,7 +4443,7 @@ function renderTaskStages() {
 }
 
 function openTaskKindChooser() {
-    if (!(state.currentUser && state.currentUser.role === 'admin')) { notify('Создание задач доступно только администратору', 'error'); return; }
+    if (!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role))) { notify('Создание задач доступно только администратору', 'error'); return; }
     var m = $('taskKindModal'); if (!m) return;
     var main = m.querySelector('.task-kind-choices'), sub = $('taskKindOtherBox');
     if (main) main.style.display = 'flex';
@@ -4670,11 +4675,11 @@ function openTaskModal(task, forceKind) {
    иначе — краткая сводка с карандашом. Полное редактирование вне «Планирования» — только админ. */
 window.__trkTaskEditOverride = '';
 function _tsumIsAdmin() {
-    return !!(state.currentUser && state.currentUser.role === 'admin');
+    return !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
 }
 function trkOpenTaskSmart(task) {
     window.__trkTaskEditOverride = '';
-    var _adm = !!(state.currentUser && state.currentUser.role === 'admin');
+    var _adm = !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
     if (!_adm) { if (task && task.id) openTaskSummary(task); else notify('Создание задач доступно только администратору', 'error'); return; }
     if (!task || !task.id || !task.status || task.status === 'planning') { openTaskModal(task); return; }
     openTaskSummary(task);
