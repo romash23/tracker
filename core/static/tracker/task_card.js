@@ -210,7 +210,9 @@ function _fmtTs(ts) {
 function _renderList(items) {
     var d = _ensureDrop();
     if (!items.length) {
-        d.innerHTML = '<div class="trk-bell-head">Уведомления</div><div class="trk-bell-empty">Нет уведомлений</div>';
+        d.innerHTML = '<div class="trk-bell-head">Уведомления</div><div class="trk-bell-empty">Нет уведомлений</div>'
+            + '<div class="trk-bell-remind" id="trkBellRemind"></div>';
+        _paintReminders();
         return;
     }
     var _isAdmin = !!(window.__trkState && window.__trkState.currentUser && /^(admin|superadmin)$/.test(window.__trkState.currentUser.role));
@@ -254,7 +256,7 @@ function _renderList(items) {
           +   '</div>'
           + '</div>';
     });
-    d.innerHTML = h;
+    d.innerHTML = h + '<div class="trk-bell-remind" id="trkBellRemind"></div>';
 
     d.querySelectorAll('.trk-bell-item').forEach(function(el) {
         var nid = parseInt(el.getAttribute('data-nid'), 10);
@@ -310,6 +312,15 @@ function _renderList(items) {
             }
         }).catch(function(){});
     });
+    _paintReminders();
+}
+
+/* Reminders plugin shares this dropdown: it fills only #trkBellRemind, so a reminders
+   refresh never replaces the notifications list (and vice versa). */
+function _paintReminders() {
+    if (typeof window.__trkRemindRender === 'function') {
+        try { window.__trkRemindRender(); } catch (e) { console.error('[bell-remind]', e); }
+    }
 }
 
 function refresh() {

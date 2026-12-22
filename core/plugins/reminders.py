@@ -1,5 +1,5 @@
 """plugins/reminders.py — Умные напоминания."""
-__version__ = '2.0'
+__version__ = '2.1'
 __description__ = 'Напоминания по проверкам: дедлайн в ближайшие 7 дней, этапы закончились без смены статуса, начало прошло в «Планировании»'
 
 from datetime import date, timedelta
@@ -44,16 +44,27 @@ function toggleDrop() {
 function _esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
 function render(items) {
     var cnt = document.getElementById('trkBellCnt');
-    var drop = document.getElementById('trkBellDrop');
     var b = document.getElementById('trkBell');
     var n = items.length;
+    window.__trkRemindItems = items;
     if (cnt) cnt.textContent = n ? String(n) : '';
     if (b) b.classList.toggle('active', n > 0);
+    paint();
+}
+// The notifications bell (task_card.js) owns #trkBellDrop and keeps a #trkBellRemind section for us.
+// Reminders paint only that section; without the notifications bell they fall back to the whole dropdown.
+function paint() {
+    var items = window.__trkRemindItems || [];
+    var host = document.getElementById('trkBellRemind');
+    if (host) { host.innerHTML = items.length ? listHtml(items) : ''; return; }
+    if (window.__trkBellV120) return;
+    var drop = document.getElementById('trkBellDrop');
     if (!drop) return;
-    if (!n) {
-        drop.innerHTML = '<div class="trk-bell-empty">Напоминаний нет 👍</div>';
-        return;
-    }
+    drop.innerHTML = items.length ? listHtml(items) : '<div class="trk-bell-empty">Напоминаний нет 👍</div>';
+}
+window.__trkRemindRender = paint;
+function listHtml(items) {
+    var n = items.length;
     var html = '<div class="trk-bell-head">Напоминания (' + n + ')</div>';
     items.forEach(function(it){
         var cls = (it.kind === 'overdue' || it.kind === 'stale') ? 'trk-bell-item-overdue' : (it.kind === 'tomorrow' ? 'trk-bell-item-tomorrow' : 'trk-bell-item-today');
@@ -64,7 +75,7 @@ function render(items) {
         html += '<div class="trk-bell-meta">' + _esc(it.label) + '</div></div>';
         html += '</div>';
     });
-    drop.innerHTML = html;
+    return html;
 }
 function load() {
     var csrf = window.REESTR_CSRF || '';
@@ -158,6 +169,16 @@ def register(app, db, hooks):
             u = None
         if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
+        # Reminders are about status updates, which only admins can make: admin/superadmin see all audits,
+        # a user sees only audits he works on (assignee or lead employee), a guest or an unlinked user none.
+        role = (u.get('role') or '').strip()
+        me = str(u.get('employee_id') or '').strip()
+        if role in ('admin', 'superadmin'):
+            scope = 'all'
+        elif role != 'guest' and me:
+            scope = 'own'
+        else:
+            return jsonify({'success': True, 'items': [], 'scope': 'none'})
         data = db.load_all()
         today_d = date.today()
         today = today_d.strftime('%Y-%m-%d')
@@ -165,6 +186,9 @@ def register(app, db, hooks):
         items = []
         for t in data.get('tasks', []):
             if (t.get('task_kind') or 'audit') != 'audit':
+                continue
+            if scope == 'own' and me not in [str(x) for x in (t.get('assignees') or [])] \
+                    and str(t.get('lead_employee') or '') != me:
                 continue
             st = t.get('status') or ''
             if st not in ('planning', 'approved', 'active'):
@@ -185,7 +209,7 @@ def register(app, db, hooks):
                                   label='Начало ' + sd[8:10] + '.' + sd[5:7] + ' прошло, проверка всё ещё в «Планировании»'))
 
         items.sort(key=lambda x: (({'overdue': 0, 'stale': 1, 'today': 2, 'tomorrow': 3}).get(x['kind'], 4), x.get('deadline') or ''))
-        return jsonify({'success': True, 'items': items[:20]})
+        return jsonify({'success': True, 'items': items[:20], 'scope': scope})
 
     def on_startup(**ctx):
         print('[reminders] готов — колокольчик в шапке, клик ведёт к записи')

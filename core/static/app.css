@@ -11895,3 +11895,9 @@ body.trk-theme-light #kpLdSumModal {
     font-size: 0.875rem; line-height: 1.45; font-style: normal;
     color: var(--trk-filter-color, inherit); opacity: 1;
 }
+
+/* PATCH tab-access: нет ни одной доступной вкладки */
+#panel-noaccess .trk-noaccess{max-width:560px;margin:64px auto;padding:24px 28px;border:1px dashed var(--trk-card-border,#cbd5e1);border-radius:12px;background:var(--trk-card-bg,#fff);color:var(--trk-text,#1f2937);font-size:15px;line-height:1.5;text-align:center}
+
+/* PATCH bell-remind: reminders section under the notifications list in the same dropdown */
+.trk-bell-remind:not(:empty) { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--trk-card-border); }

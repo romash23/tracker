@@ -241,3 +241,8 @@ python recover_admin.py --db /path/to/existing.db --username LOGIN
 ## Карман ПВР
 
 Карман считается ПВР, если в названии без пробелов и без учёта регистра встречается «ПВР» (или `pvr`): «ПВР», «ПВР_2027», «ПВР_розн», «Применение ПВР 2026». Одно правило в `plugins/svod.py` (`_is_pvr`), `plugins/gantt.py` (`_is_pvr`, `ggIsPvrPocket`) и `static/tracker/core.js` (`kpIsPvrPocket`). «Розничное с ПВР» = всё розничное направление, «Розничное без ПВР» = розничное минус такие карманы.
+
+## Доступ к вкладкам
+
+- Каждая вкладка трекера управляется своей галочкой группы «Вкладки» (`auth.PERMISSION_GROUPS`): `tab.tasks`, `plugin.gantt.use`, `tab.calendar`, `tab.heatmap`, `tab.vacations` («🌞 Сотрудники: отсутствия»), `tab.dicts`, `tab.stats`, `tab.summary`, `tab.rating` («🏆 Рейтинг и загрузка ТБ»), `tab.updater`, `tab.settings`. `tab.vacations` и `tab.rating` входят в `DEFAULT_USER_PERMISSIONS`: у пользователей без явной настройки видимость прежняя.
+- `app._first_available_tab` учитывает rating/vacations; без единой разрешённой вкладки возвращает `noaccess` (панель «Нет доступных вкладок» вместо пустой страницы).

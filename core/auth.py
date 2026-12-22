@@ -18,9 +18,11 @@ PERMISSION_GROUPS = [
             ('plugin.gantt.use', '📊 Текущая загрузка (Нагрузка по ТБ, Проверки)'),
             ('tab.calendar',     '🗓️ Планирование проверок'),
             ('tab.heatmap',      '🔥 Сотрудники: тепловая карта нагрузки'),
+            ('tab.vacations',    '🌞 Сотрудники: отсутствия'),
             ('tab.dicts',        '⚙️ Сотрудники: справочники'),
             ('tab.stats',        '📈 Статистика (меню)'),
             ('tab.summary',      '📊 Статистика: Свод'),
+            ('tab.rating',       '🏆 Рейтинг и загрузка ТБ'),
             ('tab.updater',      '⬆ Обновления (просмотр)'),
             ('tab.settings',     '🛠 Админ-панель'),
         ],
@@ -81,6 +83,9 @@ for grp in PERMISSION_GROUPS:
 
 DEFAULT_USER_PERMISSIONS = {
     'tab.calendar',
+    # вкладки, которые раньше были видны всем без права: по умолчанию остаются видны
+    'tab.vacations',
+    'tab.rating',
     'tab.updater',
     'block.calendar.other_employees',
     'action.log.create',

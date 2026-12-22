@@ -1585,11 +1585,14 @@ def create_app():
 
     def _first_available_tab():
         u = current_user(db)
+        loaded = {p.get('name') for p in (app.config.get('LOADED_PLUGINS') or [])}
         for k in ('tab.tasks', 'tab.calendar', 'tab.heatmap', 'tab.summary',
-                  'tab.stats', 'tab.dicts'):
+                  'tab.stats', 'tab.dicts', 'tab.rating', 'tab.vacations'):
+            if k == 'tab.rating' and 'rating' not in loaded:
+                continue
             if user_has(db, u, k):
                 return k.split('.', 1)[1]
-        return 'tasks'
+        return 'noaccess'
 
     @app.route('/login', methods=['GET', 'POST'])
     def login_page():

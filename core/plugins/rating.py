@@ -2514,8 +2514,9 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/load/history', methods=['GET'])
     def _rating_load_history():
-        if not _user():
-            return jsonify({'success': False, 'error': 'auth'}), 401
+        _u, err = _viewer()
+        if err:
+            return err
         out = []
         for r in db.query('SELECT id, ts, username, user_name, reason, data FROM rating_load_versions ORDER BY id DESC LIMIT 300'):
             try:
@@ -2531,8 +2532,9 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/load/history/<int:vid>', methods=['GET'])
     def _rating_load_version(vid):
-        if not _user():
-            return jsonify({'success': False, 'error': 'auth'}), 401
+        _u, err = _viewer()
+        if err:
+            return err
         r = db.query_one('SELECT id, ts, username, user_name, reason, data FROM rating_load_versions WHERE id=?', (vid,))
         if not r:
             return jsonify({'success': False, 'error': 'Версия не найдена'}), 404
@@ -2564,6 +2566,18 @@ def register(app, db, hooks):
             return current_user(db)
         except Exception:
             return None
+
+    _NO_TAB = 'Нет доступа к вкладке «Рейтинг и загрузка ТБ»'
+
+    def _viewer():
+        """Вход + право tab.rating (у admin/superadmin всегда есть)."""
+        u = _user()
+        if not u:
+            return None, (jsonify({'success': False, 'error': 'auth'}), 401)
+        from auth import user_has
+        if not user_has(db, u, 'tab.rating'):
+            return None, (jsonify({'success': False, 'error': _NO_TAB}), 403)
+        return u, None
 
     def _admin(msg):
         u = _user()
@@ -2630,9 +2644,9 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/data', methods=['GET'])
     def _rating_data():
-        u = _user()
-        if not u:
-            return jsonify({'success': False, 'error': 'auth'}), 401
+        u, err = _viewer()
+        if err:
+            return err
         out = {'success': True, 'can_upload': u.get('role') in ('admin', 'superadmin'), 
                'can_edit': u.get('role') in ('admin', 'superadmin')}
         stt0 = None
@@ -2884,9 +2898,9 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/export', methods=['GET'])
     def _rating_export():
-        u = _user()
-        if not u:
-            return jsonify({'success': False, 'error': 'auth'}), 401
+        u, err = _viewer()
+        if err:
+            return err
         parts = [p for p in PARTS if p in (request.args.get('parts') or '').split(',')]
         if not parts:
             return jsonify({'success': False, 'error': 'Выберите, что выгрузить'}), 400

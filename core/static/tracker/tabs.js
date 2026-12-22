@@ -21,6 +21,8 @@ function buildGanttTab(){
                  || tabs.querySelector('.tracker-tab[data-tab="calendar"]')
                  || statsTab;
     var perms = window.REESTR_PERMS || {};
+    /* право на вкладку проверяем напрямую: реестр плагина к этому моменту может быть ещё не загружен */
+    if (perms['plugin.gantt.use'] === false) return;
     /* право плагина: если задано в реестре — уважаем; иначе показываем */
     var reg = (window.__trkPluginRegistry || []).filter(function(p){ return p.id === 'gantt'; })[0];
     if (reg && reg.perm && perms[reg.perm] === false) return;
@@ -686,7 +688,9 @@ setTimeout(buildGanttTab, 1500);
   };
   var selEmp = null, selType = 'vacation', selYear = new Date().getFullYear(), bankStatsYear = new Date().getFullYear(), bankStatsBankId = '';
   function st(){ return window.__trkState || {departments:[], employees:[]}; }
+  function vacAllowed(){ return (window.REESTR_PERMS || {})['tab.vacations'] !== false; }
   function ensureTab(){
+    if (!vacAllowed()) return;
     var tabs = document.querySelector('.tracker-tabs');
     if (!tabs) return;
     var oldBtn = tabs.querySelector('.tracker-tab[data-tab="vacations"]');
@@ -717,6 +721,7 @@ setTimeout(buildGanttTab, 1500);
     }
   }
   function activate(){
+    if (!vacAllowed()) return;
     ensureTab();
     document.querySelectorAll('.tracker-tab').forEach(function(t){ t.classList.toggle('active', t.id==='employeesTabBtn'); });
     document.querySelectorAll('#employeesTabDropdown [data-target-tab]').forEach(function(t){ t.classList.toggle('active', t.getAttribute('data-target-tab')==='vacations'); });
@@ -732,6 +737,21 @@ setTimeout(buildGanttTab, 1500);
     }
   }
   window.__trkVacTabV3Activate = activate;
+  /* «Отсутствия» — единственная доступная вкладка: панель строится JS, открыть её сразу */
+  /* Состояние (__trkState) грузится асинхронно: панель показываем сразу,
+     а список банков перерисовываем, когда придут справочники. */
+  if (window.TRK_ACTIVE_TAB === 'vacations') setTimeout(function(){
+    try { activate(); } catch(e){}
+    var tries = 0;
+    (function waitState(){
+      if (Object.keys(st().departments || {}).length) {
+        var p = document.getElementById('panel-vacations');
+        if (p && p.classList.contains('active')) { try { renderBanks(); } catch(e){} }
+        return;
+      }
+      if (++tries < 100) setTimeout(waitState, 150);
+    })();
+  }, 0);
 
 function renderBanks(){
   var sb = document.getElementById('vacBanksList'); if(!sb) return;
