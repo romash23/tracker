@@ -907,6 +907,17 @@ def _finish_approval_write(tx, actor, version, old_points):
             (version + 1, _now(), (actor or {}).get('username', '')))
 
 
+def _decision_message(decision, labels, reason=''):
+    """One notification per author: a bulk decision must not flood the bell."""
+    labels = [str(x or 'запись') for x in labels]
+    tail = ('. Причина: ' + reason) if decision == 'reject' else ''
+    if len(labels) == 1:
+        return ('Ваша запись согласована: ' if decision == 'approve' else 'Ваша запись отклонена: ') + labels[0] + tail
+    shown = ', '.join(labels[:3]) + (' и ещё %d' % (len(labels) - 3) if len(labels) > 3 else '')
+    head = ('Согласовано' if decision == 'approve' else 'Отклонено') + ' ваших записей: %d' % len(labels)
+    return head + tail + ' (' + shown + ')'
+
+
 def _decide_project_approvals(db, actor, body):
     ids = body.get('ids')
     if not isinstance(ids, list) or not ids or any(isinstance(x, bool) for x in ids):
@@ -935,7 +946,9 @@ def _decide_project_approvals(db, actor, body):
                 raise EditConflict()
             records.append(rec)
         old_points = set(_points(*_tx_projects(tx), _bank_list(tx))[0])
-        for rec in records:
+        by_author = {}
+        # Порядок как в таблице (row_pos), а не как прислал клиент: очередь в UI идёт от новых к старым.
+        for rec in sorted(records, key=lambda r: (r['row_pos'], r['id'])):
             rp, aid = rec['row_pos'], rec['id']
             if decision == 'approve':
                 after = _jload(rec['after_json'])
@@ -955,12 +968,14 @@ def _decide_project_approvals(db, actor, body):
                      actor.get('display_name') or actor.get('username') or '', _now(),
                      reason if decision == 'reject' else '', aid))
             if rec['author_id']:
-                _notify_approval(tx, [rec['author_id']], actor, 'rating_' + ('approved' if decision == 'approve' else 'rejected'),
-                                 ('Ваша запись согласована: ' if decision == 'approve' else 'Ваша запись отклонена: ') + rec['label'] + ('. Причина: ' + reason if decision == 'reject' else ''))
+                by_author.setdefault(rec['author_id'], []).append(rec['label'])
+        for author_id, labels in by_author.items():
+            _notify_approval(tx, [author_id], actor, 'rating_' + ('approved' if decision == 'approve' else 'rejected'),
+                             _decision_message(decision, labels, reason))
         _finish_approval_write(tx, actor, version, old_points)
         _approval_audit(tx, actor, decision, {'ids': ids, 'reason': reason, 'records': [{'id': r['id'], 'author_id': r['author_id'], 'before': _jload(r['before_json']), 'after': _jload(r['after_json'])} for r in records]})
     _CACHE.update(key=None, data=None)
-    return {'success': True, 'decision': decision, 'done': ids, 'version': str(version + 1)}
+    return {'success': True, 'decision': decision, 'done': ids, 'count': len(ids), 'version': str(version + 1)}
 
 
 def _resubmit_project_approval(db, actor, body):
@@ -1110,7 +1125,7 @@ def _approvals_payload(db, u):
                'decided_at': _fmt_ts(r['decided_at'] or '')}
         own = str(r['author_id']) == str((u or {}).get('id'))
         if r['status'] == 'pending':
-            if role == 'superadmin':
+            if role in ('admin', 'superadmin'):
                 pending.append(rec)
             by_row.setdefault(str(r['row_pos']), rec)
         elif r['status'] == 'rejected' and own:
@@ -2519,6 +2534,17 @@ def register(app, db, hooks):
             return jsonify({'success': False, 'error': 'Недоступно'}), 403
         return jsonify({'success': True, **_approvals_payload(db, u)})
 
+    @app.route('/api/plugins/rating/approvals/summary', methods=['GET'])
+    def _rating_approvals_summary():
+        # Lightweight COUNT for the start-up badge: no rows, diffs or snapshots.
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') not in ('admin', 'superadmin'):
+            return jsonify({'success': False, 'error': 'Недоступно'}), 403
+        row = db.query_one("SELECT COUNT(*) AS n FROM rating_approvals WHERE kind='projects' AND status='pending'")
+        return jsonify({'success': True, 'count': int(row['n'] or 0) if row else 0, 'can_approve': u.get('role') == 'superadmin'})
+
     def _approval_route(operation, superadmin=False):
         u = _user()
         if not u:
@@ -3486,33 +3512,80 @@ function renderProjTools(){
 }
 (function(){var el=document.createElement('style');el.textContent=`
 #rpAprModal{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(0,0,0,.5);color:var(--trk-text)}
-#rpAprModal[hidden]{display:none!important}#rpAprModal .rp-apr-dlg{box-sizing:border-box;width:min(720px,100%);max-height:calc(100dvh - 32px);overflow:auto;background:var(--trk-modal-bg,var(--trk-card-bg));color:var(--trk-text);border:1px solid var(--trk-card-border);border-radius:14px;padding:20px;overflow-wrap:anywhere}
+#rpAprModal[hidden]{display:none!important}
+.tracker-tab .rating-approval-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;margin-left:6px;padding:0 6px;box-sizing:border-box;border-radius:9px;background:#d97706;color:#fff;font-size:11px;font-weight:700;line-height:1}.tracker-tab .rating-approval-badge[hidden]{display:none}
+#rpAprModal .rp-apr-head{position:sticky;top:-20px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:-20px -20px 12px;padding:16px 20px 12px;background:var(--trk-modal-bg,var(--trk-card-bg));border-bottom:1px solid var(--trk-card-border)}#rpAprModal .rp-apr-head h3{margin:0}
+#rpAprBar[hidden]{display:none!important}#rpAprModal .rt-tbtn.rp-apr-allbtn,#rpAprBar .rt-tbtn.rp-apr-allbtn{border-color:var(--trk-accent);color:var(--trk-accent);font-weight:700}#rpAprModal .rp-apr-warn{color:#b45309;font-weight:600}#rpAprModal .rp-apr-note{font-size:13px}#rpAprModal .rp-apr-dlg{box-sizing:border-box;width:min(720px,100%);max-height:calc(100dvh - 32px);overflow:auto;background:var(--trk-modal-bg,var(--trk-card-bg));color:var(--trk-text);border:1px solid var(--trk-card-border);border-radius:14px;padding:20px;overflow-wrap:anywhere}
 #rpAprModal .rt-tbtn{font:inherit;font-size:13px;padding:7px 10px;border:1px solid var(--trk-input-border);background:var(--trk-input-bg);color:var(--trk-text);border-radius:8px;cursor:pointer}#rpAprModal .rt-tbtn:disabled{opacity:.5;cursor:wait}
 #rpAprModal .rp-apr-field{display:flex;flex-direction:column;gap:4px;margin:8px 0}#rpAprModal input,#rpAprModal textarea{box-sizing:border-box;width:100%;min-height:34px;background:var(--trk-input-bg);color:var(--trk-text);border:1px solid var(--trk-input-border);border-radius:6px;padding:6px;font:inherit}#rpAprModal textarea{min-height:90px}
 #rpAprModal .rp-apr-act,#rpAprModal .rp-apr-foot,#rpAprBar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.rp-apr-approved{color:var(--trk-accent);font-size:11px;font-weight:600}#rpAprModal .hd{color:var(--trk-text);font-size:13px;opacity:1}#rpAprModal .rp-apr-diff{font-size:14px;line-height:1.5}#rpAprModal [data-apr-ok]{border-color:var(--trk-accent);font-weight:700}#rpAprModal [data-apr-no]{font-weight:600}
 `;document.head.appendChild(el);})();
 var aprBusy = false, aprFocus = null;
+function aprPlural(n){var m10=n%10,m100=n%100;if(m10===1&&m100!==11)return 'запись';if(m10>=2&&m10<=4&&(m100<10||m100>=20))return 'записи';return 'записей';}
+function aprSetTabBadge(n,canApprove){
+    var tab = document.querySelector('.tracker-tab[data-tab="rating"]'); if (!tab) return;
+    var badge = tab.querySelector('.rating-approval-badge');
+    if (!badge) { badge = document.createElement('span'); badge.className = 'rating-approval-badge'; tab.appendChild(badge); }
+    var show = !!(canApprove && n > 0);
+    badge.textContent = show ? String(n) : '';
+    badge.hidden = !show;
+    if (show) { badge.title = n + ' ' + aprPlural(n) + ' ждут согласования'; tab.setAttribute('data-apr-pending', String(n)); }
+    else { badge.removeAttribute('title'); tab.removeAttribute('data-apr-pending'); }
+}
 function syncAprBar(){
-    var b = byId('rpAprBar'); if (!b) return;
     var a = aprData(), n = a.count || 0;
-    b.innerHTML = '<button type="button" class="rp-apr-count" id="rpAprCount">⏳ ' + n + ' на согласовании</button>' +
+    if (st.data && st.data.approvals) aprSetTabBadge(n, a.can_approve);
+    var b = byId('rpAprBar'); if (!b) return;
+    b.innerHTML = '<button type="button" class="rp-apr-count" id="rpAprCount" title="Открыть список записей на согласовании">⏳ ' + n + ' на согласовании</button>' +
+      (a.can_approve && n ? '<button type="button" class="rt-tbtn rp-apr-allbtn" id="rpAprAllBar" data-apr-all="1">✓ Согласовать все (' + n + ')</button>' : '') +
       (a.rejected || []).map(function(x){ return '<button type="button" class="rt-tbtn" data-apr-draft="' + x.id + '">✎ Черновик: ' + esc(x.label || 'запись') + '</button>'; }).join('');
     b.hidden = !(st.data && st.data.can_edit);
-    var tab = document.querySelector('.tracker-tab[data-tab="rating"]');
-    if(tab){var badge=tab.querySelector('.rating-approval-badge');if(!badge){badge=document.createElement('span');badge.className='rating-approval-badge';tab.appendChild(badge);}badge.textContent=a.can_approve && n ? ' · '+n : '';}
 }
 function aprModalHtml(){
-    var list = aprData().pending || [];
-    var h = '<div class="rp-apr-dlg"><h3 id="rpAprTitle">Записи на согласовании (' + list.length + ')</h3>';
-    if(!list.length) h += '<p>Нет записей, ожидающих согласования.</p>';
+    var a = aprData(), list = a.pending || [], can = !!a.can_approve;
+    var h = '<div class="rp-apr-dlg"><div class="rp-apr-head"><h3 id="rpAprTitle">Записи на согласовании (' + list.length + ')</h3>' +
+        (can && list.length ? '<button class="rt-tbtn rp-apr-allbtn" type="button" id="rpAprAllTop" data-apr-all="1">✓ Согласовать все (' + list.length + ')</button>' : '') + '</div>';
+    if (!list.length) h += '<p>Нет записей, ожидающих согласования.</p>';
+    else if (!can) h += '<p class="rp-apr-note">Записи согласует супер-администратор. Каждая согласованная запись сразу становится видна пользователям и гостям.</p>';
     list.forEach(function(x){
       h += '<article class="rp-apr-item" data-apr-item="'+x.id+'"><div class="hd">'+esc(x.author || 'Система')+' · '+esc(x.ts)+' · '+(x.action==='delete'?'удаление':x.action==='add'?'новая запись':'изменение')+'</div><div class="lbl">'+esc(x.label)+'</div>';
       (x.changes || []).forEach(function(c){h+='<div class="rp-apr-diff"><b>'+esc(c.col)+':</b> '+esc(c.old==null?'не было':String(c.old))+' → '+esc(c.new==null?'—':String(c.new))+'</div>';});
-      h += '<div class="rp-apr-act"><button class="rt-tbtn" type="button" data-apr-ok="'+x.id+'">✓ Согласовать</button><button class="rt-tbtn" type="button" data-apr-no="'+x.id+'">✕ Отклонить</button></div></article>';
+      if (can) h += '<div class="rp-apr-act"><button class="rt-tbtn" type="button" data-apr-ok="'+x.id+'">✓ Согласовать</button><button class="rt-tbtn" type="button" data-apr-no="'+x.id+'">✕ Отклонить</button></div>';
+      h += '</article>';
     });
-    if(list.length)h+='<button class="rt-tbtn" type="button" data-apr-all="1">Согласовать все показанные</button>';
     return h+'<div class="rp-apr-foot"><button class="rt-tbtn" type="button" data-apr-close="1">Закрыть</button></div></div>';
 }
+function aprCap(t){ return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
+function aprAllIds(){ return (aprData().pending || []).map(function(x){ return x.id; }); }
+function aprAskAll(){
+    var list = aprData().pending || [];
+    if (!list.length || !aprData().can_approve) return;
+    var add = 0, edit = 0, del = 0, parts = [];
+    list.forEach(function(x){ if (x.action === 'add') add++; else if (x.action === 'delete') del++; else edit++; });
+    if (add) parts.push('новых записей: ' + add); if (edit) parts.push('изменений: ' + edit); if (del) parts.push('удалений: ' + del);
+    aprShow('<div class="rp-apr-dlg" id="rpAprAllDlg"><h3 id="rpAprTitle">Согласовать все записи (' + list.length + ')?</h3>' +
+      '<p class="rp-apr-sum">' + esc(aprCap(parts.join(', '))) + '.</p>' +
+      '<p>Каждая запись станет видна пользователям и гостям и войдёт в квартальный и итоговый рейтинг. Авторы получат по одному уведомлению.</p>' +
+      (del ? '<p class="rp-apr-warn">Согласованные удаления уберут записи из публичной таблицы.</p>' : '') +
+      '<div class="rp-apr-foot"><button type="button" class="rt-tbtn rp-apr-allbtn" id="rpAprAllGo" data-apr-all-go="1">✓ Согласовать все (' + list.length + ')</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>');
+}
+function aprBootSummary(){
+    var ts = window.__trkState, u = ts && ts.currentUser;
+    if (!u) return false;
+    if (u.role !== 'superadmin' || document.hidden) return true;
+    fetch('/api/plugins/rating/approvals/summary', {cache: 'no-store', credentials: 'same-origin'})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){
+        if (!j || !j.success) return;
+        aprSetTabBadge(j.count || 0, j.can_approve);
+        if (!j.count) return;
+        var key = 'rpAprNotice:' + (u.id || u.username || '');
+        try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch (e) {}
+        if (window.trkNotify) window.trkNotify('⏳ На согласовании ' + j.count + ' ' + aprPlural(j.count) + ' рейтинга. Откройте вкладку «Рейтинг и загрузка ТБ».', 'info');
+      }).catch(function(){});
+    return true;
+}
+(function(){ var tries = 0, t = setInterval(function(){ tries++; if (aprBootSummary() || tries > 120) { clearInterval(t); setInterval(aprBootSummary, 60000); } }, 500); })();
 function aprShow(html){
  var m=byId('rpAprModal');if(!m){m=document.createElement('div');m.id='rpAprModal';m.className='rp-apr-modal rt-portal';document.body.appendChild(m);}
  var panel=byId('panel-rating');if(panel){var cs=getComputedStyle(panel);['--trk-text','--trk-meta','--trk-card-bg','--trk-modal-bg','--trk-card-border','--trk-input-bg','--trk-input-border','--trk-accent','--trk-hover-row'].forEach(function(k){m.style.setProperty(k,cs.getPropertyValue(k));});}
@@ -3522,14 +3595,18 @@ function aprShow(html){
 }
 function openAprModal(){aprShow(aprModalHtml());}
 function closeAprModal(){if(aprBusy)return;var m=byId('rpAprModal');if(m){m.hidden=true;m.style.display='none';m.innerHTML='';}if(aprFocus && aprFocus.isConnected)aprFocus.focus();}
-function aprSetBusy(on){aprBusy=on;document.querySelectorAll('#rpAprModal button,#rpAprModal input,#rpAprModal textarea,[data-apr-ok],[data-apr-no],[data-apr-retry]').forEach(function(e){e.disabled=on;});var m=byId('rpAprModal');if(m)m.setAttribute('aria-busy',String(on));}
+function aprSetBusy(on){aprBusy=on;document.querySelectorAll('#rpAprModal button,#rpAprModal input,#rpAprModal textarea,[data-apr-ok],[data-apr-no],[data-apr-retry],[data-apr-all]').forEach(function(e){e.disabled=on;});var m=byId('rpAprModal');if(m)m.setAttribute('aria-busy',String(on));}
 function aprWrite(url,body){
  if(aprBusy)return;body.version=st.version;aprSetBusy(true);
  return window.trkApiJson('/api/plugins/rating/approvals/'+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),label:'Согласование'})
  .then(function(r){if(!r.success)throw new Error(r.error || 'Ошибка');aprSetBusy(false);closeAprModal();load(true);return r;})
- .catch(function(e){aprSetBusy(false);if(window.trkNotify)window.trkNotify(e.message || String(e),'error');});
+ .catch(function(e){aprSetBusy(false);var msg=e.message || String(e);if(window.trkNotify)window.trkNotify(msg,'error');if(/HTTP 409/.test(msg)){closeAprModal();load(true);}});
 }
-function aprDecide(ids,decision,reason){return aprWrite('decide',{ids:ids,decision:decision,reason:reason || ''});}
+function aprDecide(ids,decision,reason){
+ var p=aprWrite('decide',{ids:ids,decision:decision,reason:reason || ''});
+ if(p && ids.length>1)p.then(function(r){if(r && r.success && window.trkNotify)window.trkNotify('✅ '+(decision==='approve'?'Согласовано':'Отклонено')+' записей: '+(r.count || ids.length),'success');});
+ return p;
+}
 function aprAskReject(ids){
  aprShow('<div class="rp-apr-dlg"><h3 id="rpAprTitle">Отклонить запись</h3><p>Публично останется последняя согласованная версия. Правка сохранится черновиком автора.</p><label for="rpAprReason">Причина (обязательно)</label><textarea class="rp-apr-reason" id="rpAprReason" maxlength="2000"></textarea><div class="rp-apr-foot"><button type="button" class="rt-tbtn" id="rpAprRejectGo">Отклонить</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>');
  byId('rpAprRejectGo').onclick=function(){var reason=byId('rpAprReason').value.trim();if(!reason){byId('rpAprReason').focus();return;}aprDecide(ids,'reject',reason);};
@@ -3558,7 +3635,9 @@ document.addEventListener('click', function(e){
     var nob = t.closest('[data-apr-no]');
     if (nob) { aprAskReject([+nob.getAttribute('data-apr-no')]); return; }
     var all = t.closest('[data-apr-all]');
-    if (all) { var ids = (aprData().pending || []).map(function(x){ return x.id; }); if (ids.length) aprDecide(ids, 'approve'); return; }
+    var allGo = t.closest('[data-apr-all-go]');
+    if (allGo) { var ids = aprAllIds(); if (ids.length) aprDecide(ids, 'approve'); return; }
+    if (all) { aprAskAll(); return; }
     var retry = t.closest('[data-apr-retry]');
     if (retry) { aprResubmit(retry.getAttribute('data-apr-retry')); return; }
 });
