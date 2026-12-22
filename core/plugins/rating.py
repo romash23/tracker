@@ -84,7 +84,7 @@ from pathlib import Path
 
 from flask import request, jsonify
 from rating_values import (normalize_project_value, normalize_project_rows,
-                           project_choices, validate_project_choice)
+                           project_choices, project_field, validate_project_choice)
 
 SHEET_NAME = 'Рейтинг QlikSense'
 LOAD_SHEET = 'Вовлечённость и загрузка ТБ.ПР'
@@ -398,13 +398,34 @@ def _coef(staff):
     return {b: 1.0 / math.exp(v / mx) for b, v in staff.items() if isinstance(v, (int, float))}
 
 
-def _points(columns, rows, banks):
+DIRECTIONS = ('corp', 'retail')
+_DIR_OWN = {'corp': 'К', 'retail': 'Р'}
+
+
+def _dir_share(value, direction):
+    """v1.21: доля строки «Таблицы текущих проектов» в направлении фильтра. «К» — 100 % корпоративное,
+    «Р» — 100 % розничное; пусто, «-», «К/Р» и любое другое значение — по 50 % в каждое направление.
+    Без фильтра (direction='all' или неизвестное значение) строка учитывается целиком."""
+    if direction not in DIRECTIONS:
+        return 1.0
+    v = normalize_project_value('Направление', value) if isinstance(value, str) else None
+    v = v.strip() if isinstance(v, str) else ''
+    if v in ('К', 'Р'):
+        return 1.0 if v == _DIR_OWN[direction] else 0.0
+    return 0.5
+
+
+def _points(columns, rows, banks, direction='all'):
     """Сумма баллов по кварталам из таблицы проектов: {ключ квартала: {'name', 'projects', 'banks': {банк: сумма}}}.
-    Столбец квартала — «Квартал», столбцы баллов — с названием ТБ. Нечисловые значения («-») не считаются."""
+    Столбец квартала — «Квартал», столбцы баллов — с названием ТБ. Нечисловые значения («-») не считаются.
+    direction='corp'|'retail': баллы строки умножаются на её долю в направлении (_dir_share); строка с ненулевой
+    долей считается целым проектом направления. Квартал, где есть только строки другого направления, остаётся
+    в результате с 0 проектов и 0 баллов (а не «квартал без проектов» с итогом из файла)."""
     norms = [_norm(c) for c in columns]
     if 'квартал' not in norms:
         return {}, 'В таблице текущих проектов нет столбца «Квартал»'
     qi = norms.index('квартал')
+    di = next((i for i, c in enumerate(columns) if project_field(c) == 'direction'), None)
     bcols = [(norms.index(_norm(b)), b) for b in banks if _norm(b) in norms]
     out = {}
     for r in rows:
@@ -415,11 +436,14 @@ def _points(columns, rows, banks):
         e = out.get(k)
         if e is None:
             e = out[k] = {'name': str(q).strip(), 'projects': 0, 'banks': {b: 0.0 for _, b in bcols}}
+        share = _dir_share(r[di] if di is not None and di < len(r) else None, direction)
+        if share <= 0:
+            continue
         e['projects'] += 1
         for j, b in bcols:
             v = _num(r[j]) if j < len(r) else None
             if v is not None and math.isfinite(v):
-                e['banks'][b] += v
+                e['banks'][b] += v * share
     return out, ''
 
 
@@ -1179,6 +1203,39 @@ def _guest_view(db, data):
                           'total': len(rows), 'error': '', 'choices': _published_choices(columns, rows)},
                 rows=public_rows, points=points, points_error=error)
     return data
+
+
+def _direction_view(data, direction):
+    """v1.21: рейтинг ТБ по фильтру направления — dir_rows рядом с общими rows (rows, points и окно правки
+    численности остаются общими). Для кварталов с проектами: сумма баллов ТБ с долями строк (_dir_share) ×
+    тот же штатный коэффициент квартала по общей численности ТБ. Итог квартала без строк в таблице проектов
+    (значение из файла) по направлениям не делится известным образом: каждому направлению — 50 %.
+    Сумма «Корпоративное» + «Розничное» равна общему рейтингу. Кеш _load не изменяется."""
+    if direction not in DIRECTIONS:
+        return data
+    proj = data.get('projects') or {}
+    banks = data.get('banks') or []
+    quarters = data.get('quarters') or []
+    staff = data.get('staff') or {}
+    points, _err = _points(proj.get('columns') or [], proj.get('rows') or [], banks, direction)
+    coefs = [_coef({b: v for b, v in (staff.get(q) or {}).items() if b in banks}) for q in quarters]
+    dir_rows = []
+    for r in data.get('rows') or []:
+        values = []
+        for qi, q in enumerate(quarters):
+            stored = r['values'][qi] if qi < len(r['values']) else None
+            pq = points.get(_norm(q))
+            if pq is None:
+                v = stored * 0.5 if isinstance(stored, (int, float)) else stored
+            elif r['bank'] in coefs[qi]:
+                v = (pq['banks'].get(r['bank']) or 0.0) * coefs[qi][r['bank']]
+            else:
+                v = None if stored is None else 0.0
+            values.append(v)
+        dir_rows.append({'pos': r.get('pos'), 'bank': r['bank'], 'values': values})
+    out = dict(data)
+    out.update(direction=direction, dir_rows=dir_rows)
+    return out
 
 
 def _cols(db_or_tx, table):
@@ -2605,6 +2662,8 @@ def register(app, db, hooks):
                 data = _guest_view(db, data)
             else:
                 out['approvals'] = _approvals_payload(db, u)
+            data = _direction_view(data, str(dir_arg).lower())
+            out.update(direction=data.get('direction') or 'all', dir_rows=data.get('dir_rows'))
             out.update(quarters=data['quarters'], rows=data['rows'], load=load,
                        projects=data.get('projects'), version=data['version'], updated_at=data['updated_at'],
                        source_file=data['source_file'], activated_by=data['activated_by'],
@@ -3335,18 +3394,20 @@ function visCols(){
 function activeFilters(){
     return Object.keys(proj.filters).filter(function(n){ var f = proj.filters[n]; return f && (f.nonEmpty || f.values); });
 }
-function passes(r){
-    if (st.dir && st.dir !== 'all') {
-        var dirColIdx = -1;
-        for (var i = 0; i < proj.cols.length; i++) {
-            if (/направлен/i.test(proj.cols[i].name)) { dirColIdx = i; break; }
-        }
-        if (dirColIdx >= 0) {
-            var val = (r.text[dirColIdx] || '').trim().toUpperCase();
-            if (st.dir === 'corp' && val.indexOf('К') === -1) return false;
-            if (st.dir === 'retail' && val.indexOf('Р') === -1) return false;
-        }
+/* v1.21: фильтр направления скрывает только строки другого направления («Р» при «Корпоративном», «К» при
+   «Розничном»). «К/Р», «-», пусто и прочие значения показываются в обоих направлениях целым проектом
+   (в рейтинге они учитываются по 50 %, сервер: _dir_share). Значения направления сервер уже нормализовал. */
+var DIR_OPPOSITE = { corp: 'Р', retail: 'К' };
+function dirCol(){
+    for (var j = 0; j < proj.cols.length; j++) {
+        var n = String(proj.cols[j]).replace(/\s+/g, ' ').trim().toLowerCase();
+        if (n === 'направление' || n === 'direction') return j;
     }
+    return -1;
+}
+function passes(r){
+    var opp = DIR_OPPOSITE[st.dir], dj = opp ? dirCol() : -1;
+    if (dj >= 0 && String(r.text[dj] == null ? '' : r.text[dj]).replace(/\s+/g, ' ').trim().toUpperCase() === opp) return false;
     var names = Object.keys(proj.filters);
     for (var k = 0; k < names.length; k++) {
         var f = proj.filters[names[k]], t = valKey(r.text[proj.idx[names[k]]]);
@@ -4268,7 +4329,8 @@ function renderChart(){
 }
 function isZero(v){ return Math.round(v * 1000) === 0; }  // 0 баллов (до 3 знаков)
 function quarterRanks(qi){
-    var rows = ((st.data && st.data.rows) || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
+    // v1.21: при фильтре направления — баллы направления (dir_rows); ползунок кварталов строится по общим rows
+    var rows = ((st.data && (st.data.dir_rows || st.data.rows)) || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
         .filter(function(r){ return isNum(r.v); })
         .sort(function(a, b){ return b.v - a.v || a.bank.localeCompare(b.bank, 'ru'); });
     // место: одинаковые баллы (до 3 знаков) — всем среднее арифметическое занятых позиций (2-я и 3-я -> 2,5);
