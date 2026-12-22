@@ -139,7 +139,8 @@ def test_row_ids_never_reused_and_links_reserved(db):
     db.exec('INSERT INTO rating_task_links(task_id,row_pos,created) VALUES (?,?,1)', ('stale',new+10))
     assert insert_row(db) > new+10
     before = db.query_one('SELECT MAX(row_pos) AS m FROM rating_project_cells')['m']
-    rating._write_data(db, {'projects':{'columns':['Квартал','ББ'], 'rows':[['Зима 2027',1]], 'total':1}})
+    columns = [x['name'] for x in db.query('SELECT name FROM rating_project_columns ORDER BY pos')]
+    rating._write_data(db, {'projects':{'columns':columns, 'rows':[['new imported row','Зима 2027',1,None,None,None]], 'total':1}})
     assert db.query_one('SELECT MIN(row_pos) AS m FROM rating_project_cells')['m'] > before
     assert not db.query('SELECT * FROM rating_task_links')
 
@@ -198,11 +199,12 @@ def test_read_endpoints_no_writes(db, client):
 
 def test_import_replacement_clears_vacated_quarter(db):
     insert_row(db)
-    rating._write_data(db, {'projects': {'columns': ['Квартал', 'ББ'],
-                       'rows': [['Зима 2027', 7]], 'total': 1}})
+    columns = [x['name'] for x in db.query('SELECT name FROM rating_project_columns ORDER BY pos')]
+    rating._write_data(db, {'projects': {'columns': columns,
+                       'rows': [['replacement','Зима 2027',7,None,None,None]], 'total': 1}})
     assert db.query_one('SELECT value FROM rating_scores WHERE quarter_pos=1')['value'] == 0
     assert db.query_one('SELECT value FROM rating_scores WHERE quarter_pos=0')['value'] == 99
-    rating._write_data(db, {'projects': {'columns': ['Квартал', 'ББ'], 'rows': [], 'total': 0}})
+    rating._write_data(db, {'projects': {'columns': columns, 'rows': [], 'total': 0}})
     assert db.query_one('SELECT value FROM rating_scores WHERE quarter_pos=2')['value'] == 0
 
 

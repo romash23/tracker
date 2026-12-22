@@ -797,6 +797,8 @@ def _ensure_schema(db):
         for sql in _V117_SQL:
             tx.exec(sql)
     _migrate_118(db)
+    _migrate_119(db)
+    _migrate_published(db)
 
 
 def _migrate_118(db):
@@ -808,6 +810,360 @@ def _migrate_118(db):
         if 'approved' not in _cols(tx, 'rating_quarters'):
             tx.exec('ALTER TABLE rating_quarters ADD COLUMN approved INTEGER DEFAULT 0')
     print('[rating] таблицы рейтинга обновлены до v1.18 (согласование оценок)')
+
+
+def _migrate_119(db):
+    """v1.19: согласование отдельных записей «Таблицы текущих проектов» (тестовая механика).
+    Запись = строка таблицы проектов; согласует супер-администратор."""
+    with db.transaction() as tx:
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_approvals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'projects',
+            row_pos INTEGER,
+            action TEXT NOT NULL DEFAULT 'edit',
+            status TEXT NOT NULL DEFAULT 'pending',
+            author_id TEXT DEFAULT '',
+            author_name TEXT DEFAULT '',
+            label TEXT DEFAULT '',
+            changes_json TEXT DEFAULT '[]',
+            before_json TEXT,
+            after_json TEXT,
+            decided_by TEXT DEFAULT '',
+            decided_at TEXT DEFAULT '',
+            reason TEXT DEFAULT ''
+        )""")
+        tx.exec("CREATE INDEX IF NOT EXISTS idx_rating_approvals_status ON rating_approvals(status, kind)")
+
+
+def _migrate_published(db):
+    # Deliberately no backfill: historical cells/approval flags are not proof.
+    with db.transaction() as tx:
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_project_published (
+            row_pos INTEGER PRIMARY KEY, values_json TEXT NOT NULL,
+            columns_json TEXT NOT NULL, approval_id INTEGER NOT NULL)""")
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_approval_schemas (
+            approval_id INTEGER PRIMARY KEY, columns_json TEXT NOT NULL)""")
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_approval_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+            actor_id TEXT NOT NULL, action TEXT NOT NULL, details_json TEXT NOT NULL)""")
+        key = 'rating.row_approval_enrolled.v1'
+        if not tx.exec('SELECT 1 FROM settings WHERE key=?', (key,)).fetchone():
+            rows = [r[0] for r in tx.exec('SELECT DISTINCT row_pos FROM rating_project_cells ORDER BY row_pos').fetchall()]
+            cols = {r[0]: r[1] for r in tx.exec('SELECT pos,name FROM rating_project_columns ORDER BY pos').fetchall()}
+            if rows:
+                _record_project_approvals(tx, {'username': 'миграция', 'display_name': 'Ранее внесённые оценки'},
+                                          [{'row': rp, 'change': 'строка добавлена'} for rp in rows], cols, {})
+            tx.exec('INSERT INTO settings(key,value) VALUES (?,?)', (key, '1'))
+
+
+
+def _approval_cols(tx):
+    return {str(cp): name for cp, name in tx.exec(
+        'SELECT pos,name FROM rating_project_columns ORDER BY pos').fetchall()}
+
+
+def _approval_audit(tx, actor, action, details):
+    actor = actor or {}
+    details = dict(details, actor_name=actor.get('display_name') or actor.get('username') or 'автоматически')
+    encoded = json.dumps(details, ensure_ascii=False)
+    tx.exec('INSERT INTO rating_approval_audit(ts,actor_id,action,details_json) VALUES (?,?,?,?)',
+            (_now(), str(actor.get('id') or ''), action, encoded))
+    tx.exec('INSERT INTO audit_log(ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+            (_now(), actor.get('id'), actor.get('username') or 'автоматически', action,
+             'rating_approval', str(details.get('id') or ''), encoded))
+
+
+def _approval_version(tx, version):
+    # Acquire the SQLite writer lock before reading any optimistic state.
+    tx.exec('UPDATE rating_state SET version=version WHERE id=1')
+    row = tx.exec('SELECT version FROM rating_state WHERE id=1').fetchone()
+    if version is None or not row or str(version) != str(row[0]):
+        raise EditConflict()
+    return row[0]
+
+
+def _approval_schema(tx, aid, cols):
+    row = tx.exec('SELECT columns_json FROM rating_approval_schemas WHERE approval_id=?', (aid,)).fetchone()
+    if not row or _jload(row[0]) != cols:
+        raise EditConflict()
+
+
+def _replace_project_row(tx, rp, vals):
+    tx.exec('DELETE FROM rating_project_cells WHERE row_pos=?', (rp,))
+    if vals is not None:
+        for cp, value in vals.items():
+            tx.exec('INSERT INTO rating_project_cells(row_pos,col_pos,value) VALUES (?,?,?)',
+                    (rp, int(cp), json.dumps(value, ensure_ascii=False)))
+    else:
+        tx.exec('DELETE FROM rating_task_links WHERE row_pos=?', (rp,))
+
+
+def _finish_approval_write(tx, actor, version, old_points):
+    _sync_quarters(tx)
+    _recalc(tx, emptied=old_points)
+    tx.exec('UPDATE rating_state SET projects_total=(SELECT COUNT(DISTINCT row_pos) '
+            'FROM rating_project_cells), version=?, edited_at=?, edited_by=? WHERE id=1',
+            (version + 1, _now(), (actor or {}).get('username', '')))
+
+
+def _decide_project_approvals(db, actor, body):
+    ids = body.get('ids')
+    if not isinstance(ids, list) or not ids or any(isinstance(x, bool) for x in ids):
+        raise ValueError('Не выбраны записи')
+    ids = [_int(x, 'номер согласования') for x in ids]
+    if len(set(ids)) != len(ids):
+        raise ValueError('Повторяющиеся записи')
+    decision = body.get('decision')
+    reason = str(body.get('reason') or '').strip()
+    if decision not in ('approve', 'reject') or (decision == 'reject' and not reason):
+        raise ValueError('Укажите решение и причину отклонения')
+    with db.transaction() as tx:
+        version = _approval_version(tx, body.get('version'))
+        cols = _approval_cols(tx)
+        records = []
+        for aid in ids:
+            cur = tx.exec("SELECT * FROM rating_approvals WHERE id=? AND kind='projects' AND status='pending'", (aid,))
+            row = cur.fetchone()
+            if row is None:
+                raise EditConflict()
+            rec = dict(zip([d[0] for d in cur.description], row))
+            _approval_schema(tx, aid, cols)
+            expected = _jload(rec['after_json'])
+            current = _project_row_values(tx, rec['row_pos']) or None
+            if current != expected:
+                raise EditConflict()
+            records.append(rec)
+        old_points = set(_points(*_tx_projects(tx), _bank_list(tx))[0])
+        for rec in records:
+            rp, aid = rec['row_pos'], rec['id']
+            if decision == 'approve':
+                after = _jload(rec['after_json'])
+                if after is None:
+                    tx.exec('DELETE FROM rating_project_published WHERE row_pos=?', (rp,))
+                else:
+                    tx.exec('INSERT OR REPLACE INTO rating_project_published '
+                            '(row_pos,values_json,columns_json,approval_id) VALUES (?,?,?,?)',
+                            (rp, json.dumps(after, ensure_ascii=False), json.dumps(cols, ensure_ascii=False), aid))
+            else:
+                published = tx.exec('SELECT values_json,columns_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
+                if published and _jload(published[1]) != cols:
+                    raise EditConflict()
+                _replace_project_row(tx, rp, _jload(published[0]) if published else None)
+            tx.exec('UPDATE rating_approvals SET status=?,decided_by=?,decided_at=?,reason=? WHERE id=?',
+                    ('approved' if decision == 'approve' else 'rejected',
+                     actor.get('display_name') or actor.get('username') or '', _now(),
+                     reason if decision == 'reject' else '', aid))
+            if rec['author_id']:
+                _notify_approval(tx, [rec['author_id']], actor, 'rating_' + ('approved' if decision == 'approve' else 'rejected'),
+                                 ('Ваша запись согласована: ' if decision == 'approve' else 'Ваша запись отклонена: ') + rec['label'] + ('. Причина: ' + reason if decision == 'reject' else ''))
+        _finish_approval_write(tx, actor, version, old_points)
+        _approval_audit(tx, actor, decision, {'ids': ids, 'reason': reason, 'records': [{'id': r['id'], 'author_id': r['author_id'], 'before': _jload(r['before_json']), 'after': _jload(r['after_json'])} for r in records]})
+    _CACHE.update(key=None, data=None)
+    return {'success': True, 'decision': decision, 'done': ids, 'version': str(version + 1)}
+
+
+def _resubmit_project_approval(db, actor, body):
+    aid = _int(body.get('id'), 'номер согласования')
+    with db.transaction() as tx:
+        version = _approval_version(tx, body.get('version'))
+        cur = tx.exec("SELECT * FROM rating_approvals WHERE id=? AND kind='projects' AND status='rejected'", (aid,))
+        row = cur.fetchone()
+        if row is None:
+            raise EditConflict()
+        rec = dict(zip([d[0] for d in cur.description], row))
+        if str(rec['author_id']) != str(actor.get('id')):
+            raise PermissionError('Черновик принадлежит другому пользователю')
+        cols = _approval_cols(tx)
+        _approval_schema(tx, aid, cols)
+        rp = rec['row_pos']
+        if tx.exec("SELECT 1 FROM rating_approvals WHERE row_pos=? AND status='pending' AND kind='projects'", (rp,)).fetchone():
+            raise EditConflict()
+        # A newer decision/edit on the same stable row invalidates an old draft.
+        if tx.exec("SELECT 1 FROM rating_approvals WHERE row_pos=? AND kind='projects' AND id>? AND status NOT IN ('superseded','resubmitted')", (rp, aid)).fetchone():
+            raise EditConflict()
+        pub = tx.exec('SELECT values_json,columns_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
+        if pub and _jload(pub[1]) != cols:
+            raise EditConflict()
+        before = _jload(pub[0]) if pub else None
+        current = _project_row_values(tx, rp) or None
+        if current != before:
+            raise EditConflict()
+        after = body['after'] if 'after' in body else _jload(rec['after_json'])
+        if rec['action'] == 'delete':
+            if after is not None:
+                raise ValueError('Для удаления after должен быть null')
+        else:
+            if not isinstance(after, dict) or not after or any(k not in cols for k in after):
+                raise ValueError('Некорректные столбцы черновика')
+            choices = project_choices(tx)
+            after = {k: validate_project_choice(cols[k], normalize_project_value(cols[k], _edit_cell(v)), choices)
+                     for k, v in after.items()}
+            after = {k: after.get(k) for k in cols}
+        old_points = set(_points(*_tx_projects(tx), _bank_list(tx))[0])
+        _replace_project_row(tx, rp, after)
+        tx.exec("UPDATE rating_approvals SET status='resubmitted' WHERE id=?", (aid,))
+        old = {(rp, int(k)): v for k, v in (before or {}).items()}
+        change = 'строка удалена' if after is None else ('строка добавлена' if before is None else None)
+        changes = [{'row': rp, 'change': change}] if change else [{'row': rp, 'column': ''}]
+        _record_project_approvals(tx, actor, changes, {int(k): v for k, v in cols.items()}, old)
+        _finish_approval_write(tx, actor, version, old_points)
+        _approval_audit(tx, actor, 'resubmit', {'id': aid, 'row_pos': rp})
+    _CACHE.update(key=None, data=None)
+    return {'success': True, 'version': str(version + 1), 'changes': 1}
+
+
+def _jload(txt, default=None):
+    try:
+        v = json.loads(txt) if txt else default
+    except Exception:
+        v = default
+    return v
+
+
+def _project_row_values(tx, rp):
+    out = {}
+    for cp, v in tx.exec('SELECT col_pos, value FROM rating_project_cells WHERE row_pos=?', (rp,)).fetchall():
+        try:
+            out[str(cp)] = json.loads(v)
+        except Exception:
+            out[str(cp)] = v
+    return out
+
+
+def _project_row_label(cols, vals):
+    v = vals or {}
+    for cp, name in cols.items():
+        if 'назван' in _norm(name):
+            x = v.get(str(cp))
+            if x not in (None, ''):
+                return str(x)[:200]
+    for cp in sorted(cols):
+        x = v.get(str(cp))
+        if x not in (None, ''):
+            return str(x)[:120]
+    return 'Строка таблицы проектов'
+
+
+def _approval_changes(cols, before, after):
+    out = []
+    keys = set((before or {}).keys()) | set((after or {}).keys())
+    for k in sorted(keys, key=lambda x: int(x) if str(x).isdigit() else 0):
+        b = (before or {}).get(k)
+        a = (after or {}).get(k)
+        if (None if b in ('', None) else b) != (None if a in ('', None) else a):
+            out.append({'col': cols.get(int(k)) if str(k).isdigit() else k, 'old': b, 'new': a})
+    return out
+
+
+def _notify_approval(tx, to_ids, from_user, kind, message):
+    for uid in to_ids:
+        tx.exec('INSERT INTO notifications (ts,to_user_id,from_user_id,from_username,kind,message,status) VALUES (?,?,?,?,?,?,?)',
+                (_now(), uid, (from_user or {}).get('id'), (from_user or {}).get('username', ''), kind, message[:500], 'new'))
+
+
+def _superadmin_ids(tx, exclude=None):
+    rows = tx.exec("SELECT id FROM users WHERE role='superadmin' AND COALESCE(is_active,1)=1").fetchall()
+    return [r[0] for r in rows if str(r[0]) != str(exclude)]
+
+
+def _record_project_approvals(tx, actor, changes, cols, old):
+    actor = actor or {'username': 'автоматически'}
+    added = {c['row'] for c in changes if c.get('change') == 'строка добавлена'}
+    deleted = {c['row'] for c in changes if c.get('change') == 'строка удалена'}
+    touched = added | deleted | {c['row'] for c in changes if 'column' in c}
+    schema = {str(k): v for k, v in cols.items()}
+    for rp in sorted(touched):
+        cur = tx.exec("SELECT id,before_json,action FROM rating_approvals WHERE kind='projects' AND status='pending' AND row_pos=? ORDER BY id DESC", (rp,)).fetchone()
+        pub = tx.exec('SELECT values_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
+        before = _jload(pub[0]) if pub else None
+        action = 'delete' if rp in deleted else ('add' if rp in added or (cur and cur[2] == 'add') else 'edit')
+        after = None if rp in deleted else _project_row_values(tx, rp)
+        tx.exec("UPDATE rating_approvals SET status='superseded' WHERE kind='projects' AND status='pending' AND row_pos=?", (rp,))
+        if cur and cur[2] == 'add' and action == 'delete':
+            _approval_audit(tx, actor, 'cancel_add', {'row_pos': rp, 'superseded': cur[0]})
+            continue
+        label = _project_row_label(cols, after if after is not None else before)
+        cursor = tx.exec("INSERT INTO rating_approvals(ts,kind,row_pos,action,status,author_id,author_name,label,changes_json,before_json,after_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (_now(), 'projects', rp, action, 'pending', str(actor.get('id') or ''),
+                         actor.get('display_name') or actor.get('username') or '', label,
+                         json.dumps(_approval_changes(cols, before, after), ensure_ascii=False),
+                         json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False)))
+        aid = cursor.lastrowid
+        tx.exec('INSERT INTO rating_approval_schemas(approval_id,columns_json) VALUES (?,?)', (aid, json.dumps(schema, ensure_ascii=False)))
+        _approval_audit(tx, actor, 'pending', {'id': aid, 'row_pos': rp, 'before': before, 'after': after, 'superseded': cur[0] if cur else None})
+    if touched:
+        _notify_approval(tx, _superadmin_ids(tx, exclude=actor.get('id')), actor, 'rating_pending',
+                         'На согласовании записей: %d' % len(touched))
+
+
+def _approvals_payload(db, u):
+    role = (u or {}).get('role')
+    rows = db.query("SELECT * FROM rating_approvals WHERE kind='projects' ORDER BY id DESC")
+    pending, rejected, by_row = [], [], {}
+    for r in rows:
+        rec = {'id': r['id'], 'ts': _fmt_ts(r['ts']), 'row_pos': r['row_pos'], 'action': r['action'],
+               'author': r['author_name'] or '', 'author_id': r['author_id'] or '',
+               'label': r['label'] or '', 'status': r['status'], 'changes': _jload(r['changes_json'], []),
+               'before': _jload(r['before_json']), 'after': _jload(r['after_json']),
+               'reason': r['reason'] or '', 'decided_by': r['decided_by'] or '',
+               'decided_at': _fmt_ts(r['decided_at'] or '')}
+        own = str(r['author_id']) == str((u or {}).get('id'))
+        if r['status'] == 'pending':
+            if role == 'superadmin':
+                pending.append(rec)
+            by_row.setdefault(str(r['row_pos']), rec)
+        elif r['status'] == 'rejected' and own:
+            rejected.append(rec)
+            by_row.setdefault(str(r['row_pos']), rec)
+        elif r['status'] == 'approved':
+            by_row.setdefault(str(r['row_pos']), rec)
+    return {'pending': pending, 'rejected': rejected,
+            'count': sum(r['status'] == 'pending' for r in rows),
+            'can_approve': role == 'superadmin', 'by_row': by_row}
+
+
+def _published_choices(columns, rows):
+    # Never mine dropdown options from draft cells; that leaks pending metadata.
+    from rating_values import CANONICAL, project_field
+    choices = {field: list(values) for field, values in CANONICAL.items()}
+    for row in rows:
+        for cp, name in enumerate(columns):
+            field = project_field(name)
+            value = row[cp] if cp < len(row) else None
+            if field and isinstance(value, str) and value.strip() and value not in choices[field]:
+                choices[field].append(value)
+    return choices
+
+
+def _guest_view(db, data):
+    """Fail closed: build all public projects and scores solely from approved snapshots."""
+    data = copy.deepcopy(data)
+    columns = (data.get('projects') or {}).get('columns') or []
+    schema = {str(r['pos']): r['name'] for r in db.query('SELECT pos,name FROM rating_project_columns ORDER BY pos')}
+    rows, positions = [], []
+    for record in db.query('SELECT * FROM rating_project_published ORDER BY row_pos'):
+        if _jload(record['columns_json']) != schema:
+            continue
+        values = _jload(record['values_json'])
+        if not isinstance(values, dict):
+            continue
+        rows.append([normalize_project_value(name, values.get(cp)) for cp, name in schema.items()])
+        positions.append(record['row_pos'])
+    banks = data.get('banks') or []
+    points, error = _points(columns, rows, banks)
+    public_rows = []
+    for pos, bank in enumerate(banks):
+        values = []
+        for quarter in data.get('quarters') or []:
+            coef = _coef({b: v for b, v in (data.get('staff', {}).get(quarter) or {}).items() if b in banks})
+            total = (points.get(_norm(quarter)) or {}).get('banks', {}).get(bank, 0.0)
+            values.append(total * coef[bank] if bank in coef else 0.0)
+        public_rows.append({'pos': pos, 'bank': bank, 'values': values})
+    data.update(projects={'columns': columns, 'rows': rows, 'row_pos': positions,
+                          'total': len(rows), 'error': '', 'choices': _published_choices(columns, rows)},
+                rows=public_rows, points=points, points_error=error)
+    return data
 
 
 def _cols(db_or_tx, table):
@@ -942,18 +1298,37 @@ def _next_project_row(tx, count=0):
     mx = tx.exec('SELECT MAX(row_pos) FROM rating_project_cells').fetchone()[0]
     linked = tx.exec('SELECT MAX(row_pos) FROM rating_task_links').fetchone()[0]
     saved = tx.exec('SELECT next_pos FROM rating_project_sequence WHERE id=1').fetchone()
+    historical = tx.exec('SELECT MAX(row_pos) FROM rating_approvals').fetchone()[0]
+    published = tx.exec('SELECT MAX(row_pos) FROM rating_project_published').fetchone()[0]
     start = max((mx + 1) if mx is not None else 0,
-                (linked + 1) if linked is not None else 0, saved[0] if saved else 0)
+                (linked + 1) if linked is not None else 0, saved[0] if saved else 0,
+                (historical + 1) if historical is not None else 0,
+                (published + 1) if published is not None else 0)
     tx.exec('INSERT OR REPLACE INTO rating_project_sequence (id, next_pos) VALUES (1,?)', (start + count,))
     return start
 
 
-def _write_data(tx, data):
+def _write_data(tx, data, actor=None):
+    # The pilot approves records, not changes to the shared table schema. Reject
+    # an incompatible import before ANY writes so published snapshots/drafts keep
+    # their meanings and can always be rejected/restored without data loss.
+    incoming = data.get('projects')
+    if incoming is not None:
+        old_columns = [r[0] for r in tx.exec('SELECT name FROM rating_project_columns ORDER BY pos').fetchall()]
+        incoming_columns = incoming.get('columns') or []
+        have_records = tx.exec('SELECT 1 FROM rating_project_published LIMIT 1').fetchone() or tx.exec(
+            "SELECT 1 FROM rating_approvals WHERE kind='projects' AND status IN ('pending','rejected') LIMIT 1").fetchone()
+        if have_records and old_columns != incoming_columns:
+            raise ValueError('В тестовом согласовании нельзя менять структуру таблицы проектов при импорте. '
+                             'Сохраните названия и порядок столбцов; записи и оценки можно менять.')
+    approval_old = {(rp, cp): json.loads(v) for rp, cp, v in tx.exec(
+        "SELECT row_pos,col_pos,value FROM rating_project_cells").fetchall()}
     """Заменяет в БД только элементы, которые есть в data (внутри транзакции).
     Возвращает поля rating_state для обновления (ошибки листов, число проектов, имя листа проектов)."""
     upd = {}
     old_points = {}
     if data.get('projects') is not None:
+        tx.exec("UPDATE rating_approvals SET status='superseded' WHERE kind='projects' AND status='pending'")
         old_cols, old_rows = _tx_projects(tx)
         old_points, _ = _points(old_cols, old_rows, _bank_list(tx))
     sc = data.get('scores')
@@ -1033,6 +1408,15 @@ def _write_data(tx, data):
                             (q, b, src[_norm(b)]))
     _fill_staff(tx, (stf or {}).get('base'))
     _recalc(tx, emptied=set(old_points))
+    if data.get('projects') is not None:
+        cols = {cp: name for cp, name in tx.exec('SELECT pos,name FROM rating_project_columns').fetchall()}
+        new = {(rp, cp): json.loads(v) for rp, cp, v in tx.exec('SELECT row_pos,col_pos,value FROM rating_project_cells').fetchall()}
+        old_ids, new_ids = {r for r, c in approval_old}, {r for r, c in new}
+        changes = [{'row': rp, 'change': 'строка добавлена'} for rp in new_ids - old_ids]
+        changes += [{'row': rp, 'change': 'строка удалена'} for rp in old_ids - new_ids]
+        changes += [{'row': rp, 'column': ''} for rp in old_ids & new_ids
+                    if {c: v for (r, c), v in approval_old.items() if r == rp} != {c: v for (r, c), v in new.items() if r == rp}]
+        _record_project_approvals(tx, actor, changes, cols, approval_old)
     return upd
 
 
@@ -1054,7 +1438,7 @@ def _activate_core(db, data, user, upload=None, upload_id=None, only_if_empty=Fa
                            str((user or {}).get('id') or ''), uname, upload.get('source', 'upload'),
                            json.dumps(upload['parts']) if upload.get('parts') else '', upload['content']))
             upload_id = cur.lastrowid
-        upd = _write_data(tx, data)
+        upd = _write_data(tx, data, actor=user)
         version = (stt[0] if stt else 0) + 1
         upd.update(version=version, upload_id=upload_id, activated_at=_now(), activated_by=uname)
         if full:  # заменено всё — отметка о ручной правке больше не относится к данным
@@ -1077,10 +1461,7 @@ def _activate(db, data, user, upload=None, upload_id=None, only_if_empty=False):
     res = _activate_core(db, data, user, upload, upload_id, only_if_empty)
     if res is not None:
         record_load(db, user, 'Загрузка Excel рейтинга')
-        try:
-            sync_tasks(db, user)
-        except Exception as e:
-            print('[rating] sync: %s: %s' % (type(e).__name__, e))
+        sync_tasks(db, user)
     return res
 
 
@@ -1285,7 +1666,7 @@ def sync_tasks(db, user=None, only_if_changed=False):
         warnings = []
 
         def apply(tx):
-            ch = _apply_projects(items, new_rows, warnings, deleted)(tx) if (items or new_rows or deleted) else []
+            ch = _apply_projects(items, new_rows, warnings, deleted, actor=user)(tx) if (items or new_rows or deleted) else []
             for tid in link_del:
                 tx.exec('DELETE FROM rating_task_links WHERE task_id=?', (tid,))
             for tid, (rp, cr) in link_set.items():
@@ -1596,7 +1977,7 @@ MAX_NEW_ROWS = 500
 MAX_DEL_ROWS = 5000
 
 
-def _apply_projects(items, new_rows=(), warnings=None, deleted=(), strict_choices=False):
+def _apply_projects(items, new_rows=(), warnings=None, deleted=(), strict_choices=False, actor=None):
     """Правки ячеек (items: {row, col, value}), новые строки (new_rows: [{номер столбца: значение}]) и
     удаление строк (deleted: [row_pos]) «Таблицы текущих проектов». Новая строка встаёт в конец таблицы
     (на экране таблица показана от последней строки к первой); полностью пустая — пропускается.
@@ -1671,6 +2052,7 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=(), strict_choice
         if warnings is not None:
             warnings.extend(odd)
         emptied = before - set(_points(*_tx_projects(tx), _bank_list(tx))[0])
+        _record_project_approvals(tx, actor, changes, cols, old)
         return changes + qch + _recalc(tx, emptied)
     return apply
 
@@ -2124,42 +2506,44 @@ def register(app, db, hooks):
         u = _user()
         if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
-        # Проверка права action.rating.approve (для superadmin)
+        if u.get('role') != 'superadmin':
+            return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
+        return jsonify({'success': False, 'error': 'Используйте согласование записей'}), 410
+
+    @app.route('/api/plugins/rating/approvals', methods=['GET'])
+    def _rating_approvals_list():
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') not in ('admin', 'superadmin'):
+            return jsonify({'success': False, 'error': 'Недоступно'}), 403
+        return jsonify({'success': True, **_approvals_payload(db, u)})
+
+    def _approval_route(operation, superadmin=False):
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') not in (('superadmin',) if superadmin else ('admin', 'superadmin')):
+            return jsonify({'success': False, 'error': 'Недоступно'}), 403
         try:
-            from auth import user_has
-            if not user_has(db, u, 'action.rating.approve'):
-                return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
+            return jsonify(operation(db, u, request.get_json(silent=True) or {}))
+        except EditConflict:
+            return jsonify({'success': False, 'error': EDIT_CONFLICT_MSG, 'code': 'conflict'}), 409
+        except PermissionError as e:
+            return jsonify({'success': False, 'error': str(e)}), 403
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
         except Exception:
-            # Fallback на проверку роли
-            if u.get('role') != 'superadmin':
-                return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
-        try:
-            data = request.get_json() or {}
-            quarter_names = data.get('quarter_names') or []
-            if not isinstance(quarter_names, list) or not quarter_names:
-                return jsonify({'success': False, 'error': 'Не указаны кварталы для согласования'}), 400
-            with db.transaction() as tx:
-                # Проверить наличие кварталов
-                placeholders = ','.join('?' * len(quarter_names))
-                found = tx.exec(f'SELECT name FROM rating_quarters WHERE name IN ({placeholders})', tuple(quarter_names)).fetchall()
-                found_names = {r[0] for r in found}
-                not_found = [q for q in quarter_names if q not in found_names]
-                if not_found:
-                    return jsonify({'success': False, 'error': f'Кварталы не найдены: {", ".join(not_found)}'}), 400
-                # Установить approved=1
-                tx.exec(f'UPDATE rating_quarters SET approved=1 WHERE name IN ({placeholders})', tuple(quarter_names))
-                # Увеличить version
-                tx.exec('UPDATE rating_state SET version=version+1 WHERE id=1')
-            # Аудит
-            _audit(u, 'approve', '', {'quarters': list(found_names), 'count': len(found_names)}, 'rating_quarters')
-            # Сбросить кеш
-            with _LOCK:
-                _CACHE['key'] = None
-                _CACHE['data'] = None
-            return jsonify({'success': True, 'approved': list(found_names)})
-        except Exception as e:
-            print('[rating] approve error:', e)
-            return jsonify({'success': False, 'error': str(e)}), 500
+            app.logger.exception('rating approval transaction failed')
+            return jsonify({'success': False, 'error': 'Не удалось сохранить изменения'}), 500
+
+    @app.route('/api/plugins/rating/approvals/decide', methods=['POST'])
+    def _rating_approvals_decide():
+        return _approval_route(_decide_project_approvals, superadmin=True)
+
+    @app.route('/api/plugins/rating/approvals/resubmit', methods=['POST'])
+    def _rating_approvals_resubmit():
+        return _approval_route(_resubmit_project_approval)
 
     @app.route('/api/plugins/rating/data', methods=['GET'])
     def _rating_data():
@@ -2186,29 +2570,15 @@ def register(app, db, hooks):
                     out.update(unchanged=True, version=known, updated_at=_fmt_ts(stt.get('activated_at')), load=load,
                                source_file=stt.get('file_name') or '', activated_by=stt.get('activated_by') or '',
                                edited_at=_fmt_ts(stt.get('edited_at')), edited_by=stt.get('edited_by') or '')
+                    if u.get('role') in ('admin', 'superadmin'):
+                        out['approvals'] = _approvals_payload(db, u)
                     return jsonify(out)
             data = _load(db, force=refresh)
-            # Фильтрация по approved для guest и user
+            # v1.19: согласование записей таблицы проектов (вместо согласования кварталов)
             if u.get('role') in ('guest', 'user'):
-                approved_quarters = {r['name']: i for i, r in enumerate(db.query('SELECT name FROM rating_quarters WHERE approved=1'))}
-                if approved_quarters:
-                    # Фильтровать quarters
-                    filtered_quarters = [q for q in data['quarters'] if q in approved_quarters]
-                    # Индексы одобренных кварталов в исходном списке
-                    approved_indices = [i for i, q in enumerate(data['quarters']) if q in approved_quarters]
-                    # Фильтровать rows[i]['values']
-                    filtered_rows = []
-                    for row in data['rows']:
-                        filtered_values = [row['values'][i] for i in approved_indices]
-                        filtered_rows.append({'bank': row['bank'], 'values': filtered_values})
-                    # Фильтровать staff и points
-                    filtered_staff = {q: data['staff'].get(q, {}) for q in filtered_quarters}
-                    filtered_points = {q: data['points'].get(q, {}) for q in filtered_quarters}
-                    data = dict(data, quarters=filtered_quarters, rows=filtered_rows, 
-                               staff=filtered_staff, points=filtered_points)
-                else:
-                    # Нет одобренных кварталов — пустой результат
-                    data = dict(data, quarters=[], rows=[], staff={}, points={})
+                data = _guest_view(db, data)
+            else:
+                out['approvals'] = _approvals_payload(db, u)
             out.update(quarters=data['quarters'], rows=data['rows'], load=load,
                        projects=data.get('projects'), version=data['version'], updated_at=data['updated_at'],
                        source_file=data['source_file'], activated_by=data['activated_by'],
@@ -2401,7 +2771,7 @@ def register(app, db, hooks):
                 raise ValueError('Некорректный формат новых строк')
             if len(deleted) > MAX_DEL_ROWS:
                 raise ValueError('Слишком много строк для удаления за раз')
-            version, changes = _edit(db, u, body.get('version'), _apply_projects(items, new_rows, warn, deleted, strict_choices=True))
+            version, changes = _edit(db, u, body.get('version'), _apply_projects(items, new_rows, warn, deleted, strict_choices=True, actor=u))
         except EditConflict:
             return jsonify({'success': False, 'error': EDIT_CONFLICT_MSG, 'code': 'conflict'}), 409
         except ValueError as e:
@@ -2429,7 +2799,8 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/export', methods=['GET'])
     def _rating_export():
-        if not _user():
+        u = _user()
+        if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
         parts = [p for p in PARTS if p in (request.args.get('parts') or '').split(',')]
         if not parts:
@@ -2445,7 +2816,10 @@ def register(app, db, hooks):
             else:
                 data = dict(_load(db))
             data['load'] = _map_load(db, details=True, as_of=as_of)
-            raw = _export_book(parts, data, _export_templates())
+            public = u.get('role') in ('guest', 'user')
+            if public:
+                data = _guest_view(db, data)
+            raw = _export_book(parts, data, () if public else _export_templates())
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 404
         except Exception as e:
@@ -2723,6 +3097,26 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating tr.rp-gone td .rp-rowdel{opacity:1;text-decoration:none}',
       '#panel-rating .rp-card.rp-editing .rp-table tbody td:first-child{position:relative;padding-left:26px}',
       '#panel-rating .rp-inp:focus{outline:2px solid var(--ui-accent, #2e9e4f);outline-offset:2px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr{display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:600;white-space:nowrap;vertical-align:middle}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-pending{background:rgba(230,162,60,.18);color:#8a5a00;border:1px solid rgba(230,162,60,.5)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-rejected{background:rgba(220,70,70,.15);color:#a02020;border:1px solid rgba(220,70,70,.45)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-act{display:inline-flex;gap:3px;margin-left:6px;vertical-align:middle}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn{width:22px;height:22px;padding:0;border:1px solid var(--ui-border, #d0d5dd);border-radius:6px;background:transparent;cursor:pointer;font-size:12px;line-height:1}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn.ok{color:#1a7f37;border-color:rgba(26,127,55,.5)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn.no{color:#b42318;border-color:rgba(180,35,24,.45)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-bar{display:inline-flex;align-items:center;gap:6px;margin-left:8px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-count{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:10px;font-size:12px;font-weight:700;background:rgba(230,162,60,.18);color:#8a5a00;border:1px solid rgba(230,162,60,.55);cursor:pointer}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-count.zero{display:none}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-modal{position:fixed;inset:0;z-index:10050;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.45);padding:16px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-dlg{width:min(760px,100%);max-height:86vh;overflow:auto;background:var(--ui-surface, #fff);color:var(--ui-text, #101828);border-radius:12px;box-shadow:0 18px 50px rgba(15,23,42,.35);padding:16px 18px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-dlg h3{margin:0 0 10px;font-size:16px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-item{border:1px solid var(--ui-border, #d0d5dd);border-radius:9px;padding:9px 11px;margin-bottom:9px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-item .hd{font-size:13px;line-height:1.5;color:inherit;opacity:.88;margin-bottom:5px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-item .lbl{font-weight:700;margin-bottom:4px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-diff{font-size:12px;margin:2px 0}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-diff b{font-weight:700}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-foot{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-reason{width:100%;min-height:56px;margin-top:6px;border:1px solid var(--ui-border, #d0d5dd);border-radius:7px;padding:6px 8px;font:inherit;font-size:13px;background:var(--ui-input-bg, #fff);color:inherit}',
       '#panel-rating td.rp-changed{background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
       '#panel-rating tr.rp-new td{background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
       '#panel-rating tr.rp-new td:first-child{position:relative;padding-left:26px}',
@@ -2821,7 +3215,7 @@ var CUT_LONG = 90;                             // прочие столбцы с
 var ZOOM = { min: 0, max: 100 };               // масштаб, %: 100 — обычный шрифт 13 px, 0 — половина (6,5 px)
 function zoomScale(z){ return 0.5 + z / 200; }
 function dict(){ return Object.create(null); }
-var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], editing: false, edits: dict(), added: [], deleted: dict(), saving: false,
+var proj = { aprOpen: false, aprSel: dict(), src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], editing: false, edits: dict(), added: [], deleted: dict(), saving: false,
     sort: { name: '', dir: 0 }, filters: dict(), open: dict(), order: [], hidden: dict(), zoom: 100, collapsed: false, menu: null, drag: null };
 
 function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
@@ -3012,13 +3406,46 @@ function newRowsHtml(vis){  // новые строки (режим редакт�
         }).join('') + '</tr>';
     }).join('');
 }
+function aprData(){
+    var a = (st.data && st.data.approvals) || null;
+    return a || { pending: [], rejected: [], count: 0, can_approve: false, by_row: {} };
+}
+function aprOfRow(r){
+    var pos = (proj.src && proj.src.row_pos) || [];
+    var rp = pos[r.i];
+    if (rp == null) return null;
+    return (aprData().by_row || {})[String(rp)] || null;
+}
+function aprCellHtml(r){
+    var a = aprOfRow(r);
+    if (!a) return '';
+    if (a.status === 'approved') return '<span class="rp-apr rp-apr-approved">✓ Согласовано</span>';
+    if (a.status === 'pending') {
+        var h = '<span class="rp-apr rp-apr-pending" title="Изменение на согласовании у супер-администратора">⏳ На согласовании</span>';
+        if (aprData().can_approve) {
+            h += '<span class="rp-apr-act"><button type="button" class="rp-apr-btn ok" data-apr-ok="' + a.id + '" title="Согласовать">✓</button>' +
+                 '<button type="button" class="rp-apr-btn no" data-apr-no="' + a.id + '" title="Отклонить">✕</button></span>';
+        }
+        return h;
+    }
+    if (a.status === 'rejected') {
+        var why = a.reason ? ' title="Причина: ' + esc(a.reason) + '"' : '';
+        return '<span class="rp-apr rp-apr-rejected"' + why + '>✕ Отклонено</span>' +
+            '<span class="rp-apr-act"><button type="button" class="rp-apr-btn" data-apr-retry="' + a.id + '" title="Отправить черновик на согласование снова">↻</button></span>';
+    }
+    return '';
+}
+function aprPendingForRow(r){
+    var pos = (proj.src && proj.src.row_pos) || [];
+    return pos[r.i];
+}
 function projBody(list, vis){
     return list.map(function(r){
         var gone = proj.editing && !!proj.deleted[r.i];
         return '<tr data-i="' + r.i + '"' + (gone ? ' class="rp-gone"' : '') + '>' + vis.map(function(j, k){
             var del = proj.editing && !k ? '<button type="button" class="rp-rowdel rp-rowdel-old" data-i="' + r.i + '"' +
                 (gone ? ' title="Вернуть строку" aria-label="Вернуть строку">↺' : ' title="Удалить строку" aria-label="Удалить строку">✕') + '</button>' : '';
-            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.editing && (r.i + ':' + j) in proj.edits ? ' rp-changed' : '') + '">' + del + cellInner(r, j) + '</td>';
+            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.editing && (r.i + ':' + j) in proj.edits ? ' rp-changed' : '') + '">' + (k === 0 ? aprCellHtml(r) : '') + del + cellInner(r, j) + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
@@ -3053,8 +3480,88 @@ function renderProjTools(){
         '☰ Колонки <span class="rp-badge" id="rpColsBadge"></span></button>' +
         '<div class="rp-zoom"><label for="rpZoom">Масштаб</label>' +
         '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="10" value="' + proj.zoom + '">' +
-        '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>';
+        '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>' +
+        '<span class="rp-apr-bar" id="rpAprBar"></span>';
+    syncAprBar();
 }
+(function(){var el=document.createElement('style');el.textContent=`
+#rpAprModal{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(0,0,0,.5);color:var(--trk-text)}
+#rpAprModal[hidden]{display:none!important}#rpAprModal .rp-apr-dlg{box-sizing:border-box;width:min(720px,100%);max-height:calc(100dvh - 32px);overflow:auto;background:var(--trk-modal-bg,var(--trk-card-bg));color:var(--trk-text);border:1px solid var(--trk-card-border);border-radius:14px;padding:20px;overflow-wrap:anywhere}
+#rpAprModal .rt-tbtn{font:inherit;font-size:13px;padding:7px 10px;border:1px solid var(--trk-input-border);background:var(--trk-input-bg);color:var(--trk-text);border-radius:8px;cursor:pointer}#rpAprModal .rt-tbtn:disabled{opacity:.5;cursor:wait}
+#rpAprModal .rp-apr-field{display:flex;flex-direction:column;gap:4px;margin:8px 0}#rpAprModal input,#rpAprModal textarea{box-sizing:border-box;width:100%;min-height:34px;background:var(--trk-input-bg);color:var(--trk-text);border:1px solid var(--trk-input-border);border-radius:6px;padding:6px;font:inherit}#rpAprModal textarea{min-height:90px}
+#rpAprModal .rp-apr-act,#rpAprModal .rp-apr-foot,#rpAprBar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.rp-apr-approved{color:var(--trk-accent);font-size:11px;font-weight:600}#rpAprModal .hd{color:var(--trk-text);font-size:13px;opacity:1}#rpAprModal .rp-apr-diff{font-size:14px;line-height:1.5}#rpAprModal [data-apr-ok]{border-color:var(--trk-accent);font-weight:700}#rpAprModal [data-apr-no]{font-weight:600}
+`;document.head.appendChild(el);})();
+var aprBusy = false, aprFocus = null;
+function syncAprBar(){
+    var b = byId('rpAprBar'); if (!b) return;
+    var a = aprData(), n = a.count || 0;
+    b.innerHTML = '<button type="button" class="rp-apr-count" id="rpAprCount">⏳ ' + n + ' на согласовании</button>' +
+      (a.rejected || []).map(function(x){ return '<button type="button" class="rt-tbtn" data-apr-draft="' + x.id + '">✎ Черновик: ' + esc(x.label || 'запись') + '</button>'; }).join('');
+    b.hidden = !(st.data && st.data.can_edit);
+    var tab = document.querySelector('.tracker-tab[data-tab="rating"]');
+    if(tab){var badge=tab.querySelector('.rating-approval-badge');if(!badge){badge=document.createElement('span');badge.className='rating-approval-badge';tab.appendChild(badge);}badge.textContent=a.can_approve && n ? ' · '+n : '';}
+}
+function aprModalHtml(){
+    var list = aprData().pending || [];
+    var h = '<div class="rp-apr-dlg"><h3 id="rpAprTitle">Записи на согласовании (' + list.length + ')</h3>';
+    if(!list.length) h += '<p>Нет записей, ожидающих согласования.</p>';
+    list.forEach(function(x){
+      h += '<article class="rp-apr-item" data-apr-item="'+x.id+'"><div class="hd">'+esc(x.author || 'Система')+' · '+esc(x.ts)+' · '+(x.action==='delete'?'удаление':x.action==='add'?'новая запись':'изменение')+'</div><div class="lbl">'+esc(x.label)+'</div>';
+      (x.changes || []).forEach(function(c){h+='<div class="rp-apr-diff"><b>'+esc(c.col)+':</b> '+esc(c.old==null?'не было':String(c.old))+' → '+esc(c.new==null?'—':String(c.new))+'</div>';});
+      h += '<div class="rp-apr-act"><button class="rt-tbtn" type="button" data-apr-ok="'+x.id+'">✓ Согласовать</button><button class="rt-tbtn" type="button" data-apr-no="'+x.id+'">✕ Отклонить</button></div></article>';
+    });
+    if(list.length)h+='<button class="rt-tbtn" type="button" data-apr-all="1">Согласовать все показанные</button>';
+    return h+'<div class="rp-apr-foot"><button class="rt-tbtn" type="button" data-apr-close="1">Закрыть</button></div></div>';
+}
+function aprShow(html){
+ var m=byId('rpAprModal');if(!m){m=document.createElement('div');m.id='rpAprModal';m.className='rp-apr-modal rt-portal';document.body.appendChild(m);}
+ var panel=byId('panel-rating');if(panel){var cs=getComputedStyle(panel);['--trk-text','--trk-meta','--trk-card-bg','--trk-modal-bg','--trk-card-border','--trk-input-bg','--trk-input-border','--trk-accent','--trk-hover-row'].forEach(function(k){m.style.setProperty(k,cs.getPropertyValue(k));});}
+ if(m.hidden || !m.innerHTML)aprFocus=document.activeElement;
+ m.innerHTML=html;m.hidden=false;m.style.display='flex';m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');m.setAttribute('aria-labelledby','rpAprTitle');
+ (m.querySelector('button,textarea,input') || m).focus();
+}
+function openAprModal(){aprShow(aprModalHtml());}
+function closeAprModal(){if(aprBusy)return;var m=byId('rpAprModal');if(m){m.hidden=true;m.style.display='none';m.innerHTML='';}if(aprFocus && aprFocus.isConnected)aprFocus.focus();}
+function aprSetBusy(on){aprBusy=on;document.querySelectorAll('#rpAprModal button,#rpAprModal input,#rpAprModal textarea,[data-apr-ok],[data-apr-no],[data-apr-retry]').forEach(function(e){e.disabled=on;});var m=byId('rpAprModal');if(m)m.setAttribute('aria-busy',String(on));}
+function aprWrite(url,body){
+ if(aprBusy)return;body.version=st.version;aprSetBusy(true);
+ return window.trkApiJson('/api/plugins/rating/approvals/'+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),label:'Согласование'})
+ .then(function(r){if(!r.success)throw new Error(r.error || 'Ошибка');aprSetBusy(false);closeAprModal();load(true);return r;})
+ .catch(function(e){aprSetBusy(false);if(window.trkNotify)window.trkNotify(e.message || String(e),'error');});
+}
+function aprDecide(ids,decision,reason){return aprWrite('decide',{ids:ids,decision:decision,reason:reason || ''});}
+function aprAskReject(ids){
+ aprShow('<div class="rp-apr-dlg"><h3 id="rpAprTitle">Отклонить запись</h3><p>Публично останется последняя согласованная версия. Правка сохранится черновиком автора.</p><label for="rpAprReason">Причина (обязательно)</label><textarea class="rp-apr-reason" id="rpAprReason" maxlength="2000"></textarea><div class="rp-apr-foot"><button type="button" class="rt-tbtn" id="rpAprRejectGo">Отклонить</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>');
+ byId('rpAprRejectGo').onclick=function(){var reason=byId('rpAprReason').value.trim();if(!reason){byId('rpAprReason').focus();return;}aprDecide(ids,'reject',reason);};
+}
+function aprDraft(id){
+ var x=(aprData().rejected || []).filter(function(x){return x.id===+id;})[0];if(!x)return;
+ var h='<div class="rp-apr-dlg"><h3 id="rpAprTitle">Отклонённый черновик</h3><p>'+'Название при отправке: '+esc(x.label)+'<br>Причина отклонения: '+esc(x.reason)+'</p>';
+ Object.keys(x.after || {}).forEach(function(k){var val=x.after[k];h+='<label class="rp-apr-field">'+esc(proj.cols[+k] || k)+'<input class="rp-apr-draft-input" data-rt-draft-id="'+x.id+'" data-col="'+esc(k)+'" value="'+esc(val==null?'':String(val))+'"></label>';});
+ h+='<div class="rp-apr-foot"><button type="button" class="rt-tbtn" data-apr-retry="'+x.id+'">Отправить снова</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>';aprShow(h);
+}
+function aprResubmit(id){
+ var x=(aprData().rejected || []).filter(function(x){return x.id===+id;})[0];if(!x)return;
+ var inputs=document.querySelectorAll('#rpAprModal [data-rt-draft-id="'+(+id)+'"]');if(!inputs.length && x.action!=='delete'){aprDraft(id);return;}
+ var after=x.action==='delete' ? null : Object.assign({},x.after || {});inputs.forEach(function(e){after[e.dataset.col]=e.value;});return aprWrite('resubmit',{id:+id,after:after});
+}
+document.addEventListener('keydown',function(e){var m=byId('rpAprModal');if(!m || m.hidden)return;if(e.key==='Escape'){e.preventDefault();closeAprModal();}if(e.key==='Tab'){var f=Array.from(m.querySelectorAll('button:not(:disabled),textarea:not(:disabled),input:not(:disabled)'));if(!f.length)return;var i=f.indexOf(document.activeElement);if(e.shiftKey && i<=0){e.preventDefault();f[f.length-1].focus();}else if(!e.shiftKey && i===f.length-1){e.preventDefault();f[0].focus();}}});
+document.addEventListener('click', function(e){
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var draft = t.closest('[data-apr-draft]'); if(draft){aprDraft(draft.getAttribute('data-apr-draft'));return;}
+    var cnt = t.closest('#rpAprCount');
+    if (cnt) { openAprModal(); return; }
+    if (t.closest('[data-apr-close]')) { closeAprModal(); return; }
+    var okb = t.closest('[data-apr-ok]');
+    if (okb) { aprDecide([+okb.getAttribute('data-apr-ok')], 'approve'); return; }
+    var nob = t.closest('[data-apr-no]');
+    if (nob) { aprAskReject([+nob.getAttribute('data-apr-no')]); return; }
+    var all = t.closest('[data-apr-all]');
+    if (all) { var ids = (aprData().pending || []).map(function(x){ return x.id; }); if (ids.length) aprDecide(ids, 'approve'); return; }
+    var retry = t.closest('[data-apr-retry]');
+    if (retry) { aprResubmit(retry.getAttribute('data-apr-retry')); return; }
+});
 function updateColsBadge(){
     var b = byId('rpColsBadge');
     if (b) b.textContent = proj.cols.length ? visCols().length + '/' + proj.cols.length : '';
@@ -3086,6 +3593,7 @@ function renderProjects(){
     var box = byId('ratingProjects');
     if (!box) return;
     renderProjTools();
+    syncAprBar();
     syncProjEditTools();
     applyCollapse();
     box.style.setProperty('--rp-z', String(zoomScale(proj.zoom)));
@@ -3936,6 +4444,7 @@ function requestData(force, refresh){
             if (!d.success) throw new Error(d.error || 'Ошибка загрузки');
             if (validISO(d.load_max_date)) st.loadMaxDate = d.load_max_date;
             if (d.unchanged) {
+            if (st.data && Object.prototype.hasOwnProperty.call(d, "approvals")) {st.data.approvals = d.approvals;syncAprBar();}
                 if (!st.data || d.version !== st.version) { load(true); return; }
                 ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by', 'no_data', 'load_as_of', 'load_max_date'].forEach(function(k){
                     if (k in d) st.data[k] = d[k]; else delete st.data[k];
@@ -4850,5 +5359,7 @@ document.addEventListener('change', function(e){
 
 function boot(){ if (isActive()) activate(); }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+
+
 })();
 """

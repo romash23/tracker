@@ -277,8 +277,9 @@ def test_real_rating_approval_manual_request_denied_403_not_csrf(factory):
     db.user_permissions_set(user, {'action.rating.approve': True})
     assert post(impersonate(app, user), '/api/plugins/rating/approve', quarter_names=[]).status_code == 403
     assert post(client, id=1, role='superadmin').status_code == 200
-    # Super passes authorization; this deliberately empty request fails business validation.
-    assert post(client, '/api/plugins/rating/approve', quarter_names=[]).status_code == 400
+    # Quarter-level approval is retired; records have their own versioned endpoint.
+    assert post(client, '/api/plugins/rating/approve', quarter_names=[]).status_code == 410
+    assert post(client, '/api/plugins/rating/approvals/decide', ids=[], decision='approve').status_code == 400
 
 
 def test_audit_metadata_permissions_and_no_passwords(env):
