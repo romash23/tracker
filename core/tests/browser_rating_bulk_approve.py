@@ -2,7 +2,7 @@
 Run with TRACKER_WORKSPACE and PYTHONPATH=output/pylib. Desktop only (1440), classic/new x light/dark.
 Only the disposable live_app copy is mutated; all API calls use authenticated browser contexts.
 """
-import os,sys,json,shutil,sqlite3,secrets,hashlib,threading,asyncio,traceback,time,math
+import os,sys,json,re,shutil,sqlite3,secrets,hashlib,threading,asyncio,traceback,time,math
 from pathlib import Path
 os.environ['OPENBLAS_NUM_THREADS']='1'
 CORE=Path(__file__).resolve().parents[1]
@@ -176,6 +176,10 @@ async def main():
     try:
      await pg.wait_for_function("()=>{const b=document.querySelector('.tracker-tab[data-tab=\"rating\"] .rating-approval-badge');return b&&!b.hidden&&b.textContent==='3'}",timeout=8000)
      ck(case+'_bar',(await pg.locator('#rpAprAllBar').inner_text()).strip()=='✓ Согласовать все (3)')
+     if theme=='dark':
+      col=await pg.evaluate("()=>getComputedStyle(document.getElementById('rpAprCount')).color")
+      rgb=[int(x)/255 for x in re.findall(r'\d+',col)[:3]];L=sum(w*((c/12.92) if c<=0.03928 else ((c+0.055)/1.055)**2.4) for w,c in zip((0.2126,0.7152,0.0722),rgb))
+      ck(case+'_pending_chip_readable',L>0.35,{'color':col,'lum':round(L,3)})
      await snap(pg,case+'_bar')
      await pg.locator('#rpAprCount').click();await pg.wait_for_selector('#rpAprAllTop')
      q=await pg.evaluate(QUEUE_JS)
