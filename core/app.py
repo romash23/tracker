@@ -1675,6 +1675,7 @@ def create_app():
         tasks = []
         # Комментарии проверки (tasks.folder) видит только администратор: остальным поле приходит пустым
         _cm_admin = (u.get('role') in ('admin', 'superadmin'))
+        _ext = _amap.extensions_by_task(db)  # бэклог п.2: продления срока для столбца «Дедлайн»
         for t in data['tasks']:
             tt = dict(t)
             if not _cm_admin:
@@ -1685,6 +1686,7 @@ def create_app():
             tt['completion_kind'] = _completion_kind(t)
             tt['plan'] = _amap.plan_info(t, _plan_day)  # v1.24: статус и этап плана (None — дат этапов нет)
             tt['map_end'] = _amap.map_end(t, _plan_day)  # v1.25: окончание текущего этапа (ГГГГ-ММ-ДД или '')
+            tt['extensions'] = _ext.get(t['id'], [])
             tasks.append(tt)
 
         all_tags = sorted({tag for t in data['tasks'] for tag in (t.get('tags') or [])})
@@ -4572,7 +4574,8 @@ def create_app():
         from db import TASK_STAGE_COLS as DB_STAGE_COLS
         # v1.25: поля проверки после правки — карта обновляет строку без перезагрузки
         out['task'] = dict({k: cur.get(k) or '' for k in ('deadline', 'map_plan_end', 'completed_at') + tuple(DB_STAGE_COLS)},
-                           plan=_amap.plan_info(cur), map_end=_amap.map_end(cur))
+                           plan=_amap.plan_info(cur), map_end=_amap.map_end(cur),
+                           extensions=_amap.extensions_by_task(db, [tid]).get(tid, []))
         if shift:
             out['shift'] = shift
         return jsonify(out)

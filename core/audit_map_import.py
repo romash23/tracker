@@ -1121,6 +1121,31 @@ def record_extension(tx, task, shift, reason, who, now=None):
         tx.exec('UPDATE tasks SET extended_deadline=? WHERE id=?', (shift['deadline'], task['id']))
 
 
+def extensions_by_task(db, task_ids=None):
+    """Бэклог п.2: продления срока для столбца «Дедлайн» карты — {task_id: [{at, days, prev, new, reason}]} по дате.
+    Таблицы task_extensions ещё нет (старая БД) -> {}."""
+    sql, args = 'SELECT task_id, extended_at, days_added, prev_deadline, new_deadline, comment FROM task_extensions', ()
+    if task_ids is not None:
+        ids = [str(i) for i in task_ids if i]
+        if not ids:
+            return {}
+        sql += ' WHERE task_id IN (%s)' % ','.join('?' * len(ids))
+        args = tuple(ids)
+    try:
+        rows = db.query(sql + ' ORDER BY extended_at, id', args)
+    except Exception as e:
+        if 'no such table' in str(e):
+            return {}
+        raise
+    out = {}
+    for r in rows:
+        out.setdefault(r['task_id'], []).append({
+            'at': str(r.get('extended_at') or '')[:10], 'days': int(r.get('days_added') or 0),
+            'prev': str(r.get('prev_deadline') or '')[:10], 'new': str(r.get('new_deadline') or '')[:10],
+            'reason': str(r.get('comment') or '')[:300]})
+    return out
+
+
 def complete_after_approval(tx, row_pos, values, today=None):
     """v1.25: суперадмин согласовал строку «Таблицы текущих проектов» -> проверки этой строки в «Оценка ТБ» получают
     «Завершено» (статус трекера done, дата завершения — сегодня) и уходят из карты в «Завершённые». Строка проверки —

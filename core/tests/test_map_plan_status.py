@@ -251,6 +251,30 @@ def test_extension_needs_reason_and_is_recorded(env):
     e = db.query_one('SELECT * FROM task_extensions WHERE task_id=?', ('x',))
     assert e['comment'] == 'ТБ не прислал возражения' and e['new_deadline'] == dl and e['prev_deadline'] == day(60)
     assert e['days_added'] == (amap._pdate(dl) - amap._pdate(day(60))).days > 0
+    # бэклог п.2: продление приходит в ответе и в state — для значка ↻N и подсказки в столбце «Дедлайн»
+    x = r.get_json()['task']['extensions']
+    assert len(x) == 1 and x[0]['reason'] == 'ТБ не прислал возражения' and x[0]['new'] == dl and x[0]['prev'] == day(60)
+    d = as_user(app, 1).get('/api/tracker/state').get_json()
+    t = {k['id']: k for k in d['tasks']}
+    assert t['x']['extensions'] == x
+
+
+def test_extensions_by_task_groups_and_tolerates_old_db(env):
+    app, db, m = env
+    add_task(db, 'a'); add_task(db, 'b')
+    db.exec('CREATE TABLE IF NOT EXISTS task_extensions (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, '
+            'extended_at TEXT NOT NULL, days_added INTEGER NOT NULL, prev_deadline TEXT DEFAULT \'\', new_deadline TEXT DEFAULT \'\', '
+            'comment TEXT DEFAULT \'\')')
+    for at, days, prev, new, why in (('2026-12-02 10:00:00', 5, '2026-12-10', '2026-12-15', 'вторая'),
+                                     ('2026-11-01 09:00:00', 10, '2026-11-30', '2026-12-10', 'первая')):
+        db.exec('INSERT INTO task_extensions (task_id, extended_at, days_added, prev_deadline, new_deadline, comment) '
+                'VALUES (?,?,?,?,?,?)', ('a', at, days, prev, new, why))
+    x = amap.extensions_by_task(db)
+    assert [e['reason'] for e in x['a']] == ['первая', 'вторая'] and 'b' not in x   # по дате, только продлённые
+    assert x['a'][0] == {'at': '2026-11-01', 'days': 10, 'prev': '2026-11-30', 'new': '2026-12-10', 'reason': 'первая'}
+    assert amap.extensions_by_task(db, ['b']) == {} and amap.extensions_by_task(db, []) == {}
+    db.exec('DROP TABLE task_extensions')
+    assert amap.extensions_by_task(db) == {}   # старая БД без таблицы — без ошибки
 
 
 def test_manual_done_rejected_cancel_allowed(env):

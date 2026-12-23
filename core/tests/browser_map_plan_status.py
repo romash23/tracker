@@ -241,7 +241,9 @@ async def editor_and_bell(br):
   ck('ext_popup_fits_viewport',bool(fit) and fit['top']>=0 and fit['bottom']<=fit['vh'] and fit['save_bottom']<=fit['vh'],fit)  # окно выросло после предпросмотра — «Сохранить» на экране
   await pg.locator('#kpEdPop [data-ed="save"]').click();await pg.wait_for_timeout(400);o=await pg.evaluate(ED_JS)
   ck('ext_reason_required',bool(o) and 'причину' in o['msg'] and row(tid)['deadline']==day(60),o and o['msg'])
-  await pg.locator('#kpEdReason').fill(REASON_EXT);await snap(pg,'editor_reason_classic_light')
+  await pg.locator('#kpEdReason').fill(REASON_EXT);await pg.wait_for_timeout(150);o=await pg.evaluate(ED_JS)
+  ck('ext_reason_msg_clears_on_input',bool(o) and not o['msg'].strip(),o and o['msg'])  # бэклог п.2: ошибка уходит сразу после ввода причины
+  await snap(pg,'editor_reason_classic_light')
   j=await save();r=row(tid);x=exts(tid)
   ck('ext_saved',j.get('success') and r['deadline']==day(71) and stg(r,'реализация_согласования')==day(21) and stg(r,'реализация_возражения')==day(-1),
      {'j':{k:j.get(k) for k in ('success','error')},'deadline':r['deadline']})
@@ -250,6 +252,13 @@ async def editor_and_bell(br):
      and e['new_deadline']==day(71) and bool(e['created_by']) and json.loads(e['new_stages_json']).get('реализация_согласования')==day(21),e and dict(e))
   t=await pg.evaluate(STATE_JS,tid);v=await pg.evaluate(END_JS,[tid])
   ck('ext_map_row_updated',bool(t) and t['map_end']==day(20) and t['deadline']==day(71) and (v.get(tid) or {}).get('text')==fmt(day(20)),{'state':t,'end':v.get(tid)})
+  # бэклог п.2: «Дедлайн» = срок + значок ↻N с причинами; «До конца этапа» = дни до окончания этапа
+  try: await pg.wait_for_function("id=>{const b=document.querySelector('.kp-row[data-id=\"'+id+'\"] td.kp-term .kp-ext');return !!b}",arg=tid,timeout=6000)
+  except Exception: pass
+  q=await pg.evaluate("""id=>{const tr=document.querySelector('.kp-row[data-id="'+id+'"]');if(!tr)return null;const tm=tr.querySelector('td.kp-term'),b=tm&&tm.querySelector('.kp-ext'),
+   dd=tr.querySelector('td.kp-days');return {term:tm?tm.textContent.trim():'',badge:b?b.textContent.trim():'',tip:b?b.title:'',days:dd?dd.textContent.trim():''}}""",tid)
+  ck('deadline_cell_badge',bool(q) and q['term'].startswith(fmt(day(71))) and q['badge']=='↻%d'%(n0+1) and REASON_EXT in q['tip'] and fmt(day(71)) in q['tip'],q)
+  ck('days_left_cell',bool(q) and q['days']=='20 дн.',q)
   # 5. back: Оценка ТБ -> Реализация; the last Реализация stage runs until today, Запас/Оценка ТБ move after it
   tid=T['back']['id'];n0=len(exts(tid));o=await open_ed(tid)
   ck('back_editor_current',o['on']=='Оценка ТБ',o)

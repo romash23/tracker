@@ -1111,10 +1111,11 @@ var KP_COLS = [
               : '<span class="task-card-badge status-' + escapeHtml(sv) + '" title="«Статус АП» не задан, показан статус трекера">' + escapeHtml(KP_ST[sv] || sv) + '</span>';
           return '<td class="kp-mapst-td">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП»">' + inner + '</button>' : inner) + '</td>';
       } },
-    { id: 'term', label: 'Срок',
-      vals: function(t) { var s = kpTerm(t); return s ? [s] : []; },
-      sort: function(t) { return kpStrKey(t.deadline || t.start_date); },
-      cell: function(t) { return '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + escapeHtml(kpTerm(t) || '—') + '</td>'; } },
+    /* бэклог п.2: «Срок» -> «Дедлайн» (дат начала проверок нет); ↻N — сколько раз продлевали, в подсказке причины */
+    { id: 'term', label: 'Дедлайн',
+      vals: function(t) { return t.deadline ? [kpFmtD(t.deadline)] : []; },
+      sort: function(t) { return kpStrKey(t.deadline); },
+      cell: function(t) { return '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + (t.deadline ? escapeHtml(kpFmtD(t.deadline)) : kpMuted()) + kpExtBadge(t) + '</td>'; } },
     { id: 'planend', label: 'Оконч. этапа', wrap: true,
       vals: function(t) { var e = kpMapEnd(t), p = e ? kpFmtD(e) : kpFlat(t.map_plan_end); return p ? [p] : []; },
       sort: function(t) { return kpStrKey(kpMapEnd(t) || t.map_plan_end); },
@@ -1123,10 +1124,15 @@ var KP_COLS = [
           var inner = txt ? '<span class="kp-end' + (od ? ' kp-overdue' : '') + '" title="' + escapeHtml(od ? 'Этап должен был закончиться ' + txt + ', а статус не обновлён' : 'Окончание текущего этапа') + '">' + escapeHtml(txt) + '</span>' : kpMuted();
           return '<td class="kp-planend' + (od ? ' kp-planend-od' : '') + '">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП» и дату окончания этапа">' + inner + '</button>' : inner) + '</td>';
       } },
-    { id: 'days', label: 'Длительность этапа', wrap: true,
-      vals: function(t) { var d = trkDaysSinceStart(t); return d === null ? [] : [d + ' дн.']; },
-      sort: function(t) { var d = trkDaysSinceStart(t); return d === null ? [2, 0] : [0, d]; },
-      cell: function(t) { var d = trkDaysSinceStart(t); return '<td class="kp-days">' + (d === null ? kpMuted() : d + ' дн.') + '</td>'; } },
+    /* бэклог п.2: «Длит. этапа» -> «До конца этапа»: дни до «Оконч. этапа», после неё — «просрочено N дн.» */
+    { id: 'days', label: 'До конца этапа', wrap: true,
+      vals: function(t) { var d = kpDaysLeft(t); return d === null ? [] : [kpDaysLeftTxt(d)]; },
+      sort: function(t) { var d = kpDaysLeft(t); return d === null ? [2, 0] : [0, d]; },
+      cell: function(t) {
+          var d = kpDaysLeft(t);
+          return '<td class="kp-days">' + (d === null ? kpMuted() : '<span class="kp-left' + (d < 0 ? ' kp-overdue' : '') + '" title="'
+              + escapeHtml('Окончание текущего этапа: ' + kpFmtD(kpMapEnd(t))) + '">' + escapeHtml(kpDaysLeftTxt(d)) + '</span>') + '</td>';
+      } },
     { id: 'lead', label: 'Руководитель',
       vals: function(t, c) { return t.lead_department ? [c.abbr(t.lead_department)] : (t.map_lead_tb ? [kpFlat(t.map_lead_tb)] : []); },
       sort: function(t, c) { return kpStrKey(t.lead_department ? c.abbr(t.lead_department) : t.map_lead_tb); },
@@ -1158,7 +1164,7 @@ var KP_COLS = [
       cell: function(t) { var f = String(t.final_doc_no || '').trim(); return '<td class="kp-fdoc">' + (f ? kpCut(t, 'fdoc', f, { chars: 24 }) : kpMuted()) + '</td>'; } }
 ];
 /* короткие подписи в шапке (в «☰ Колонки» и меню столбца — полные): узкий столбец без переносов посреди слова */
-var KP_HYPH = { lead: 'Рук. ТБ', days: 'Длит. этапа', planend: 'План. заверш.', comment: 'Коммент.', fdoc: 'Итог. док.' };
+var KP_HYPH = { lead: 'Рук. ТБ', days: 'До конца этапа', planend: 'Оконч. этапа', comment: 'Коммент.', fdoc: 'Итог. док.' };
 function kpAllCols() {
     var isAdm = !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
     return KP_COLS.filter(function(c) { return !c.admin || isAdm; });
@@ -1451,7 +1457,7 @@ function kpRenderTools(isList) {
             + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadBtn" aria-pressed="false" title="Показать столбцы банков с «Загрузкой ТБ» (правка прямо в ячейке, как в Excel)">⚖ Нагрузка ТБ</button>'
             + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadEditBtn" hidden>Корректировать нагрузку</button>'
             + '<button type="button" class="kp-tbtn" id="kpLoadSaveBtn" hidden>Сохранить</button><button type="button" class="kp-tbtn" id="kpLoadCancelBtn" hidden>Отмена</button><span id="kpLoadDraftCount" hidden></span>'
-            + '<input type="search" id="kpMapSearch" placeholder="Поиск по карте" aria-label="Поиск по карте"><select id="kpMapSort" aria-label="Сортировка карты"><option value="deadline_asc">Срок ↑</option><option value="deadline_desc">Срок ↓</option><option value="name_asc">Название А–Я</option><option value="name_desc">Название Я–А</option><option value="status">Статус</option><option value="direction_asc">Направление А–Я</option><option value="direction_desc">Направление Я–А</option><option value="pocket_asc">Карман А–Я</option><option value="pocket_desc">Карман Я–А</option></select>'
+            + '<input type="search" id="kpMapSearch" placeholder="Поиск по карте" aria-label="Поиск по карте"><select id="kpMapSort" aria-label="Сортировка карты"><option value="deadline_asc">Дедлайн ↑</option><option value="deadline_desc">Дедлайн ↓</option><option value="name_asc">Название А–Я</option><option value="name_desc">Название Я–А</option><option value="status">Статус</option><option value="direction_asc">Направление А–Я</option><option value="direction_desc">Направление Я–А</option><option value="pocket_asc">Карман А–Я</option><option value="pocket_desc">Карман Я–А</option></select>'
             + '<span class="btn-seg kp-dir-seg" id="kpDirSeg" role="group" aria-label="Направление проверок">'
             + '<button type="button" class="btn-seg-btn" data-dir="all">Всего ОАМ</button>'
             + '<button type="button" class="btn-seg-btn" data-dir="corp">Корпоративное</button>'
@@ -1574,6 +1580,9 @@ function kpPopEl() {
         el.addEventListener('click', kpPopClick);
         el.addEventListener('change', kpPopChange);
         el.addEventListener('input', kpPopInput);
+        el.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('kp-search')) { e.preventDefault(); kpApplySearch(); kpClosePop(); }
+        });
     }
     return el;
 }
@@ -1732,15 +1741,18 @@ function kpPopClick(e) {
     } else if (act === 'selall' || act === 'selnone') {
         var mv = kpMatchingVals(), sel = kpSel(id);
         if (act === 'selall') { if (mv.q) { sel = {}; mv.hits.forEach(function(v) { sel[v.t] = true; }); } else m.vals.forEach(function(v) { sel[v.t] = true; }); }
-        else if (mv.q) mv.hits.forEach(function(v) { delete sel[v.t]; });
         else sel = {};
+        if (mv.q) {   /* при поиске — только черновик по найденным, применится по «Готово» */
+            $('kpPop').querySelectorAll('.kp-vals li:not([hidden]) input[data-vi]').forEach(function(cb) { cb.checked = act === 'selall'; });
+            return;
+        }
         kpSetValues(id, sel);
     } else if (act === 'clear') {
         delete kp.filters[id];
         if (kp.sort.id === id) kp.sort = { id: '', dir: 0 };
         var s = $('kpPop').querySelector('.kp-search'); if (s) { s.value = ''; kpPopInput({ target: s }); }
         kpRerender(); kpSyncColMenu(false);
-    } else if (act === 'close') kpClosePop();
+    } else if (act === 'close') { kpApplySearch(); kpClosePop(); }
 }
 function kpPopChange(e) {
     var m = kp.menu, t = e.target; if (!m || !t) return;
@@ -1758,18 +1770,42 @@ function kpPopChange(e) {
         if (!f.nonEmpty && !f.values) delete kp.filters[m.id];
         kpRerender(); kpSyncColMenu(false);
     } else if (t.hasAttribute('data-vi')) {
+        if (kpMatchingVals().q) return;   /* черновик поиска */
         var sel = kpSel(m.id), v = m.vals[+t.getAttribute('data-vi')].t;
         if (t.checked) sel[v] = true; else delete sel[v];
         kpSetValues(m.id, sel);
     }
 }
+/* бэклог п.2: поиск в фильтре столбца работает как в Excel — найденные значения отмечены,
+   галочки правятся как черновик, «Готово» (или Enter) оставляет в фильтре только отмеченные найденные.
+   Значения вне поиска на результат не влияют; если ничего не найдено — фильтр не меняется. */
 function kpPopInput(e) {
     var t = e.target; if (!t || !t.classList || !t.classList.contains('kp-search')) return;
-    var q = t.value.trim().toLowerCase(), el = $('kpPop');
+    var q = t.value.trim().toLowerCase(), el = $('kpPop'), hits = 0;
     el.querySelectorAll('.kp-vals li').forEach(function(li) {
         var lb = li.querySelector('label'); if (!lb) return;
         li.hidden = !!q && (lb.getAttribute('title') || '').toLowerCase().indexOf(q) < 0;
+        if (!li.hidden) hits++;
+        var cb = lb.querySelector('input[data-vi]'); if (q && cb && !li.hidden) cb.checked = true;
     });
+    var ul = el.querySelector('.kp-vals'), nh = el.querySelector('.kp-nohit');
+    if (q && !hits && ul && !nh) { nh = document.createElement('li'); nh.className = 'kp-meta kp-nohit'; ul.appendChild(nh); }
+    if (nh) { nh.hidden = !q || hits > 0; nh.textContent = 'Ничего не найдено — «Готово» оставит фильтр как был'; }
+    var ok = el.querySelector('[data-act="close"]');
+    if (ok) ok.textContent = q && hits ? 'Готово (' + hits + ')' : 'Готово';
+    if (!q) kpSyncColMenu(false);
+}
+/* «Готово» при активном поиске: фильтр = отмеченные среди найденных */
+function kpApplySearch() {
+    var m = kp.menu, el = $('kpPop'); if (!m || m.type !== 'col' || !el) return false;
+    var mv = kpMatchingVals(); if (!mv.q) return false;
+    if (!mv.hits.length) return true;
+    var sel = {};
+    el.querySelectorAll('.kp-vals li:not([hidden]) input[data-vi]').forEach(function(cb) {
+        if (cb.checked) sel[m.vals[+cb.getAttribute('data-vi')].t] = true;
+    });
+    kpSetValues(m.id, sel);
+    return true;
 }
 /* ---- правка «Статус АП» и «Загрузки ТБ» прямо в таблице карты ---- */
 var TRK_LOAD_K = { 'проверка': 1, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1 };
@@ -1784,6 +1820,23 @@ function kpFmtD(iso) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''
 function kpOverdue(t) {
     var e = kpMapEnd(t);
     return /^\d{4}-\d{2}-\d{2}$/.test(e) && e < todayISO() && !kpTaskClosed(t) && !/^отмен/i.test(String(t.map_status || '').trim());
+}
+/* бэклог п.2: дней до окончания текущего этапа (отриц. — просрочено); null — даты нет, проверка закрыта или отменена */
+function kpDaysLeft(t) {
+    var e = kpMapEnd(t);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(e) || kpTaskClosed(t) || /^отмен/i.test(String(t.map_status || '').trim())) return null;
+    var a = String(todayISO()).split('-'), b = e.split('-');
+    return Math.round((Date.UTC(+b[0], b[1] - 1, +b[2]) - Date.UTC(+a[0], a[1] - 1, +a[2])) / 864e5);
+}
+function kpDaysLeftTxt(d) { return d < 0 ? 'просрочено ' + (-d) + ' дн.' : (d === 0 ? 'сегодня' : d + ' дн.'); }
+function kpExtBadge(t) {
+    var x = Array.isArray(t && t.extensions) ? t.extensions : [];
+    if (!x.length) return '';
+    var tip = 'Срок продлевали: ' + x.length + '\n' + x.map(function(e) {
+        return (e.at ? kpFmtD(e.at) + ': ' : '') + (e.prev ? kpFmtD(e.prev) : '—') + ' → ' + (e.new ? kpFmtD(e.new) : '—')
+            + (e.days ? ' (' + (e.days > 0 ? '+' : '') + e.days + ' дн.)' : '') + (e.reason ? ' — ' + e.reason : '');
+    }).join('\n');
+    return ' <span class="kp-ext" title="' + escapeHtml(tip) + '">↻' + x.length + '</span>';
 }
 function kpMsKey(m) { return KP_MS_KEY[String(m || '').trim().toLowerCase().replace(/ё/g, 'е')] || 'other'; }
 function kpPlanNote(t) { var p = t && t.plan; return p ? ' · по плану: ' + (p.stage_label ? 'этап «' + p.stage_label + '»' : 'этапы ещё не начались') : ''; }
@@ -1971,6 +2024,11 @@ function kpOpenEditor(btn) {
         });
         el.addEventListener('change', function(e) { if (e.target && e.target.id === 'kpEdEnd') { endTouched = true; preview(); } });
         el.addEventListener('keydown', function(e) { if (e.key === 'Enter' && e.target && e.target.id === 'kpEdReason') { e.preventDefault(); saveSt(); } });
+        /* бэклог п.2: ошибка «Укажите причину» исчезает, как только причина введена */
+        el.addEventListener('input', function(e) {
+            if (!e.target || e.target.id !== 'kpEdReason' || !e.target.value.trim()) return;
+            var msg = el.querySelector('.kp-ed-msg.err'); if (msg) { msg.textContent = ''; msg.className = 'kp-ed-msg'; }
+        });
     } else {
         var o = trkMapScores(t), banks = TRK_MAP_BANKS.slice();
         Object.keys(o).forEach(function(b) { if (banks.indexOf(b) < 0) banks.push(b); });

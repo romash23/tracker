@@ -11918,6 +11918,12 @@ html body .task-card-badge.kp-mapst.kp-ms-cancel { background:#4b5563 !important
 .kp-planend .kp-edit:hover .kp-end, .kp-planend .kp-edit:focus-visible .kp-end { text-decoration:underline dotted; }
 html body .kp-end.kp-overdue { color:#b91c1c !important; font-weight:700; background:rgba(239,68,68,.12); border-radius:4px; padding:0 4px; }
 html body:not(.trk-theme-light) .kp-end.kp-overdue { color:#fca5a5 !important; background:rgba(239,68,68,.22); }
+/* бэклог п.2: «До конца этапа» (просрочено — красным, как «Оконч. этапа») и значок продлений в «Дедлайн» */
+html body .kp-left.kp-overdue { color:#b91c1c !important; font-weight:700; background:rgba(239,68,68,.12); border-radius:4px; padding:0 4px; }
+html body:not(.trk-theme-light) .kp-left.kp-overdue { color:#fca5a5 !important; background:rgba(239,68,68,.22); }
+.kp-table .kp-ext { display:inline-block; margin-left:4px; padding:0 5px; border-radius:8px; font-size:11px; font-weight:700; line-height:16px;
+  color:#92400e; background:rgba(245,158,11,.18); cursor:help; white-space:nowrap; }
+html body:not(.trk-theme-light) .kp-table .kp-ext { color:#fcd34d; background:rgba(245,158,11,.22); }
 .kp-ed-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; font-size:12px; }
 .kp-ed-row input { font:inherit; padding:3px 6px; border-radius:6px; border:1px solid rgba(127,127,127,.45); background:transparent; color:inherit; min-width:0; }
 .kp-ed-row input[type=date] { color-scheme:light dark; }
