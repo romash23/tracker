@@ -1761,6 +1761,78 @@ def sync_tasks(db, user=None, only_if_changed=False):
     return {'skipped': 'conflict'}
 
 
+# ---------------- v1.22: «Оценка ТБ» -> подсветка в таблице проектов; завершённые задачи -> выбор названия ----------------
+EVAL_STAGE_COL = 'stage_оценка_тб_start'
+EVAL_MAP_STATUS = 'оценка'
+
+
+def _task_hints(db):
+    """Подсказки для «Таблицы текущих проектов» (отдаются только admin/superadmin; v1.22).
+    eval — проверки и прочие задачи, которые ждут оценки ТБ: не завершены и не отменены (ни в трекере, ни в карте) и
+      либо «Статус АП» карты = «Оценка», либо наступило начало этапа «Оценка ТБ» (stage_оценка_тб_start <= сегодня,
+      Europe/Samara; это последний этап, он длится до срока). in_table/row_pos — строка проекта уже есть: связь
+      rating_task_links или строка с тем же названием (amap.norm_name). Сначала задачи без строки.
+    done — завершённые задачи (трекер done или карта «Завершено», не отменённые), которых ещё нет в таблице: список
+      выбора в поле «Название проекта» новой строки, сначала завершённые позже. Ручной ввод названия не ограничен.
+    -> {'eval': [...], 'done': [...], 'today': 'ГГГГ-ММ-ДД'}"""
+    import audit_map_import as amap
+    out = {'eval': [], 'done': [], 'today': ''}
+    try:
+        today = amap.samara_today().isoformat()
+        out['today'] = today
+        tcols = _cols(db, 'tasks')
+        want = ('id', 'name', 'status', 'task_kind', 'task_type', 'pocket', 'completed_at', 'deadline', 'map_status',
+                EVAL_STAGE_COL)
+        sel = ', '.join(('"%s"' % c) if c in tcols else ("'' AS \"%s\"" % c) for c in want)
+        tasks = db.query('SELECT ' + sel + ' FROM tasks')
+        name_col = next((r['pos'] for r in db.query('SELECT pos, name FROM rating_project_columns')
+                         if _norm(r['name']) == 'название проекта'), None)
+        exist = {r['row_pos'] for r in db.query('SELECT DISTINCT row_pos FROM rating_project_cells')}
+        by_name = {}
+        if name_col is not None:
+            for r in db.query('SELECT row_pos, value FROM rating_project_cells WHERE col_pos=? ORDER BY row_pos',
+                              (name_col,)):
+                try:
+                    v = json.loads(r['value'])
+                except (TypeError, ValueError):
+                    v = r['value']
+                k = amap.norm_name('' if v is None else str(v))
+                if k:
+                    by_name.setdefault(k, r['row_pos'])
+        links = {r['task_id']: r['row_pos'] for r in db.query('SELECT task_id, row_pos FROM rating_task_links')
+                 if r['row_pos'] in exist}
+        for t in tasks:
+            name = str(t['name'] or '').strip()
+            if not name:
+                continue
+            status, ms = str(t['status'] or '').strip().lower(), _norm(t['map_status'])
+            if status == 'cancelled' or ms in amap.STATUS_CANCEL:
+                continue
+            rp = links.get(t['id'])
+            if rp is None:
+                rp = by_name.get(amap.norm_name(name))
+            tt = t['task_type'] or ''
+            item = {'id': t['id'], 'name': name, 'kind': 'other' if (t['task_kind'] or '') == 'other' else 'audit',
+                    'direction': 'К' if tt == 'корпоративная' else ('Р' if tt == 'розничная' else ''),
+                    # карман — в написании справочника таблицы (синонимы rating_values); без нечёткого сопоставления
+                    'pocket': normalize_project_value('Карман', str(t['pocket'] or '').strip())}
+            if status == 'done' or ms in amap.STATUS_DONE:
+                if rp is None:
+                    item['completed_at'] = str(t['completed_at'] or '')[:10]
+                    out['done'].append(item)
+                continue
+            start, by_status = str(t[EVAL_STAGE_COL] or '')[:10], ms == EVAL_MAP_STATUS
+            if by_status or (start and start <= today):
+                item.update(row_pos=rp, in_table=rp is not None, stage_start=start,
+                            deadline=str(t['deadline'] or '')[:10], reason='map' if by_status else 'stage')
+                out['eval'].append(item)
+        out['eval'].sort(key=lambda x: (x['in_table'], amap.norm_name(x['name'])))
+        out['done'].sort(key=lambda x: x['completed_at'] or '', reverse=True)
+    except Exception as e:
+        print('[rating] task hints: %s: %s' % (type(e).__name__, e))
+    return out
+
+
 def _user_name(user):
     u = user or {}
     return str(u.get('full_name') or u.get('name') or u.get('display_name') or u.get('username') or '')
@@ -2658,6 +2730,8 @@ def register(app, db, hooks):
         dir_arg = request.args.get('direction') or 'all'
         load = _map_load(db, as_of=as_of, direction=dir_arg)
         out.update(load=load, load_as_of=load['load_as_of'], load_max_date=load['load_max_date'])
+        if out['can_edit']:  # v1.22: задачи на этапе «Оценка ТБ» и завершённые задачи (и в ответе unchanged)
+            out['task_hints'] = _task_hints(db)
         try:
             refresh = request.args.get('refresh') == '1'
             known = request.args.get('v')
@@ -3504,10 +3578,148 @@ function newRowsHtml(vis){  // новые строки (режим редакт�
             var attrs = ' class="rp-inp" data-n="' + n + '" data-j="' + j + '" aria-label="Новая строка: ' + esc(proj.cols[j]) + '"';
             var del = k ? '' : '<button type="button" class="rp-rowdel" data-n="' + n + '" title="Убрать новую строку" aria-label="Убрать новую строку">✕</button>';
             return '<td data-c="' + j + '" class="' + colCls(j) + '">' + del +
-                projectInput(j, val, attrs) + '</td>';
+                (j === nameColIdx() ? nameInput(val, attrs) : projectInput(j, val, attrs)) + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
+/* v1.22: задачи на этапе «Оценка ТБ» подсвечиваются; название проекта — вручную или из списка завершённых задач */
+function taskHints(){ var h = st.data && st.data.task_hints; return h || { eval: [], done: [] }; }
+function colByName(name){ for (var j = 0; j < proj.cols.length; j++) if (norm(proj.cols[j]) === name) return j; return null; }
+function nameColIdx(){ return colByName('название проекта'); }
+function fmtDay(s){ var m = String(s || '').slice(0, 10).split('-'); return m.length === 3 ? m[2] + '.' + m[1] + '.' + m[0] : String(s || ''); }
+function evalRowMap(){
+    var m = dict();
+    (taskHints().eval || []).forEach(function(x){ if (x.row_pos != null) m[String(x.row_pos)] = x; });
+    return m;
+}
+function evalOfRow(r, em){
+    var pos = (proj.src && proj.src.row_pos) || [], rp = pos[r.i];
+    return rp == null ? null : ((em || evalRowMap())[String(rp)] || null);
+}
+function evalTagHtml(x){
+    return x ? '<span class="rp-eval-tag" title="' + esc((x.kind === 'other' ? 'Задача' : 'Проверка') + ' на этапе «Оценка ТБ»: выставьте баллы банкам') + '">⚑ Оценка ТБ</span>' : '';
+}
+function nameInput(val, attrs){
+    return '<input type="text"' + attrs.replace('class="rp-inp"', 'class="rp-inp rp-name-inp"') + ' list="rpTaskList" autocomplete="off"' +
+        ' placeholder="Название вручную или выбор из завершённых" title="Введите название проекта вручную или выберите из списка завершённых задач" value="' + esc(val) + '">';
+}
+function renderTaskList(){
+    var dl = byId('rpTaskList');
+    if (!dl) return;
+    dl.innerHTML = (taskHints().done || []).map(function(x){
+        var meta = [x.kind === 'other' ? 'Задача' : 'АП', x.completed_at ? 'завершена ' + fmtDay(x.completed_at) : 'завершена', x.direction || ''].filter(Boolean).join(' · ');
+        return '<option value="' + esc(x.name) + '" label="' + esc(meta) + '"></option>';
+    }).join('');
+}
+function taskByName(v){
+    var k = norm(v);
+    if (!k) return null;
+    var h = taskHints(), all = (h.done || []).concat(h.eval || []);
+    for (var i = 0; i < all.length; i++) if (norm(all[i].name) === k) return all[i];
+    return null;
+}
+function fillFromTask(a, x){  // направление и карман — только в пустые поля и только значения из справочника таблицы
+    var out = [], ch = (proj.src && proj.src.choices) || {};
+    [[colByName('направление'), x.direction, 'direction'], [colByName('карман'), x.pocket, 'pocket']].forEach(function(p){
+        if (p[0] == null || !p[1] || String(a[p[0]] == null ? '' : a[p[0]]).trim()) return;
+        if (ch[p[2]] && ch[p[2]].indexOf(p[1]) < 0) return;  // нет в справочнике: сервер не примет, пользователь выберет сам
+        a[p[0]] = p[1]; out.push(p[0]);
+    });
+    return out;
+}
+function autofillFromTask(inp, a){
+    if (+inp.getAttribute('data-j') !== nameColIdx()) return;
+    var x = taskByName(inp.value), tr = inp.closest('tr');
+    if (!x || !tr) return;
+    fillFromTask(a, x).forEach(function(j){
+        var el = tr.querySelector('.rp-inp[data-j="' + j + '"]');
+        if (!el) return;
+        el.value = a[j]; fitInp(el);
+    });
+}
+function renderEvalBar(){
+    var b = byId('rpEvalBar');
+    if (!b) return;
+    var list = taskHints().eval || [];
+    proj.hintSig = JSON.stringify((st.data && st.data.task_hints) || null);
+    if (!list.length) { b.hidden = true; b.innerHTML = ''; return; }
+    var todo = list.filter(function(x){ return !x.in_table; }).length;
+    b.innerHTML = '<div class="rp-eval-title">⚑ На этапе «Оценка ТБ»: ' + list.length + ' — выставьте баллы' +
+        (todo ? '<span class="rp-eval-todo">без строки в таблице: ' + todo + '</span>' : '') + '</div><div class="rp-eval-list">' +
+        list.map(function(x, k){
+            var when = x.reason === 'stage' && x.stage_start ? 'этап с ' + fmtDay(x.stage_start) : 'статус «Оценка»';
+            return '<div class="rp-eval-item' + (x.in_table ? ' rp-eval-done' : '') + '">' +
+                '<span class="rp-eval-kind">' + (x.kind === 'other' ? 'Задача' : 'АП') + '</span>' +
+                '<span class="rp-eval-name" title="' + esc(x.name) + '">' + esc(x.name) + '</span>' +
+                '<span class="rp-eval-when">' + esc(when) + '</span>' +
+                (x.in_table ? '<button type="button" class="rt-tbtn rp-eval-go" data-eval-go="' + k + '" title="Прокрутить таблицу к строке проекта">✓ В таблице ↓</button>'
+                    : '<button type="button" class="rt-tbtn rt-primary rp-eval-add" data-eval-add="' + k + '" title="Добавить строку с этим названием, направлением и карманом">+ Оценить</button>') +
+                '</div>';
+        }).join('') + '</div>';
+    b.hidden = false;
+}
+function syncHints(){
+    if (JSON.stringify((st.data && st.data.task_hints) || null) === proj.hintSig) return;
+    if (!proj.editing && byId('ratingProjectsScroll')) refreshProjects();
+    else { renderEvalBar(); renderTaskList(); }
+}
+function evalAdd(k){
+    var x = (taskHints().eval || [])[k];
+    if (!x) return;
+    if (!proj.editing) toggleProjEdit();
+    if (!proj.editing) return;
+    var nj = nameColIdx(), qj = colByName('квартал'), n = -1;
+    if (nj != null) proj.added.forEach(function(r, i){ if (n < 0 && norm(r[nj]) === norm(x.name)) n = i; });
+    if (n < 0) {  // повторное «+ Оценить» не плодит дубль: фокус на уже добавленную строку
+        addProjRow();
+        var a = proj.added[0];
+        if (!a) return;
+        if (nj != null) a[nj] = x.name;
+        fillFromTask(a, x);
+        refreshProjects(); syncProjEditTools();
+        n = 0;
+    } else if (window.trkNotify) window.trkNotify('Строка для этой задачи уже добавлена — заполните квартал и баллы', 'info');
+    var tr = document.querySelector('#ratingProjects tr.rp-new[data-n="' + n + '"]');
+    if (tr && n) tr.scrollIntoView({ block: 'center' });
+    var f = tr && tr.querySelector('.rp-inp[data-j="' + (qj == null ? nj : qj) + '"]');
+    if (f) f.focus({ preventScroll: true });
+}
+function evalGo(k){
+    var x = (taskHints().eval || [])[k];
+    if (!x || x.row_pos == null) return;
+    if (proj.collapsed) toggleCollapse();
+    var pos = (proj.src && proj.src.row_pos) || [], i = pos.indexOf(x.row_pos);
+    var tr = i < 0 ? null : document.querySelector('#ratingProjects tr[data-i="' + i + '"]');
+    if (!tr) { if (window.trkNotify) window.trkNotify('Строка проекта скрыта фильтрами таблицы', 'error'); return; }
+    tr.scrollIntoView({ block: 'center' });
+    tr.classList.add('rp-eval-flash');
+    setTimeout(function(){ tr.classList.remove('rp-eval-flash'); }, 1600);
+}
+(function(){
+    if (byId('trkRatingEvalCss')) return;
+    var el = document.createElement('style'); el.id = 'trkRatingEvalCss';
+    el.textContent = [
+        '#panel-rating .rp-eval-bar{margin:0 0 8px;padding:8px 10px;border:1px solid #f59e0b;border-left-width:4px;border-radius:6px;background:color-mix(in srgb,#f59e0b 10%,var(--trk-card-bg));color:var(--trk-text)}',
+        '#panel-rating .rp-eval-bar[hidden]{display:none!important}',
+        '#panel-rating .rp-eval-title{display:flex;align-items:center;gap:10px;font-weight:700;margin-bottom:6px}',
+        '#panel-rating .rp-eval-todo{font-weight:600;font-size:12px;padding:1px 8px;border-radius:9px;background:#f59e0b;color:#1f2937}',
+        '#panel-rating .rp-eval-list{display:flex;flex-direction:column;gap:4px;max-height:140px;overflow:auto}',
+        '#panel-rating .rp-eval-item{display:flex;align-items:center;gap:8px;min-width:0}',
+        '#panel-rating .rp-eval-kind{flex:none;min-width:44px;box-sizing:border-box;text-align:center;font-size:11px;font-weight:700;padding:0 6px;border:1px solid #f59e0b;border-radius:9px;background:#f59e0b;color:#1f2937}',
+        '#panel-rating .rp-eval-done .rp-eval-kind{background:transparent;color:var(--trk-text)}',
+        '#panel-rating .rp-eval-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '#panel-rating .rp-eval-when{flex:none;font-size:12px;opacity:.8;white-space:nowrap}',
+        '#panel-rating .rp-eval-item .rt-tbtn{flex:none}',
+        '#panel-rating tr.rp-eval-row > td:not(.rp-changed){background:color-mix(in srgb,#f59e0b 9%,var(--trk-card-bg))}',
+        '#panel-rating tr.rp-eval-row > td:first-child{box-shadow:inset 4px 0 0 #f59e0b}',
+        '#panel-rating .rp-eval-tag{display:table;margin:3px auto 0;padding:0 6px;border-radius:9px;background:#f59e0b;color:#1f2937;font-size:11px;font-weight:700;white-space:nowrap}',
+        '#panel-rating tr.rp-eval-flash > td{box-shadow:inset 0 2px 0 #f59e0b,inset 0 -2px 0 #f59e0b}',
+        '#panel-rating tr.rp-eval-flash > td:first-child{box-shadow:inset 4px 0 0 #f59e0b,inset 0 2px 0 #f59e0b,inset 0 -2px 0 #f59e0b}',
+        '#panel-rating tr.rp-eval-flash > td:last-child{box-shadow:inset -2px 0 0 #f59e0b,inset 0 2px 0 #f59e0b,inset 0 -2px 0 #f59e0b}',
+        '#panel-rating input.rp-name-inp{width:100%;min-width:0;box-sizing:border-box;background:var(--trk-card-bg);color:var(--trk-text);border:1px solid var(--trk-border);border-radius:4px;padding:4px;font:inherit}'
+    ].join('');
+    document.head.appendChild(el);
+})();
 function aprData(){
     var a = (st.data && st.data.approvals) || null;
     return a || { pending: [], rejected: [], count: 0, can_approve: false, by_row: {} };
@@ -3542,12 +3754,13 @@ function aprPendingForRow(r){
     return pos[r.i];
 }
 function projBody(list, vis){
+    var em = evalRowMap();
     return list.map(function(r){
-        var gone = proj.editing && !!proj.deleted[r.i];
-        return '<tr data-i="' + r.i + '"' + (gone ? ' class="rp-gone"' : '') + '>' + vis.map(function(j, k){
+        var gone = proj.editing && !!proj.deleted[r.i], ev = evalOfRow(r, em);
+        return '<tr data-i="' + r.i + '"' + ((gone || ev) ? ' class="' + (gone ? 'rp-gone' : '') + (ev ? ' rp-eval-row' : '') + '"' : '') + '>' + vis.map(function(j, k){
             var del = proj.editing && !k ? '<button type="button" class="rp-rowdel rp-rowdel-old" data-i="' + r.i + '"' +
                 (gone ? ' title="Вернуть строку" aria-label="Вернуть строку">↺' : ' title="Удалить строку" aria-label="Удалить строку">✕') + '</button>' : '';
-            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.editing && (r.i + ':' + j) in proj.edits ? ' rp-changed' : '') + '">' + (k === 0 ? aprCellHtml(r) : '') + del + cellInner(r, j) + '</td>';
+            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.editing && (r.i + ':' + j) in proj.edits ? ' rp-changed' : '') + '">' + (k === 0 ? aprCellHtml(r) : '') + del + cellInner(r, j) + (k === 0 ? evalTagHtml(ev) : '') + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
@@ -3765,7 +3978,8 @@ function renderProjects(){
         updateColsBadge();
         return;
     }
-    box.innerHTML = '<div class="rp-head"><div class="rt-meta" id="ratingProjectsMeta"></div></div>' +
+    box.innerHTML = '<div class="rp-eval-bar" id="rpEvalBar" hidden></div><datalist id="rpTaskList"></datalist>' +
+        '<div class="rp-head"><div class="rt-meta" id="ratingProjectsMeta"></div></div>' +
         '<div class="rp-scroll" id="ratingProjectsScroll"><table class="rp-table"><thead></thead><tbody></tbody></table></div>';
     refreshProjects();
 }
@@ -3779,6 +3993,7 @@ function refreshProjects(){
         '<tr><td class="rp-none" colspan="' + vis.length + '">' + (proj.rows.length ? 'Нет строк, подходящих под выбранные фильтры' : 'Строк пока нет') + '</td></tr>');
     if (proj.editing) fitAllInps();
     var m = byId('ratingProjectsMeta'); if (m) m.innerHTML = projMetaHtml(list.length);
+    renderEvalBar(); renderTaskList();
     sc.scrollTop = top; sc.scrollLeft = left;
     updateColsBadge();
     applyCollapse();
@@ -4570,6 +4785,7 @@ function applyData(d, force){
     if (changed) { renderChart(); renderProjects(); }
     renderLoad();  // нагрузка по карте проверок приходит при каждом запросе
     renderMeta();
+    syncHints();
 }
 /* v1.17: карта проверок после правки просит перечитать данные (таблица проектов, график, история) */
 window.trkRatingReload = function(){ if (panel()) load(true); };
@@ -4602,12 +4818,12 @@ function requestData(force, refresh){
             if (d.unchanged) {
             if (st.data && Object.prototype.hasOwnProperty.call(d, "approvals")) {st.data.approvals = d.approvals;syncAprBar();}
                 if (!st.data || d.version !== st.version) { load(true); return; }
-                ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by', 'no_data', 'load_as_of', 'load_max_date'].forEach(function(k){
+                ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by', 'no_data', 'load_as_of', 'load_max_date', 'task_hints'].forEach(function(k){
                     if (k in d) st.data[k] = d[k]; else delete st.data[k];
                 });
                 if (d.load) st.data.load = d.load;
                 syncLoadDate();
-                renderLoad(); renderMeta();
+                renderLoad(); renderMeta(); syncHints();
             } else applyData(d, force);
             syncLoadDate();
             if (st.loadDate !== date) { load(false); return; }
@@ -5219,7 +5435,7 @@ function onProjInput(inp){
     fitInp(inp);
     if (inp.hasAttribute('data-n')) {  // новая строка
         var a = proj.added[+inp.getAttribute('data-n')];
-        if (a) { a[+inp.getAttribute('data-j')] = inp.value; syncProjEditTools(); }
+        if (a) { a[+inp.getAttribute('data-j')] = inp.value; autofillFromTask(inp, a); syncProjEditTools(); }
         return;
     }
     var i = +inp.getAttribute('data-i'), j = +inp.getAttribute('data-j'), r = proj.rows[i];
@@ -5285,6 +5501,10 @@ document.addEventListener('click', function(e){
     if (t.closest('#ratingEditClose') || t.closest('#ratingEditCancel') || t.id === 'ratingEditModal') { closeEdit(true); return; }
     if (t.closest('#rpEditBtn') || t.closest('#rpEditCancel')) { toggleProjEdit(); return; }
     if (t.closest('#rpEditSave')) { saveProjEdit(); return; }
+    var eva = t.closest('#rpEvalBar [data-eval-add]');
+    if (eva) { evalAdd(+eva.getAttribute('data-eval-add')); return; }
+    var evg = t.closest('#rpEvalBar [data-eval-go]');
+    if (evg) { evalGo(+evg.getAttribute('data-eval-go')); return; }
     if (t.closest('#rpAddRow')) { addProjRow(); return; }
     var rd = t.closest('#ratingProjects .rp-rowdel');
     if (rd) { if (rd.hasAttribute('data-i')) toggleDelRow(+rd.getAttribute('data-i')); else delProjRow(+rd.getAttribute('data-n')); return; }
