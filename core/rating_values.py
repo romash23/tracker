@@ -45,6 +45,7 @@ _ALIASES['pocket'].update({
     'нет': 'Вне кармана', '-': 'Вне кармана', 'вне карманов': 'Вне кармана',
 })
 _SEASON = re.compile(r'^(зима|весна|лето|осень)\s+(\d{4})$', re.I)
+_PVR_YEAR = re.compile(r'^пвр[\s_]+(\d{4})$')  # v1.24: «ПВР_2026» в карточке проверки = «ПВР 2026» в таблице
 
 
 def project_field(name):
@@ -60,6 +61,10 @@ def normalize_project_value(name, value):
         match = _SEASON.fullmatch(key)
         if match:
             return match[1].capitalize() + ' ' + match[2]
+    if field == 'pocket':
+        match = _PVR_YEAR.fullmatch(key)
+        if match:
+            return 'ПВР ' + match[1]
     return _ALIASES[field].get(key, value)
 
 

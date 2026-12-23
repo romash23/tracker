@@ -212,13 +212,16 @@ def test_same_map_status_syncs_stale_tracker_status(db, client, tasks):
     assert response.json['changed'] and response.json['status'] == 'active'
 
 
-def test_same_done_status_cannot_bypass_rating_validation(db, client, tasks):
+def test_same_done_status_without_points_not_blocked_and_not_rated(db, client, tasks):
+    # v1.24: баллы больше не блокируют «Завершено» (оценка идёт потом во вкладке рейтинга);
+    # без баллов проверка в «Таблицу текущих проектов» не попадает
     db.exec("UPDATE tasks SET map_status='Завершено',status='active',map_points_json='',map_project_json='' WHERE id='batch_a'")
-    before = snapshot(db)
     response = client.post('/api/tracker/map/task', json={'id': 'batch_a', 'map_status': 'Завершено'}, headers=HEADERS)
-    assert response.status_code == 400, response.json
-    assert response.json['need']['banks'] or response.json['need']['fields']
-    assert snapshot(db) == before
+    assert response.status_code == 200, response.json
+    t = db.query_one("SELECT map_status, status, map_points_json FROM tasks WHERE id='batch_a'")
+    assert (t['map_status'], t['status'], t['map_points_json'] or '') == ('Завершено', 'done', '')
+    if db.query_one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rating_task_links'"):
+        assert not db.query_one("SELECT 1 FROM rating_task_links WHERE task_id='batch_a'")
 
 
 def test_concurrent_api_batches_one_winner_no_lost_update(db, client, tasks):

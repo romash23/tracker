@@ -204,7 +204,9 @@ function _ensureDrop() {
 
 function _fmtTs(ts) {
     if (!ts) return '';
-    return String(ts).slice(0, 16);
+    // как в остальном интерфейсе: ДД.ММ.ГГГГ ЧЧ:ММ (в БД — ГГГГ-ММ-ДД ЧЧ:ММ:СС)
+    var s = String(ts), m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+    return m ? m[3] + '.' + m[2] + '.' + m[1] + (m[4] ? ' ' + m[4] + ':' + m[5] : '') : s.slice(0, 16);
 }
 
 function _renderList(items) {
@@ -215,10 +217,8 @@ function _renderList(items) {
         _paintReminders();
         return;
     }
-    var _isAdmin = !!(window.__trkState && window.__trkState.currentUser && /^(admin|superadmin)$/.test(window.__trkState.currentUser.role));
     var h = '<div class="trk-bell-head">Уведомления'
           + '<button type="button" class="trk-bell-markall" id="trkBellMarkAll">Прочитать все</button>'
-          + (_isAdmin ? '<button type="button" class="trk-bell-markall trk-bell-markall--global" id="trkBellMarkAllGlobal" title="Пометить прочитанными у всех пользователей">Сбросить всем</button>' : '')
           + '</div>';
     items.forEach(function(it) {
         var status = it.status || 'new';
@@ -239,7 +239,7 @@ function _renderList(items) {
         } catch (e) { console.error('[bell-mask]', e); }
         var _kind = it.kind || 'task_done';
         var _rating = /^rating_/.test(_kind);
-        var _ico = (_kind === 'task_created') ? '🆕' : (_kind === 'rating_rejected' ? '❌' : (_kind === 'rating_pending' ? '⏳' : '✅'));
+        var _ico = (_kind === 'task_created') ? '🆕' : (_kind === 'rating_rejected' ? '❌' : (_kind === 'rating_pending' ? '⏳' : (_kind === 'rating_eval' ? '📝' : '✅')));
         var _needConfirm = (_kind === 'task_done' && status === 'new');
         var _badge = '';
         if (status === 'confirmed') _badge = '<div class="trk-bell-badge ok">принято</div>';
@@ -303,23 +303,6 @@ function _renderList(items) {
             credentials: 'same-origin',
             body: JSON.stringify({}),
         }).then(function() { refresh(); });
-    });
-    var markAllGlobal = d.querySelector('#trkBellMarkAllGlobal');
-    if (markAllGlobal) markAllGlobal.addEventListener('click', function() {
-        if (!confirm('Пометить ПРОЧИТАННЫМИ все уведомления у ВСЕХ пользователей?')) return;
-        fetch('/api/notifications/read_all', {
-            method: 'POST',
-            headers: Object.assign({'Content-Type': 'application/json'}, window.REESTR_CSRF ? {'X-CSRF-Token': window.REESTR_CSRF} : {}),
-            credentials: 'same-origin',
-            body: JSON.stringify({}),
-        }).then(function(r) { return r.json(); }).then(function(res) {
-            if (res && res.success) {
-                if (typeof notify === 'function') notify('✅ Сброшено: ' + (res.cleared || 0));
-                refresh();
-            } else if (typeof notify === 'function') {
-                notify('❌ ' + ((res && res.error) || 'Ошибка'), 'error');
-            }
-        }).catch(function(){});
     });
     _paintReminders();
 }

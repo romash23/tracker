@@ -9783,16 +9783,6 @@ body.trk-theme-light .day-assigned-block .dab-tile .dab-add:hover:not(:disabled)
     order: 2;
 }
 
-/* Бейдж «Сбросить всем» для админа */
-.trk-bell-markall--global {
-    margin-left: 8px;
-    color: var(--trk-err, var(--uix-f0625f, #e74c3c)) !important;
-    border-color: var(--uix-ra-229-57-53-0p35, rgba(231,76,60,0.35)) !important;
-}
-.trk-bell-markall--global:hover {
-    background: var(--uix-ra-229-57-53-0p10, rgba(231,76,60,0.10)) !important;
-}
-
 /* ===== PATCH heatmap-emp: тепловая карта сотрудников ===== */
 #hmEmpToolbar { display:flex; flex-wrap:wrap; align-items:flex-end; gap:12px; padding:10px 12px; }
 #hmEmpToolbar .ms-dd-group { display:inline-flex; flex-direction:column; gap:3px; }
@@ -11907,3 +11897,17 @@ body.trk-theme-light #kpLdSumModal {
 .trk-bell-link { display: inline-block; margin-top: 6px; font-size: 0.78rem; font-weight: 700; color: var(--trk-accent); text-decoration: none; cursor: pointer; }
 .trk-bell-link:hover { text-decoration: underline; }
 .trk-bell-item--rating .trk-bell-name { cursor: pointer; }
+/* PATCH bell-rating-tone: approval notifications (rating_*) get a yellow left stripe;
+   in the "new" skin the rejected icon (Icons8 mask, currentColor by default) is red like the classic ❌ emoji */
+.trk-bell-item.trk-bell-item--rating { border-left-color: #eab308; }
+html[data-ui-skin="new"] .trk-bell-item--rating_rejected .trk-bell-ico .ic { background-color: var(--trk-err, #e74c3c); }
+
+/* ==== PATCH map-status-tone (v1.24, бэклог п.3): цвет «Статуса АП» в карте — по таблице связки этапов ==== */
+/* html body: тёмная тема красит .status-active/.status-done правилом body:not(.trk-theme-light) (!important, 0,3,1) — нужна большая специфичность */
+html body .task-card-badge.kp-mapst.kp-ms-plan   { background:#e5e7eb !important; color:#374151 !important; }
+html body .task-card-badge.kp-mapst.kp-ms-prep   { background:#dbe7f3 !important; color:#1e3a5f !important; }
+html body .task-card-badge.kp-mapst.kp-ms-check  { background:#fde68a !important; color:#713f12 !important; }
+html body .task-card-badge.kp-mapst.kp-ms-real   { background:#c6efce !important; color:#14532d !important; }
+html body .task-card-badge.kp-mapst.kp-ms-done   { background:#22c55e !important; color:#052e16 !important; }
+html body .task-card-badge.kp-mapst.kp-ms-cancel { background:#4b5563 !important; color:#f9fafb !important; }
+.kp-ed-sub.kp-ed-plan { margin-top:4px; font-size:12px; line-height:1.35; opacity:.85; }

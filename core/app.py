@@ -1476,7 +1476,7 @@ def create_app():
 
     _GUEST_POST_OK = {
         '/api/plugins/gantt/export',
-        '/api/notifications/read', '/api/notifications/read_all',
+        '/api/notifications/read',
     }
 
     @app.before_request
@@ -1650,6 +1650,14 @@ def create_app():
         u = current_user(db)
         perms = effective_permissions(db, u)
         _auto_activate_approved(db)
+        # v1.24 (бэклог п.3): «Статус АП» проверок с датами этапов — по этапу плана на сегодня
+        try:
+            _plan_ch = _amap.sync_plan_statuses(db)
+            if _plan_ch:
+                app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=None, task_id=None,
+                                                   reason='План: «Статус АП» по этапам — %d' % len(_plan_ch))
+        except Exception as e:
+            print('[map] plan statuses: %s: %s' % (type(e).__name__, e))
         try:
             log_days = int(request.args.get('log_days', 365))
         except (ValueError, TypeError):
@@ -1663,6 +1671,7 @@ def create_app():
             data = _data(db)
             log_truncated = False
         today = date.today().strftime('%Y-%m-%d')
+        _plan_day = _amap.samara_today().isoformat()
         tasks = []
         # Комментарии проверки (tasks.folder) видит только администратор: остальным поле приходит пустым
         _cm_admin = (u.get('role') in ('admin', 'superadmin'))
@@ -1674,6 +1683,7 @@ def create_app():
             tt.pop('final_doc_name', None)
             tt['overdue'] = _is_overdue(t, today)
             tt['completion_kind'] = _completion_kind(t)
+            tt['plan'] = _amap.plan_info(t, _plan_day)  # v1.24: статус и этап плана (None — дат этапов нет)
             tasks.append(tt)
 
         all_tags = sorted({tag for t in data['tasks'] for tag in (t.get('tags') or [])})
@@ -4403,8 +4413,9 @@ def create_app():
           scores     — «Загрузка ТБ» ({банк: число}, пусто или 0 — банк не участвует);
           points     — v1.17: баллы рейтинга банкам проверки ({банк: число}, 0 допустим, пусто — не выставлено);
           project    — v1.17: поля строки «Таблицы текущих проектов» ({заголовок: значение}).
-        Перевод в «Реализацию»/«Завершено» требует баллов у всех банков проверки и обязательных полей
-        (иначе 400 с need={banks, fields}); после этого проверка попадает в таблицу проектов рейтинга.
+        v1.24: у проверки с датами этапов «Статус АП» считается по плану — вручную только «Отмена» (пусто или статус
+        плана снимают отмену). Перевод в «Завершено» баллов не требует: если их не хватает, администраторам
+        уходит уведомление, оценка — в «Рейтинг и загрузка ТБ».
         Следующая загрузка карты из файла снова заменит «Статус АП» и «Загрузку ТБ» значениями файла."""
         body = request.get_json(silent=True, force=True) or {}
         tid = str(body.get('id') or '').strip()
@@ -4420,6 +4431,13 @@ def create_app():
                 if _amap._norm(v) not in allowed:
                     return jsonify({'success': False, 'error': 'Статус «%s» не встречается в карте проверок' % v[:60]}), 400
                 v = allowed[_amap._norm(v)]
+            _plan = _amap.plan_info(db.query_one('SELECT * FROM tasks WHERE id=?', (tid,)) or {})
+            if _plan and _amap._norm(v) not in _amap.STATUS_CANCEL:
+                if v and _amap._norm(v) != _amap._norm(_plan['status']):
+                    where = ('этап «%s»' % _plan['stage_label']) if _plan['stage_label'] else 'этапы ещё не начались'
+                    return jsonify({'success': False, 'plan': _plan, 'error': 'Статус считается по плану (%s → «%s»). '
+                                    'Вручную можно поставить только «Отмена», иначе измените даты этапов' % (where, _plan['status'])}), 400
+                v = _plan['status']
             if v != (row['map_status'] or ''):
                 sets['map_status'] = v
                 before['map_status'], after['map_status'] = row['map_status'] or '', v
@@ -4491,25 +4509,15 @@ def create_app():
                     before['project'], after['project'] = cur_pj, new_pj
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 400
-        # переход в «Реализацию» (и «Завершено»): все баллы банков-участников и поля строки проектов — обязательны
-        st_new = sets.get('map_status', row['map_status'] or '')
-        if _amap._norm(st_new) in _amap.NEEDS_POINTS and ('map_status' in body or 'status' in sets or 'map_points_json' in sets or 'map_project_json' in sets):
-            pts = _amap.points_of(sets.get('map_points_json', row['map_points_json']))
-            pj = _amap.project_of(sets.get('map_project_json', row['map_project_json']))
-            need = _amap.missing_for_rating(db, tid, pts, pj, row)
-            if need['banks'] or need['fields']:
-                msg = []
-                if need['banks']:
-                    msg.append('баллы банкам: ' + ', '.join(need['banks']))
-                if need['fields']:
-                    msg.append('поля: ' + ', '.join(need['fields']))
-                return jsonify({'success': False, 'error': 'Для статуса «%s» не хватает: %s' % (st_new, '; '.join(msg)),
-                                'need': need, 'banks': _amap.task_banks(db, tid, row), 'fields': _amap.project_fields(db),
-                                'points': pts, 'project': pj, 'map_status': st_new}), 400
+        # v1.24: переход в «Завершено» баллов не требует — проверка попадает в «Рейтинг и загрузка ТБ» для оценки;
+        # если баллов или полей строки проектов не хватает, администраторам уходит уведомление
+        eval_notice = 'map_status' in sets and _amap._norm(sets['map_status']) in _amap.STATUS_DONE
         u = current_user(db)
         if sets:
             db.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets), list(sets.values()) + [tid])
             _audit(db, u, 'edit', 'audit_map', tid, {'name': row['name'], 'before': before, 'after': after})
+            if eval_notice:
+                _amap.notify_eval_if_missing(db, tid, actor=u)
             reason = 'Карта проверок: ' + ', '.join(
                 {'map_status': '«Статус АП»', 'map_scores_json': '«Загрузка ТБ»', 'map_points_json': 'баллы участников',
                  'map_project_json': 'поля таблицы проектов', 'status': ''}.get(k, k) for k in sets if k != 'status') \
@@ -5683,24 +5691,6 @@ def create_app():
             )
         unread = sum(1 for r in rows if not r.get('read_at'))
         return jsonify({'success': True, 'items': rows, 'unread': unread, 'show': _show})
-
-    @app.route('/api/notifications/read_all', methods=['POST'])
-    @login_required
-    def api_notifications_read_all_global():
-        """PATCH 1.0.25: глобальный сброс — помечает прочитанными ВСЕ
-        непрочитанные уведомления всех пользователей. Только admin."""
-        u = current_user(db)
-        if (u or {}).get('role') not in ('admin', 'superadmin'):
-            return jsonify({'success': False, 'error': 'forbidden'}), 403
-        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        before = db.query_one(
-            "SELECT COUNT(*) AS n FROM notifications WHERE read_at=''"
-        ) or {'n': 0}
-        db.exec(
-            "UPDATE notifications SET read_at=? WHERE read_at=''", (now,)
-        )
-        _audit(db, u, 'update', 'notifications', 'all', {'cleared': before.get('n', 0)})
-        return jsonify({'success': True, 'cleared': before.get('n', 0)})
 
     @app.route('/api/notifications/read', methods=['POST'])
     @login_required

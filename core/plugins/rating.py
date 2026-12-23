@@ -1832,9 +1832,11 @@ EVAL_MAP_STATUS = 'оценка'
 
 def _task_hints(db):
     """Подсказки для «Таблицы текущих проектов» (отдаются только admin/superadmin; v1.22).
-    eval — проверки и прочие задачи, которые ждут оценки ТБ: не завершены и не отменены (ни в трекере, ни в карте) и
-      либо «Статус АП» карты = «Оценка», либо наступило начало этапа «Оценка ТБ» (stage_оценка_тб_start <= сегодня,
-      Europe/Samara; это последний этап, он длится до срока). in_table/row_pos — строка проекта уже есть: связь
+    eval — проверки и прочие задачи, которые ждут оценки ТБ: не отменены (ни в трекере, ни в карте) и
+      либо «Статус АП» карты = «Оценка» (старые файлы), либо наступило начало этапа «Оценка ТБ» (stage_оценка_тб_start <=
+      сегодня, Europe/Samara; это последний этап, он длится до срока), либо по плану уже «Завершено» (этап «Запас», v1.24).
+      v1.24: такие проверки получают «Завершено» автоматически; завершённая по плану остаётся в eval, пока у неё нет
+      строки, а со строкой — до срока проверки. Завершённые без плана (файл, вручную) — только в done. in_table/row_pos — строка проекта уже есть: связь
       rating_task_links или строка с тем же названием (amap.norm_name). Сначала задачи без строки.
     done — завершённые задачи (трекер done или карта «Завершено», не отменённые), которых ещё нет в таблице: список
       выбора в поле «Название проекта» новой строки, сначала завершённые позже. Ручной ввод названия не ограничен.
@@ -1845,8 +1847,9 @@ def _task_hints(db):
         today = amap.samara_today().isoformat()
         out['today'] = today
         tcols = _cols(db, 'tasks')
+        from db import TASK_STAGE_COLS
         want = ('id', 'name', 'status', 'task_kind', 'task_type', 'pocket', 'completed_at', 'deadline', 'map_status',
-                EVAL_STAGE_COL)
+                EVAL_STAGE_COL) + tuple(c for c in TASK_STAGE_COLS if c != EVAL_STAGE_COL)
         sel = ', '.join(('"%s"' % c) if c in tcols else ("'' AS \"%s\"" % c) for c in want)
         tasks = db.query('SELECT ' + sel + ' FROM tasks')
         name_col = next((r['pos'] for r in db.query('SELECT pos, name FROM rating_project_columns')
@@ -1880,15 +1883,18 @@ def _task_hints(db):
                     'direction': 'К' if tt == 'корпоративная' else ('Р' if tt == 'розничная' else ''),
                     # карман — в написании справочника таблицы (синонимы rating_values); без нечёткого сопоставления
                     'pocket': normalize_project_value('Карман', str(t['pocket'] or '').strip())}
-            if status == 'done' or ms in amap.STATUS_DONE:
-                if rp is None:
-                    item['completed_at'] = str(t['completed_at'] or '')[:10]
-                    out['done'].append(item)
-                continue
+            done = status == 'done' or ms in amap.STATUS_DONE
+            if done and rp is None:
+                out['done'].append(dict(item, completed_at=str(t['completed_at'] or '')[:10]))
             start, by_status = str(t[EVAL_STAGE_COL] or '')[:10], ms == EVAL_MAP_STATUS
-            if by_status or (start and start <= today):
+            # v1.24: «Завершено» по плану (этап «Запас» или «Оценка ТБ» наступил) — проверка ждёт оценки
+            by_plan = start and start <= today or amap.plan_status(t, today)[0] == 'Завершено'
+            dl = str(t['deadline'] or '')[:10]
+            if done and (not by_plan or (rp is not None and dl and dl < today)):
+                continue  # завершена без плана — только список done; оценённая по плану — до срока проверки
+            if by_status or by_plan:
                 item.update(row_pos=rp, in_table=rp is not None, stage_start=start,
-                            deadline=str(t['deadline'] or '')[:10], reason='map' if by_status else 'stage')
+                            deadline=dl, reason='map' if by_status else 'stage')
                 out['eval'].append(item)
         out['eval'].sort(key=lambda x: (x['in_table'], amap.norm_name(x['name'])))
         out['done'].sort(key=lambda x: x['completed_at'] or '', reverse=True)

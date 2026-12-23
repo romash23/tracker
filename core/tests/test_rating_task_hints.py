@@ -103,9 +103,10 @@ def test_eval_tasks_rule(env):
     seed(db)
     h = m._task_hints(db)
     ev = {x['id']: x for x in h['eval']}
-    assert set(ev) == {'t_map', 't_stage', 't_today', 't_other', 't_linked', 't_named'}
+    # v1.24: завершённая по плану (этап «Оценка ТБ» наступил) без строки в таблице тоже ждёт оценки
+    assert set(ev) == {'t_map', 't_stage', 't_today', 't_other', 't_linked', 't_named', 't_done_stage'}
     assert ev['t_map']['reason'] == 'map' and ev['t_stage']['reason'] == 'stage'
-    assert ev['t_stage']['direction'] == 'Р' and ev['t_stage']['pocket'] == 'ПВР_2026'
+    assert ev['t_stage']['direction'] == 'Р' and ev['t_stage']['pocket'] == 'ПВР 2026'
     assert ev['t_other']['kind'] == 'other' and ev['t_map']['kind'] == 'audit'
     assert ev['t_linked']['in_table'] and ev['t_linked']['row_pos'] == 0
     assert ev['t_named']['in_table'] and ev['t_named']['row_pos'] == 1
@@ -141,10 +142,14 @@ def test_api_gives_hints_to_editors_also_when_unchanged(env, role):
     seed(db)
     uid = 1 if role == 'admin' else db.user_create('sa', hash_kody('x'), 'superadmin', 'SA', '')
     c = as_user(app, uid)
+    assert c.get('/api/tracker/state').status_code == 200  # страница трекера: «Статус АП» пересчитан по плану
     d = c.get('/api/plugins/rating/data').get_json()
     assert d['success'] and d['can_edit']
     assert {x['id'] for x in d['task_hints']['eval']} >= {'t_map', 't_stage'}
-    assert {x['id'] for x in d['task_hints']['done']} == {'t_done_stage', 't_done_old', 't_done_map'}
+    # v1.24: этап «Оценка ТБ» наступил -> «Завершено»
+    assert {x['id'] for x in d['task_hints']['done']} == {'t_done_stage', 't_done_old', 't_done_map',
+                                                          't_stage', 't_today', 't_other'}
+    assert db.query_one("SELECT map_status FROM tasks WHERE id='t_future'")['map_status'] == 'План'
     d2 = c.get('/api/plugins/rating/data?v=' + str(d.get('version') or '')).get_json()
     assert 'task_hints' in d2
 
@@ -160,10 +165,13 @@ def test_api_hides_hints_from_viewers(env, role):
 
 
 def test_pocket_in_table_spelling(env):
-    """Карман задачи отдаётся в написании справочника таблицы (синонимы); незнакомое значение не подменяется похожим."""
+    """Карман задачи отдаётся в написании справочника таблицы (синонимы); незнакомое значение не подменяется похожим.
+    v1.24: «ПВР_2026» — синоним «ПВР 2026»."""
     app, db, m = env
     add_task(db, 't_alias', 'Синоним кармана', map_status='Оценка', pocket='Ипотечное кредитование')
-    add_task(db, 't_raw', 'Незнакомый карман', map_status='Оценка', pocket='ПВР_2026')
+    add_task(db, 't_pvr', 'ПВР через подчёркивание', map_status='Оценка', pocket='ПВР_2026')
+    add_task(db, 't_raw', 'Незнакомый карман', map_status='Оценка', pocket='ПВР-проект 2026')
     ev = {x['id']: x for x in m._task_hints(db)['eval']}
     assert ev['t_alias']['pocket'] == 'Ипотека'
-    assert ev['t_raw']['pocket'] == 'ПВР_2026'
+    assert ev['t_pvr']['pocket'] == 'ПВР 2026'
+    assert ev['t_raw']['pocket'] == 'ПВР-проект 2026'

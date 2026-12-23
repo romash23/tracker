@@ -32,10 +32,25 @@ def setup():
  shutil.copytree(CORE,C,ignore=shutil.ignore_patterns('tests','__pycache__','*.db','*.db-*','*.sqlite*','*secret*','.env*','config.json','.plugins_state.json'))
  if OVERRIDE:shutil.copy(OVERRIDE,C/'plugins/rating.py')
  with sqlite3.connect(source.as_uri()+'?mode=ro',uri=True) as src,sqlite3.connect(C/'test.db') as dst:src.backup(dst)
+ # v1.24: «Оценка» мигрирует в «Завершено», кандидат на оценку теперь по плану — в копии БД у одной активной
+ # проверки без строки в таблице этап «Оценка ТБ» начался вчера (срок не раньше чем через 14 дней)
+ with sqlite3.connect(C/'test.db') as d:
+  from datetime import datetime as _dt,timedelta as _td
+  td=(_dt.utcnow()+_td(hours=4)).date()
+  seen={str(v).strip().strip('"').lower() for (v,) in d.execute('SELECT value FROM rating_project_cells') if v}
+  linked={r[0] for r in d.execute('SELECT task_id FROM rating_task_links')}
+  cand=[r for r in d.execute("SELECT id,name,map_status,deadline FROM tasks WHERE status='active' AND COALESCE(task_kind,'audit')<>'other' ORDER BY id")
+        if str(r[2] or '').strip().lower() in ('проверка','реализация') and str(r[1] or '').strip()
+        and str(r[1]).strip().lower() not in seen and r[0] not in linked]
+  assert cand,'no active audit without a rating row'
+  d.execute('UPDATE tasks SET "stage_оценка_тб_start"=?, deadline=? WHERE id=?',
+            ((td-_td(days=1)).isoformat(),max(str(cand[0][3] or '')[:10],(td+_td(days=14)).isoformat()),cand[0][0]))
+  report['eval_planned_task']=cand[0][0]
  (C/'config.json').write_text(json.dumps({'db_path':str(C/'test.db'),'secret_key':secrets.token_urlsafe(32)}))
  sys.path[:0]=[str(C),str(W/'output/pylib')];os.chdir(C)
  import app as backend
  app=backend.create_app();db=app.config['DB']
+ import audit_map_import as _am;report['plan_sync']=_am.sync_plan_statuses(db)  # как при первой загрузке страницы
  ck('real_rating_plugin_loaded',any(p.get('name')=='rating' for p in app.config.get('LOADED_PLUGINS',[])))
  from auth import hash_kody,effective_permissions
  password=secrets.token_urlsafe(20);users={}
@@ -92,14 +107,17 @@ def oracle():
  rows={r[0] for r in c.execute('SELECT DISTINCT row_pos FROM rating_project_cells')}
  links={r[0]:r[1] for r in c.execute('SELECT task_id,row_pos FROM rating_task_links') if r[1] in rows}
  ev,dn={},[]
- for t in c.execute('SELECT id,name,status,map_status,"stage_оценка_тб_start" AS es FROM tasks'):
-  nm=str(t['name'] or '').strip();st=str(t['status'] or '').lower();ms=nname(t['map_status'])
+ for t in c.execute('SELECT * FROM tasks'):
+  t=dict(t);nm=str(t['name'] or '').strip();st=str(t['status'] or '').lower();ms=nname(t['map_status'])
   if not nm or st=='cancelled' or ms in ('отмена','отменено','отменена'):continue
   rp=links.get(t['id']);rp=names.get(nname(nm)) if rp is None else rp
-  if st=='done' or ms in ('завершено','завершена','завершен'):
-   if rp is None:dn.append(t['id'])
-   continue
-  if ms=='оценка' or (t['es'] and str(t['es'])[:10]<=today):ev[t['id']]=rp is not None
+  # v1.24: текущий этап = последний начавшийся; «Запас» и «Оценка ТБ» -> «Завершено» по плану
+  started=sorted((str(v)[:10],k) for k,v in t.items() if k.startswith('stage_') and k.endswith('_start') and v and str(v)[:10]<=today)
+  by_plan=bool(started) and started[-1][1] in ('stage_запас_start','stage_оценка_тб_start')
+  done=st=='done' or ms in ('завершено','завершена','завершен');dl=str(t.get('deadline') or '')[:10]
+  if done and rp is None:dn.append(t['id'])
+  if done and (not by_plan or (rp is not None and dl and dl<today)):continue
+  if ms=='оценка' or by_plan:ev[t['id']]=rp is not None
  c.close();return ev,sorted(dn)
 # номер в колонке «№» у строки «⚑ Оценка ТБ» стоит там же, где у соседней строки с тем же бейджем согласования
 ALIGN_JS="""()=>{const rows=[...document.querySelectorAll('#ratingProjects tbody tr')].slice(0,60).map(tr=>{const td=tr.cells[0];if(!td)return null;

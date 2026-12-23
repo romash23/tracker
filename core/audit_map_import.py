@@ -52,9 +52,21 @@ STATUS_DONE = ('завершено', 'завершена', 'завершен')
 STATUS_CANCEL = ('отмена', 'отменено', 'отменена')
 MAX_ROWS = 5000
 # Коэффициент этапа для нагрузки ТБ: «Статус АП» -> множитель. Другие статусы в нагрузку не входят.
-LOAD_COEF = {'проверка': 1.0, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1.0}
-# порядок статусов в списке выбора; неизвестные — после них по алфавиту
-STATUS_ORDER = ('подготовка', 'проверка', 'в работе', 'оценка', 'реализация', 'завершено', 'отмена')
+LOAD_COEF = {'проверка': 1.0, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1.0}  # «в работе» — старые файлы карты
+# v1.24 (бэклог п.3): статусы АП, которые можно выбрать, в порядке жизненного цикла проверки.
+# «В работе» и «Оценка» больше не выбираются; «Оценка» = «Завершено» (canon_status).
+STATUS_LIST = ('План', 'Подготовка', 'Проверка', 'Реализация', 'Завершено', 'Отмена')
+STATUS_ALIAS = {'оценка': 'Завершено'}
+# порядок статусов в списке и сортировке; неизвестные — после них по алфавиту
+STATUS_ORDER = tuple(s.lower() for s in STATUS_LIST) + ('в работе', 'оценка')
+# v1.24: этап плана -> «Статус АП» (таблица связки от Р. Марюкова, 23.12.2026). «Запас» нужен только для
+# планирования и своего статуса не имеет: сразу после «Реализации согласования» начинается «Оценка ТБ»,
+# поэтому дни запаса — уже «Завершено». До начала первого этапа — «План».
+STAGE_STATUS = {'подготовка': 'Подготовка', 'проверка_нжя': 'Проверка', 'проверка_соглЦА': 'Проверка',
+                'ос_проф': 'Реализация', 'реализация_возражения': 'Реализация',
+                'реализация_согласования': 'Реализация', 'запас': 'Завершено', 'оценка_тб': 'Завершено'}
+PLAN_BEFORE = 'План'
+EVAL_KIND = 'rating_eval'   # уведомление «оцените проверку в рейтинге»
 
 
 def _norm(v):
@@ -100,12 +112,16 @@ def ensure_columns(db):
             db.exec('ALTER TABLE tasks ADD COLUMN %s %s' % (c, ddl))
             print('[INIT] tasks.%s добавлено' % c)
     # «Статус АП» из прежних загрузок: «отмена» и «Отмена» — один статус
-    fix = [(canon_status(r['map_status']), r['id']) for r in db.query("SELECT id, map_status FROM tasks WHERE map_status<>''")
+    # v1.24: «Оценка» -> «Завершено», статус трекера — «Выполнена» (кроме отменённых в трекере)
+    fix = [(canon_status(r['map_status']), r['id'], r['status'] or '')
+           for r in db.query("SELECT id, map_status, status FROM tasks WHERE map_status<>''")
            if canon_status(r['map_status']) != r['map_status']]
     if fix:
         with db.transaction() as tx:
-            for v, tid in fix:
-                tx.exec('UPDATE tasks SET map_status=? WHERE id=?', (v, tid))
+            for v, tid, st in fix:
+                if tracker_status(v) == 'done' and st not in ('done', 'cancelled'):
+                    st = 'done'
+                tx.exec('UPDATE tasks SET map_status=?, status=? WHERE id=?', (v, st, tid))
         print('[INIT] «Статус АП» приведён к единой записи у %d проверок' % len(fix))
     # список статусов для выбора: при первом запуске берётся из уже загруженных проверок
     if db.get_setting(STATUSES_KEY) is None:
@@ -115,7 +131,8 @@ def ensure_columns(db):
 def canon_status(v):
     """Единая запись статуса: лишние пробелы убраны, «отмена» -> «Отмена» (строчная первая буква -> прописная)."""
     s = re.sub(r'\s+', ' ', str(v if v is not None else '')).strip()
-    return s[:1].upper() + s[1:] if s[:1].islower() else s
+    s = s[:1].upper() + s[1:] if s[:1].islower() else s
+    return STATUS_ALIAS.get(_norm(s), s)   # v1.24: «Оценка» -> «Завершено»
 
 
 def _status_rank(v):
@@ -148,15 +165,9 @@ def remember_statuses(db, vals):
 
 
 def statuses(db):
-    """Статусы АП, которые можно выбрать: все, что приходили из файлов карты (settings),
-    плюс те, что сейчас есть у проверок."""
-    seen = {}
-    for v in _saved_statuses(db):
-        seen.setdefault(_norm(v), v)
-    for r in db.query("SELECT DISTINCT map_status FROM tasks WHERE map_status<>''"):
-        v = canon_status(r['map_status'])
-        seen.setdefault(_norm(v), v)
-    return sorted(seen.values(), key=_status_rank)
+    """v1.24: статусы АП, которые можно выбрать вручную, — STATUS_LIST (без «В работе» и «Оценки»).
+    У проверки с датами этапов статус считается по плану, вручную — только «Отмена» (api_map_task_edit)."""
+    return list(STATUS_LIST)
 
 
 def load_coef(status):
@@ -508,7 +519,8 @@ def tracker_status(map_status):
 
 # Проверка с таким «Статусом АП» попадает в «Таблицу текущих проектов» (раздел «Рейтинг и загрузка ТБ»).
 IN_RATING = ('реализация', 'завершено')
-# переход в эти статусы требует выставить баллы всем банкам-участникам и заполнить поля строки проектов
+# v1.24: для этих статусов нужны баллы банкам и поля строки проектов; переход НЕ блокируется — администраторам
+# уходит уведомление (notify_eval_if_missing), оценка — в «Рейтинг и загрузка ТБ»
 NEEDS_POINTS = IN_RATING
 # столбцы таблицы проектов, которые трекер заполняет сам (ключи — нормализованные заголовки)
 PROJECT_AUTO = ('№', 'название проекта', 'направление', 'карман', 'номер', 'дата обновления')
@@ -801,6 +813,119 @@ def map_task_public(row, changed=False):
             'map_status': row['map_status'] or '', 'map_scores_json': row['map_scores_json'] or '',
             'map_points_json': row['map_points_json'] or '', 'map_project_json': row['map_project_json'] or '',
             'in_rating': in_rating(row['map_status'])}
+
+
+# ---------------- v1.24: «Статус АП» из этапов плана (бэклог п.3) ----------------
+def _day(today=None):
+    if isinstance(today, str) and today.strip():
+        return today.strip()[:10]
+    if isinstance(today, date):
+        return today.isoformat()[:10]
+    return samara_today().isoformat()
+
+
+def plan_status(task, today=None):
+    """«Статус АП» по плану на день today (Europe/Samara): (статус, ключ этапа) или (None, None), если в плане нет
+    ни одной даты этапа (полноценного плана нет — статус остаётся из файла карты или ручным).
+    Текущий этап — последний заполненный, который уже начался: конец этапа = начало следующего − 1 день, промежутков
+    нет; до начала первого этапа — «План»; после конца последнего статус остаётся его статусом (вперёд плана не идёт)."""
+    from db import TASK_STAGE_ORDER
+    day, cur, any_ = _day(today), None, False
+    for k in TASK_STAGE_ORDER:
+        s = str((task or {}).get('stage_%s_start' % k) or '').strip()[:10]
+        if not s:
+            continue
+        any_ = True
+        if s <= day:
+            cur = k
+    if not any_:
+        return None, None
+    if cur is None:
+        return PLAN_BEFORE, None
+    return STAGE_STATUS.get(cur, PLAN_BEFORE), cur
+
+
+def plan_info(task, today=None):
+    """Для карты: {'status', 'stage', 'stage_label'} или None (у проверки нет дат этапов)."""
+    st, key = plan_status(task, today)
+    if not st:
+        return None
+    from db import TASK_STAGE_LABELS
+    return {'status': st, 'stage': key or '', 'stage_label': TASK_STAGE_LABELS.get(key, key) if key else ''}
+
+
+def _manual_cancel(task):
+    return (task.get('status') or '') == 'cancelled' or _norm(task.get('map_status')) in STATUS_CANCEL
+
+
+def notify_eval_if_missing(db, task_id, actor=None):
+    """Проверка перешла в «Завершено»: если баллов банкам или обязательных полей строки проектов не хватает,
+    администраторам (admin, superadmin; кроме автора правки) — уведомление оценить её в «Рейтинг и загрузка ТБ».
+    Переход не блокируется. -> число отправленных уведомлений."""
+    r = db.query_one('SELECT id, name, lead_department, map_lead_tb, map_participants, map_points_json, '
+                     'map_project_json FROM tasks WHERE id=?', (task_id,))
+    if not r:
+        return 0
+    miss = missing_for_rating(db, task_id, points_of(r['map_points_json']), project_of(r['map_project_json']), r)
+    if not miss['banks'] and not miss['fields']:
+        return 0
+    actor = actor or {}
+    ex = str(actor.get('id') or '')
+    ids = [u['id'] for u in db.query("SELECT id FROM users WHERE role IN ('admin', 'superadmin') AND COALESCE(is_active, 1)=1")
+           if str(u['id']) != ex]
+    msg = 'Проверка «%s» перешла в «Завершено» — оцените её: проставьте баллы ТБ' % str(r['name'] or '').strip()[:200]
+    ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    for uid in ids:
+        db.exec('INSERT INTO notifications (ts, to_user_id, from_user_id, from_username, kind, task_id, message, status) '
+                'VALUES (?,?,?,?,?,?,?,?)', (ts, uid, actor.get('id'), actor.get('username') or 'Трекер', EVAL_KIND,
+                                             task_id, msg[:500], 'new'))
+    return len(ids)
+
+
+def sync_plan_statuses(db, today=None, notify=True):
+    """«Статус АП» проверок с датами этапов = статус этапа плана на сегодня; статус трекера следует за ним
+    («Завершено» -> done и completed_at = сегодня, если пусто; уход из «Завершено» -> active, completed_at очищается). Не трогает проверки
+    без дат этапов и отменённые (вручную в карте или в трекере). Вызывается при чтении данных (/api/tracker/state,
+    данные рейтинга): статус меняется и со сменой дня, и после правки плана. Обновление условное (WHERE по прежним
+    значениям), поэтому параллельные запросы не дублируют уведомления. -> [{'id', 'from', 'to', 'stage'}]"""
+    from db import TASK_STAGE_COLS
+    cols = {r['name'] for r in db.query('PRAGMA table_info(tasks)')}
+    stc = [c for c in TASK_STAGE_COLS if c in cols]
+    if not stc or 'map_status' not in cols:
+        return []
+    day = _day(today)
+    q = 'SELECT id, name, status, map_status, deadline, completed_at, %s FROM tasks WHERE %s' % (
+        ', '.join('"%s"' % c for c in stc), ' OR '.join("COALESCE(\"%s\", '')<>''" % c for c in stc))
+    out = []
+    for t in db.query(q):
+        if _manual_cancel(t):
+            continue
+        st, key = plan_status(t, day)
+        if not st:
+            continue
+        ms, ts = t['map_status'] or '', t['status'] or ''
+        nts = 'done' if _norm(st) in STATUS_DONE else ('active' if ts == 'done' else ts)
+        if ms == st and nts == ts:
+            continue
+        ca = t['completed_at'] or ''
+        if nts == 'done' and ts != 'done':
+            ca = ca or day          # дата завершения — день перехода в «Завершено»
+        elif ts == 'done' and nts != 'done':
+            ca = ''                 # сроки сдвинули назад — проверка снова в работе
+        with db.transaction() as tx:
+            n = tx.exec("UPDATE tasks SET map_status=?, status=?, completed_at=? WHERE id=? AND COALESCE(map_status, '')=? "
+                        "AND COALESCE(status, '')=?", (st, nts, ca, t['id'], ms, ts)).rowcount
+        if not n:
+            continue  # статус уже обновил параллельный запрос
+        out.append({'id': t['id'], 'from': ms, 'to': st, 'stage': key or ''})
+        if notify and _norm(st) in STATUS_DONE and _norm(ms) not in STATUS_DONE:
+            try:
+                notify_eval_if_missing(db, t['id'])
+            except Exception as e:
+                print('[map] уведомление об оценке %s: %s: %s' % (t['id'], type(e).__name__, e))
+    if out:
+        print('[map] «Статус АП» по плану: ' + ', '.join('%s %s→%s' % (x['id'], x['from'] or '—', x['to']) for x in out[:20]))
+    return out
 
 
 def bank_capacity(dep, direction='all'):

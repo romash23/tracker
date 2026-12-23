@@ -1107,7 +1107,7 @@ var KP_COLS = [
       cell: function(t) {
           var m = String(t.map_status || '').trim(), ed = hasPerm('action.task.edit'), sv = t.status || 'active';
           var k = TRK_LOAD_K[m.toLowerCase()];
-          var inner = m ? '<span class="task-card-badge status-' + escapeHtml(sv) + ' kp-mapst" title="' + escapeHtml(m + (k ? ' — коэффициент нагрузки ' + String(k).replace('.', ',') : ' — в нагрузке ТБ не учитывается') + ' · статус трекера: ' + (KP_ST[sv] || sv)) + '">' + escapeHtml(m) + '</span>'
+          var inner = m ? '<span class="task-card-badge status-' + escapeHtml(sv) + ' kp-mapst kp-ms-' + kpMsKey(m) + '" title="' + escapeHtml(m + (k ? ' — коэффициент нагрузки ' + String(k).replace('.', ',') : ' — в нагрузке ТБ не учитывается') + ' · статус трекера: ' + (KP_ST[sv] || sv) + kpPlanNote(t)) + '">' + escapeHtml(m) + '</span>'
               : '<span class="task-card-badge status-' + escapeHtml(sv) + '" title="«Статус АП» не задан, показан статус трекера">' + escapeHtml(KP_ST[sv] || sv) + '</span>';
           return '<td class="kp-mapst-td">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП»">' + inner + '</button>' : inner) + '</td>';
       } },
@@ -1538,7 +1538,7 @@ function kpSetZoom(z, keepNum) {
 }
 function kpRenderStatusPanel() {
     var panel = $('kpStatusPanel'); if (!panel) return;
-    var statuses = kpMapStatuses();
+    var statuses = kpMapStatuses().filter(function(m) { return kpPlanVisible({ map_status: m }); });
     if (!statuses || !statuses.length) {
         panel.innerHTML = '<div style="padding:8px;color:var(--trk-meta)">Нет доступных статусов</div>';
         return;
@@ -1769,7 +1769,16 @@ function kpPopInput(e) {
 }
 /* ---- правка «Статус АП» и «Загрузки ТБ» прямо в таблице карты ---- */
 var TRK_LOAD_K = { 'проверка': 1, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1 };
-var KP_MAPST_ORDER = ['подготовка', 'проверка', 'в работе', 'оценка', 'реализация', 'завершено', 'отмена'];
+var KP_MAPST_ORDER = ['план', 'подготовка', 'проверка', 'реализация', 'завершено', 'отмена', 'в работе', 'оценка'];
+/* v1.24 (бэклог п.3): цвет плашки «Статуса АП» (таблица связки этапов), подсказка о плане, «План» скрыт от user/guest */
+var KP_MS_KEY = { 'план': 'plan', 'подготовка': 'prep', 'проверка': 'check', 'реализация': 'real',
+    'завершено': 'done', 'завершена': 'done', 'завершен': 'done', 'отмена': 'cancel', 'отменено': 'cancel', 'отменена': 'cancel' };
+function kpMsKey(m) { return KP_MS_KEY[String(m || '').trim().toLowerCase().replace(/ё/g, 'е')] || 'other'; }
+function kpPlanNote(t) { var p = t && t.plan; return p ? ' · по плану: ' + (p.stage_label ? 'этап «' + p.stage_label + '»' : 'этапы ещё не начались') : ''; }
+function kpPlanVisible(t) {
+    var r = (state.currentUser && state.currentUser.role) || '';
+    return /^(admin|superadmin)$/.test(r) || String(t.map_status || '').trim().toLowerCase() !== 'план';
+}
 function kpMapStRank(v) { var i = KP_MAPST_ORDER.indexOf(String(v || '').trim().toLowerCase()); return i < 0 ? 99 : i; }
 /* выбрать можно только статусы, которые приходили из файла карты */
 function kpMapStatuses() {
@@ -1806,7 +1815,6 @@ function kpEdSave(t, body, el) {
         });
 }
 /* ---- v1.17: «Статус АП» -> «Реализация»: баллы банкам и поля «Таблицы текущих проектов» ---- */
-var KP_NEEDS_POINTS = ['реализация', 'завершено'];
 function kpApplyMapResp(id, r, noLd) {
     (state.tasks || []).forEach(function(x) {
         if (x.id !== id) return;
@@ -1817,75 +1825,8 @@ function kpApplyMapResp(id, r, noLd) {
 }
 function kpPoints(t) { try { var o = JSON.parse((t && t.map_points_json) || '{}'); return (o && typeof o === 'object') ? o : {}; } catch (e) { return {}; } }
 function kpNum(v) { return String(v).replace('.', ','); }
-function kpSetMapStatus(t, v, el) {
-    if (KP_NEEDS_POINTS.indexOf(String(v).trim().toLowerCase()) < 0) { kpEdSave(t, { map_status: v }, el); return; }
-    apiJson('/api/tracker/map/realize_info?id=' + encodeURIComponent(t.id), { label: 'Проверка данных' })
-        .then(function(d) {
-            if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка');
-            if (!d.need.banks.length && !d.need.fields.length) { kpEdSave(t, { map_status: v }, el); return; }
-            kpEdClose();
-            kpRealizeOpen(t, v, d);
-        })
-        .catch(function(e) { var m = el && el.querySelector('.kp-ed-msg'); if (m) { m.textContent = '❌ ' + ((e && e.message) || 'Ошибка'); m.className = 'kp-ed-msg err'; } });
-}
-function kpRealizeClose() { var m = $('kpRealizeModal'); if (m) m.remove(); }
-function kpRealizeOpen(t, status, d) {
-    kpRealizeClose();
-    var banks = d.banks || [], pts = d.points || {}, pj = d.project || {}, needB = d.need.banks || [], needF = d.need.fields || [];
-    var pjn = {}; Object.keys(pj).forEach(function(k) { pjn[k.trim().toLowerCase()] = pj[k]; });
-    var ov = document.createElement('div');
-    ov.id = 'kpRealizeModal'; ov.className = 'kp-rz-ov';
-    var h = '<div class="kp-rz" role="dialog" aria-modal="true" aria-labelledby="kpRzTitle">'
-        + '<div class="kp-rz-h" id="kpRzTitle">Перевод в «' + escapeHtml(status) + '»</div>'
-        + '<div class="kp-ed-sub">' + escapeHtml(String(t.name || '').slice(0, 140)) + '</div>'
-        + '<div class="kp-rz-note">Проверка попадёт в «Таблицу текущих проектов» раздела «Рейтинг и загрузка ТБ». Довнесите недостающие данные.</div>';
-    h += '<div class="kp-rz-sec">Баллы банкам проверки</div>';
-    if (!banks.length) h += '<div class="kp-ed-msg err">У проверки нет ни одного банка: укажите руководителя или участников в карточке проверки.</div>';
-    else h += '<div class="kp-ed-grid kp-rz-grid">' + banks.map(function(b) {
-        var v = typeof pts[b] === 'number' ? kpNum(pts[b]) : '';
-        return '<label' + (needB.indexOf(b) >= 0 ? ' class="need"' : '') + '><span>' + escapeHtml(b) + '</span><input type="text" inputmode="decimal" data-pb="' + escapeHtml(b) + '" value="' + escapeHtml(v) + '" placeholder="балл"></label>';
-    }).join('') + '</div>';
-    h += '<div class="kp-rz-sec">Поля «Таблицы текущих проектов»</div><div class="kp-rz-fields">' + (d.fields || []).map(function(f, i) {
-        var cur = pjn[f.name.trim().toLowerCase()]; cur = (cur === undefined || cur === null) ? '' : String(cur);
-        var lab = escapeHtml(f.name) + (f.required ? ' <b class="kp-rz-req">*</b>' : '');
-        var ctl;
-        if (f.options && f.options.length) {
-            ctl = '<select data-pf="' + escapeHtml(f.name) + '"><option value="">—</option>' + f.options.map(function(o) { return '<option' + (String(o) === cur ? ' selected' : '') + '>' + escapeHtml(o) + '</option>'; }).join('') + '</select>';
-        } else ctl = '<input type="text"' + (f.numeric ? ' inputmode="decimal"' : '') + ' data-pf="' + escapeHtml(f.name) + '" value="' + escapeHtml(cur) + '">';
-        return '<label class="' + (needF.indexOf(f.name) >= 0 ? 'need' : '') + '"><span>' + lab + '</span>' + ctl + '</label>';
-    }).join('') + '</div>'
-        + '<div class="kp-ed-msg"></div><div class="kp-ed-act"><button type="button" class="kp-tbtn" data-rz="cancel">Отмена</button><button type="button" class="kp-tbtn kp-ed-ok" data-rz="save">Сохранить и перевести</button></div></div>';
-    ov.innerHTML = h;
-    document.body.appendChild(ov);
-    var msg = ov.querySelector('.kp-ed-msg');
-    function save() {
-        var points = {}, project = {}, bad = '';
-        Array.prototype.forEach.call(ov.querySelectorAll('input[data-pb]'), function(i) {
-            var raw = i.value.trim().replace(',', '.').replace(/\s/g, ''); i.classList.remove('bad');
-            if (!raw) return;
-            var n = Number(raw); if (!isFinite(n)) { i.classList.add('bad'); bad = bad || (i.getAttribute('data-pb') + ': нужно число'); return; }
-            points[i.getAttribute('data-pb')] = n;
-        });
-        Array.prototype.forEach.call(ov.querySelectorAll('[data-pf]'), function(i) { project[i.getAttribute('data-pf')] = i.value.trim(); });
-        if (bad) { msg.textContent = '❌ ' + bad; msg.className = 'kp-ed-msg err'; return; }
-        msg.textContent = 'Сохраняю…'; msg.className = 'kp-ed-msg';
-        apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, label: 'Сохранение',
-            body: JSON.stringify({ id: t.id, map_status: status, points: points, project: project }) })
-            .then(function(r) {
-                if (!r || !r.success) throw new Error((r && r.error) || 'Не удалось сохранить');
-                kpApplyMapResp(t.id, r); kpRealizeClose(); kpRerender();
-                notify('✅ Проверка переведена в «' + status + '» и добавлена в таблицу текущих проектов', 'success');
-            })
-            .catch(function(e) { msg.textContent = '❌ ' + ((e && e.message) || 'Ошибка').replace(/^HTTP \d+ — /, ''); msg.className = 'kp-ed-msg err'; });
-    }
-    ov.addEventListener('click', function(e) {
-        if (e.target === ov) { kpRealizeClose(); return; }
-        var b = e.target.closest && e.target.closest('[data-rz]'); if (!b) return;
-        if (b.getAttribute('data-rz') === 'save') save(); else kpRealizeClose();
-    });
-    ov.addEventListener('keydown', function(e) { if (e.key === 'Escape') kpRealizeClose(); });
-    var f = ov.querySelector('label.need input, label.need select') || ov.querySelector('input,select'); if (f) f.focus();
-}
+/* v1.24: смена «Статуса АП» баллов не требует — оценка проверки в «Рейтинг и загрузка ТБ» (уведомление администраторам) */
+function kpSetMapStatus(t, v, el) { kpEdSave(t, { map_status: v }, el); }
 /* баллы банкам — только в окне проверки (в таблице карты не показываются) */
 function kpPointsSection(task) {
     var box = $('tsumPoints'); if (!box || !task) return;
@@ -1901,7 +1842,7 @@ function kpPointsSection(task) {
         box.innerHTML = '<div class="kp-ed-grid tsum-pts-grid">' + banks.map(function(b) {
             return '<label><span>' + escapeHtml(b) + '</span><input type="text" inputmode="decimal" data-tp="' + escapeHtml(b) + '" value="' + (typeof pts[b] === 'number' ? escapeHtml(kpNum(pts[b])) : '') + '" placeholder="—"></label>';
         }).join('') + '</div><div class="tsum-pts-act"><span class="kp-ed-msg"></span><button type="button" class="kp-tbtn kp-ed-ok" id="tsumPointsSave">Сохранить баллы</button></div>'
-            + (d.need && d.need.banks && d.need.banks.length && KP_NEEDS_POINTS.indexOf(String(task.map_status || '').toLowerCase()) < 0 ? '<div class="kp-muted">При переводе в «Реализацию» нужно будет выставить баллы всем банкам.</div>' : '');
+            + (d.need && d.need.banks && d.need.banks.length ? '<div class="kp-muted">Для оценки в «Рейтинг и загрузка ТБ» нужны баллы всем банкам.</div>' : '');
         $('tsumPointsSave').onclick = function() {
             var points = {}, bad = '', msg = box.querySelector('.kp-ed-msg');
             Array.prototype.forEach.call(box.querySelectorAll('input[data-tp]'), function(i) {
@@ -1933,12 +1874,16 @@ function kpOpenEditor(btn) {
     el.setAttribute('data-id', id); el.setAttribute('data-kind', kind);
     var title = escapeHtml(String(t.name || '').slice(0, 90));
     if (kind === 'mapst') {
-        var cur = String(t.map_status || '').trim(), list = kpMapStatuses();
+        var cur = String(t.map_status || '').trim(), pl = t.plan || null;
+        /* v1.24: у проверки с датами этапов статус — по плану, вручную только «Отмена» */
+        var list = pl ? [pl.status, 'Отмена'] : ((state.mapStatuses && state.mapStatuses.length) ? state.mapStatuses.slice() : kpMapStatuses());
         el.setAttribute('aria-label', 'Статус АП');
         el.innerHTML = '<div class="kp-ed-h">Статус АП</div><div class="kp-ed-sub">' + title + '</div>'
+            + (pl ? '<div class="kp-ed-sub kp-ed-plan">Статус считается по плану' + (pl.stage_label ? ': этап «' + escapeHtml(pl.stage_label) + '»' : ' — этапы ещё не начались')
+                + '. Вручную — только «Отмена»; чтобы сменить статус, измените даты этапов.</div>' : '')
             + (list.length ? '<div class="kp-ed-opts">' + list.map(function(m) {
                 var k = TRK_LOAD_K[m.toLowerCase()];
-                return '<button type="button" class="kp-ed-opt' + (m === cur ? ' on' : '') + '" data-v="' + escapeHtml(m) + '">' + escapeHtml(m)
+                return '<button type="button" class="kp-ed-opt' + (m === cur ? ' on' : '') + '" data-v="' + escapeHtml(m) + '">' + escapeHtml(pl && m === pl.status && m !== 'Отмена' ? 'По плану: ' + m : m)
                     + '<span>' + (k ? '×' + String(k).replace('.', ',') : 'не учит.') + '</span></button>';
             }).join('') + '</div>' : '<div class="kp-ed-sub">Статусов нет: загрузите карту проверок из файла</div>')
             + '<div class="kp-ed-msg"></div>';
@@ -2616,7 +2561,7 @@ function renderTasksFull() {
     /* Фильтры панели (банк, куратор, карман, тип, направление, поиск, статус) убраны:
        фильтрация и сортировка — из шапки столбцов таблицы (kpApply). */
     var sort = 'deadline_asc';
-    var tasks = state.tasks.filter(function(t){return !kpTaskClosed(t);});
+    var tasks = state.tasks.filter(function(t){return !kpTaskClosed(t) && kpPlanVisible(t);});
     var sq=String(kp.search||'').trim().toLowerCase();
     if(sq) tasks=tasks.filter(function(t){return [t.name,t.pocket,t.map_status,t.status].join(' ').toLowerCase().indexOf(sq)>=0;});
     // Фильтр по направлениям

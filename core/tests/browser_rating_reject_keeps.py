@@ -9,7 +9,7 @@
 REJ_CORE=<dir> runs the same checks against another core tree (negative control on the old commit).
 Uses a disposable copy of TRACKER_TEST_SOURCE_DB; the source DB is never written. PYTHONPATH=output/pylib.
 """
-import os,sys,json,shutil,sqlite3,secrets,hashlib,threading,asyncio,traceback
+import os,re,sys,json,shutil,sqlite3,secrets,hashlib,threading,asyncio,traceback
 from pathlib import Path
 os.environ['OPENBLAS_NUM_THREADS']='1'
 CORE=Path(__file__).resolve().parents[1]
@@ -68,7 +68,9 @@ BELL_JS="""()=>{const d=document.getElementById('trkBellDrop');const it=d&&d.que
  let lines=null;if(n){const cs=getComputedStyle(n);let lh=parseFloat(cs.lineHeight);if(!lh)lh=parseFloat(cs.fontSize)*1.2;lines=Math.round(n.getBoundingClientRect().height/lh)}
  return {open:!!d&&d.style.display!=='none',width:r?Math.round(r.width):0,right:r?Math.round(r.right):0,vw:innerWidth,
   text:n?n.textContent.trim():'',lines,hscroll:d?d.scrollWidth>d.clientWidth+1:null,
-  link:a?{text:a.textContent.trim(),href:a.getAttribute('href'),vis:a.getBoundingClientRect().width>0}:null}}"""
+  link:a?{text:a.textContent.trim(),href:a.getAttribute('href'),vis:a.getBoundingClientRect().width>0}:null,
+  stripe:it?getComputedStyle(it).borderLeftColor:null,
+  ico:(()=>{const s=it&&it.querySelector('.trk-bell-ico');if(!s)return null;const ic=s.querySelector('.ic');return {text:s.textContent.trim(),mask:!!ic,bg:ic?getComputedStyle(ic).backgroundColor:null}})()}}"""
 CONTRAST_JS=r"""function contrast(el){const P=s=>{const m=s.match(/[\d.]+/g)||[0,0,0,0];return [+m[0],+m[1],+m[2],m[3]==null?1:+m[3]]};
  const L=c=>{const f=v=>{v/=255;return v<=.03928?v/12.92:Math.pow((v+.055)/1.055,2.4)};return .2126*f(c[0])+.7152*f(c[1])+.0722*f(c[2])};
  let bg=[255,255,255],stack=[];for(let e=el;e;e=e.parentElement){const c=P(getComputedStyle(e).backgroundColor);if(c[3]>0)stack.push(c);if(c[3]>=1)break}
@@ -79,6 +81,8 @@ CONTRAST_JS=r"""function contrast(el){const P=s=>{const m=s.match(/[\d.]+/g)||[0
 ROW_JS="""(label)=>{const tr=[...document.querySelectorAll('#ratingProjects tbody tr[data-i]')].find(t=>[...t.cells].some(c=>c.textContent.trim()===label||c.textContent.trim().startsWith(label+' ')));
  if(!tr)return null;"""+CONTRAST_JS+""";const b=tr.querySelector('.rp-apr');return {i:tr.getAttribute('data-i'),badge:b?b.textContent.trim():'',title:b?b.getAttribute('title')||'':'',
  retry:!!tr.querySelector('[data-apr-retry]'),contrast:b?contrast(b):null}}"""
+def _rgb(s):
+ m=re.findall(r'[\d.]+',s or '');return [float(x) for x in m[:3]] if len(m)>=3 else None
 async def snap(pg,name):
  await pg.evaluate('document.fonts.ready');p=OUT/(name+'.png');await pg.screenshot(path=str(p));report['screenshots'].append(str(p.relative_to(W)))
 async def login(br,role,skin,theme):
@@ -114,6 +118,12 @@ async def bell_and_row(br,skin,theme):
   ck(tag+'_bell_wide',v['width']>=440 and v['right']<=v['vw'],{'width':v['width'],'right':v['right']})
   ck(tag+'_notification_one_line',v['lines']==1 and LABEL in v['text'] and REASON in v['text'] and not v['hscroll'],{'lines':v['lines'],'text':v['text']})
   ck(tag+'_rating_link',bool(v['link']) and v['link']['vis'] and (v['link']['href'] or '').endswith('/?tab=rating'),v['link'])
+  c=_rgb(v.get('stripe'))
+  ck(tag+'_rating_stripe_yellow',bool(c) and c[0]>=200 and c[1]>=150 and c[2]<=90,v.get('stripe'))
+  ic=v.get('ico') or {}
+  if skin=='new':q=_rgb(ic.get('bg'));red=bool(ic.get('mask')) and bool(q) and q[0]>=180 and q[1]<=130 and q[2]<=130 and q[0]-q[1]>=80
+  else:red=ic.get('text')=='❌' and not ic.get('mask')
+  ck(tag+'_rejected_icon_red',red,ic)
   await snap(pg,'bell_'+tag)
   await pg.locator('.trk-bell-item[data-kind="rating_rejected"] .trk-bell-name').first.click();await pg.wait_for_timeout(700)
   closed=await pg.evaluate("(()=>{const d=document.getElementById('trkBellDrop');return !d||d.style.display==='none'})()")
