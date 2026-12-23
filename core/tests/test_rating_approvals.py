@@ -34,7 +34,9 @@ def test_approve_snapshot_edit_reject_and_resubmit_same_id(db):
     edit = db.query_one("SELECT * FROM rating_approvals WHERE status='pending'")
     assert view(db)['projects']['rows'][0][0] == 'secret'
     decide(db, edit, 'reject')
-    assert rating._project_row_values(db, rp)['0'] == 'secret'
+    # v1.23: the rejected draft stays in the table («Не согласовано»); the public view keeps the approved one
+    assert rating._project_row_values(db, rp)['0'] == 'draft'
+    assert view(db)['projects']['rows'][0][0] == 'secret'
     assert json.loads(db.query_one('SELECT after_json FROM rating_approvals WHERE id=?',(edit['id'],))['after_json'])['0'] == 'draft'
     with pytest.raises(PermissionError):
         rating._resubmit_project_approval(db, ADMIN, {'id':edit['id'],'version':str(rating._state(db)['version'])})

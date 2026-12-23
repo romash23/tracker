@@ -238,13 +238,14 @@ function _renderList(items) {
             }
         } catch (e) { console.error('[bell-mask]', e); }
         var _kind = it.kind || 'task_done';
-        var _ico = (_kind === 'task_created') ? '🆕' : '✅';
+        var _rating = /^rating_/.test(_kind);
+        var _ico = (_kind === 'task_created') ? '🆕' : (_kind === 'rating_rejected' ? '❌' : (_kind === 'rating_pending' ? '⏳' : '✅'));
         var _needConfirm = (_kind === 'task_done' && status === 'new');
         var _badge = '';
         if (status === 'confirmed') _badge = '<div class="trk-bell-badge ok">принято</div>';
         else if (status === 'rejected') _badge = '<div class="trk-bell-badge err">отклонено</div>';
         else if (status === 'info' || _kind === 'task_created') _badge = '<div class="trk-bell-badge">инфо</div>';
-        h += '<div class="trk-bell-item trk-bell-item--' + _esc(_kind) + ' ' + statusCls + '" data-nid="' + it.id + '" data-tid="' + _esc(it.task_id) + '" data-kind="' + _esc(_kind) + '">'
+        h += '<div class="trk-bell-item trk-bell-item--' + _esc(_kind) + (_rating ? ' trk-bell-item--rating' : '') + ' ' + statusCls + '" data-nid="' + it.id + '" data-tid="' + _esc(it.task_id) + '" data-kind="' + _esc(_kind) + '">'
           +   '<span class="trk-bell-ico">' + _ico + '</span>'
           +   '<div class="trk-bell-body">'
           +     '<div class="trk-bell-name">' + _esc(_msgText) + '</div>'
@@ -253,6 +254,7 @@ function _renderList(items) {
           +         '<button type="button" class="trk-bell-act ok" data-act="accept">✓ Принять</button>'
           +         '<button type="button" class="trk-bell-act err" data-act="reject">✗ Отклонить</button>'
           +       '</div>' : _badge)
+          +     (_rating ? '<a class="trk-bell-link" href="/?tab=rating" data-bell-rating="1">Перейти в «Рейтинг и загрузка ТБ» →</a>' : '')
           +   '</div>'
           + '</div>';
     });
@@ -262,10 +264,17 @@ function _renderList(items) {
         var nid = parseInt(el.getAttribute('data-nid'), 10);
         var tid = el.getAttribute('data-tid');
         var nameEl = el.querySelector('.trk-bell-name');
+        var isRating = /^rating_/.test(el.getAttribute('data-kind') || '');
         if (nameEl) nameEl.addEventListener('click', function() {
+            if (isRating) { _openRatingTab(); return; }
             if (typeof window.trkOpenTaskById === 'function' && tid) {
                 window.trkOpenTaskById(tid);
             }
+        });
+        var link = el.querySelector('[data-bell-rating]');
+        if (link) link.addEventListener('click', function(e) {
+            // на странице трекера вкладка открывается без перезагрузки; иначе — переход по ссылке /?tab=rating
+            if (_openRatingTab()) e.preventDefault();
         });
         el.querySelectorAll('.trk-bell-act').forEach(function(btn) {
             btn.addEventListener('click', function(e) {
@@ -313,6 +322,18 @@ function _renderList(items) {
         }).catch(function(){});
     });
     _paintReminders();
+}
+
+/* Notifications about rating approvals lead to the «Рейтинг и загрузка ТБ» tab. */
+function _openRatingTab() {
+    var btn = document.querySelector('.tracker-tab[data-tab="rating"]');
+    if (!btn) { location.href = '/?tab=rating'; return false; }
+    var d = document.getElementById('trkBellDrop');
+    if (d) d.style.display = 'none';
+    btn.click();
+    var p = document.getElementById('panel-rating');
+    if (p && p.scrollIntoView) p.scrollIntoView({block: 'start'});
+    return true;
 }
 
 /* Reminders plugin shares this dropdown: it fills only #trkBellRemind, so a reminders

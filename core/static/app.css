@@ -11901,3 +11901,9 @@ body.trk-theme-light #kpLdSumModal {
 
 /* PATCH bell-remind: reminders section under the notifications list in the same dropdown */
 .trk-bell-remind:not(:empty) { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--trk-card-border); }
+
+/* PATCH bell-wide: wider dropdown so notification texts read without wrapping; rating link */
+.trk-bell-drop { width: min(480px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 96px)); }
+.trk-bell-link { display: inline-block; margin-top: 6px; font-size: 0.78rem; font-weight: 700; color: var(--trk-accent); text-decoration: none; cursor: pointer; }
+.trk-bell-link:hover { text-decoration: underline; }
+.trk-bell-item--rating .trk-bell-name { cursor: pointer; }

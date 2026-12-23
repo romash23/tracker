@@ -75,6 +75,7 @@ import math
 import os
 import posixpath
 import re
+import sqlite3
 import threading
 import time
 import zipfile
@@ -448,15 +449,60 @@ def _points(columns, rows, banks, direction='all'):
 
 
 def _tx_projects(tx):
+    """Столбцы и строки таблицы проектов для расчёта баллов: у строк со статусом «Не согласовано» —
+    последняя согласованная версия (или строки нет), а не отклонённый черновик (v1.23)."""
     cols = [r[0] for r in tx.exec('SELECT name FROM rating_project_columns ORDER BY pos').fetchall()]
-    rows, cur = [], None
+    rows, pos, cur = [], [], None
     for rp, cp, v in tx.exec('SELECT row_pos, col_pos, value FROM rating_project_cells ORDER BY row_pos, col_pos').fetchall():
         if cur != rp:
             rows.append([None] * len(cols))
+            pos.append(rp)
             cur = rp
         if cp < len(cols):
             rows[-1][cp] = normalize_project_value(cols[cp], json.loads(v))
-    return cols, rows
+    return cols, _points_rows(cols, rows, pos, _rejected_published(lambda q, a=(): tx.exec(q, a).fetchall()))
+
+
+def _rejected_published(fetch):
+    """row_pos строк, чья последняя правка отклонена -> последняя согласованная версия {col_pos: value}
+    или None (строка ещё не публиковалась). Черновик автора остаётся в таблице со статусом
+    «Не согласовано», но в баллы не идёт. fetch(sql, args) -> список кортежей."""
+    try:
+        recs = fetch("SELECT row_pos, status FROM rating_approvals WHERE kind='projects' "
+                     "AND status NOT IN ('superseded','resubmitted') ORDER BY id DESC")
+    except sqlite3.OperationalError:
+        return {}
+    out, seen = {}, set()
+    for rp, status in recs:
+        if rp in seen:
+            continue
+        seen.add(rp)
+        if status == 'rejected':
+            out[rp] = None
+    if out:
+        schema = {str(p): n for p, n in fetch('SELECT pos,name FROM rating_project_columns ORDER BY pos')}
+        for rp, values_json, columns_json in fetch('SELECT row_pos, values_json, columns_json FROM rating_project_published'):
+            if rp in out and _jload(columns_json) == schema:  # другая схема — fail closed, строки нет
+                out[rp] = _jload(values_json)
+    return out
+
+
+def _as_tuple(r):
+    """db.query отдаёт dict (обёртка трекера) или sqlite3.Row — значения по порядку столбцов."""
+    return tuple(r.values()) if isinstance(r, dict) else tuple(r)
+
+
+def _points_rows(cols, rows, positions, rejected):
+    if not rejected:
+        return rows
+    out = []
+    for row, rp in zip(rows, positions):
+        if rp not in rejected:
+            out.append(row)
+        elif rejected[rp] is not None:
+            pub = rejected[rp]
+            out.append([normalize_project_value(c, pub.get(str(i))) for i, c in enumerate(cols)])
+    return out
 
 
 def _recalc(tx, emptied=()):
@@ -982,11 +1028,15 @@ def _decide_project_approvals(db, actor, body):
                     tx.exec('INSERT OR REPLACE INTO rating_project_published '
                             '(row_pos,values_json,columns_json,approval_id) VALUES (?,?,?,?)',
                             (rp, json.dumps(after, ensure_ascii=False), json.dumps(cols, ensure_ascii=False), aid))
-            else:
+            elif rec['action'] == 'delete':
+                # отклонено удаление: строка возвращается в последней согласованной версии
                 published = tx.exec('SELECT values_json,columns_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
                 if published and _jload(published[1]) != cols:
                     raise EditConflict()
                 _replace_project_row(tx, rp, _jload(published[0]) if published else None)
+            # v1.23: отклонённая новая запись или правка остаётся в таблице со статусом «Не согласовано»:
+            # автор правит или удаляет её, правка снова уходит на согласование; в баллы и публичный вид
+            # идёт последняя согласованная версия (_rejected_published)
             tx.exec('UPDATE rating_approvals SET status=?,decided_by=?,decided_at=?,reason=? WHERE id=?',
                     ('approved' if decision == 'approve' else 'rejected',
                      actor.get('display_name') or actor.get('username') or '', _now(),
@@ -1026,7 +1076,7 @@ def _resubmit_project_approval(db, actor, body):
             raise EditConflict()
         before = _jload(pub[0]) if pub else None
         current = _project_row_values(tx, rp) or None
-        if current != before:
+        if current != before and current != _jload(rec['after_json']):  # до v1.23 черновик снимался из таблицы
             raise EditConflict()
         after = body['after'] if 'after' in body else _jload(rec['after_json'])
         if rec['action'] == 'delete':
@@ -1112,16 +1162,21 @@ def _record_project_approvals(tx, actor, changes, cols, old):
     deleted = {c['row'] for c in changes if c.get('change') == 'строка удалена'}
     touched = added | deleted | {c['row'] for c in changes if 'column' in c}
     schema = {str(k): v for k, v in cols.items()}
+    created = 0
     for rp in sorted(touched):
         cur = tx.exec("SELECT id,before_json,action FROM rating_approvals WHERE kind='projects' AND status='pending' AND row_pos=? ORDER BY id DESC", (rp,)).fetchone()
         pub = tx.exec('SELECT values_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
         before = _jload(pub[0]) if pub else None
-        action = 'delete' if rp in deleted else ('add' if rp in added or (cur and cur[2] == 'add') else 'edit')
+        action = 'delete' if rp in deleted else ('add' if rp in added or before is None or (cur and cur[2] == 'add') else 'edit')
         after = None if rp in deleted else _project_row_values(tx, rp)
         tx.exec("UPDATE rating_approvals SET status='superseded' WHERE kind='projects' AND status='pending' AND row_pos=?", (rp,))
-        if cur and cur[2] == 'add' and action == 'delete':
-            _approval_audit(tx, actor, 'cancel_add', {'row_pos': rp, 'superseded': cur[0]})
+        # правка или удаление строки «Не согласовано» заменяет отклонённый черновик
+        tx.exec("UPDATE rating_approvals SET status='resubmitted' WHERE kind='projects' AND status='rejected' AND row_pos=?", (rp,))
+        if action == 'delete' and before is None:
+            # строка не публиковалась (новая или отклонённая): удалять из публичного вида нечего
+            _approval_audit(tx, actor, 'cancel_add', {'row_pos': rp, 'superseded': cur[0] if cur else None})
             continue
+        created += 1
         label = _project_row_label(cols, after if after is not None else before)
         cursor = tx.exec("INSERT INTO rating_approvals(ts,kind,row_pos,action,status,author_id,author_name,label,changes_json,before_json,after_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         (_now(), 'projects', rp, action, 'pending', str(actor.get('id') or ''),
@@ -1131,9 +1186,9 @@ def _record_project_approvals(tx, actor, changes, cols, old):
         aid = cursor.lastrowid
         tx.exec('INSERT INTO rating_approval_schemas(approval_id,columns_json) VALUES (?,?)', (aid, json.dumps(schema, ensure_ascii=False)))
         _approval_audit(tx, actor, 'pending', {'id': aid, 'row_pos': rp, 'before': before, 'after': after, 'superseded': cur[0] if cur else None})
-    if touched:
+    if created:
         _notify_approval(tx, _superadmin_ids(tx, exclude=actor.get('id')), actor, 'rating_pending',
-                         'На согласовании записей: %d' % len(touched))
+                         'На согласовании записей: %d' % created)
 
 
 def _approvals_payload(db, u):
@@ -1148,12 +1203,18 @@ def _approvals_payload(db, u):
                'reason': r['reason'] or '', 'decided_by': r['decided_by'] or '',
                'decided_at': _fmt_ts(r['decided_at'] or '')}
         own = str(r['author_id']) == str((u or {}).get('id'))
+        rec['own'] = own
         if r['status'] == 'pending':
             if role in ('admin', 'superadmin'):
                 pending.append(rec)
             by_row.setdefault(str(r['row_pos']), rec)
-        elif r['status'] == 'rejected' and own:
-            rejected.append(rec)
+        elif r['status'] == 'rejected':
+            if own:
+                # черновик в таблице (v1.23) или снят из неё отклонением до v1.23 (тогда — кнопка «Черновик»)
+                cur = {str(c['col_pos']): _jload(c['value']) for c in db.query(
+                    'SELECT col_pos, value FROM rating_project_cells WHERE row_pos=?', (r['row_pos'],))}
+                rec['in_table'] = r['action'] == 'delete' or (cur or None) == rec['after']
+                rejected.append(rec)
             by_row.setdefault(str(r['row_pos']), rec)
         elif r['status'] == 'approved':
             by_row.setdefault(str(r['row_pos']), rec)
@@ -1199,6 +1260,7 @@ def _guest_view(db, data):
             total = (points.get(_norm(quarter)) or {}).get('banks', {}).get(bank, 0.0)
             values.append(total * coef[bank] if bank in coef else 0.0)
         public_rows.append({'pos': pos, 'bank': bank, 'values': values})
+    data['_points_rows'] = rows
     data.update(projects={'columns': columns, 'rows': rows, 'row_pos': positions,
                           'total': len(rows), 'error': '', 'choices': _published_choices(columns, rows)},
                 rows=public_rows, points=points, points_error=error)
@@ -1217,7 +1279,8 @@ def _direction_view(data, direction):
     banks = data.get('banks') or []
     quarters = data.get('quarters') or []
     staff = data.get('staff') or {}
-    points, _err = _points(proj.get('columns') or [], proj.get('rows') or [], banks, direction)
+    prow = data['_points_rows'] if '_points_rows' in data else (proj.get('rows') or [])
+    points, _err = _points(proj.get('columns') or [], prow, banks, direction)
     coefs = [_coef({b: v for b, v in (staff.get(q) or {}).items() if b in banks}) for q in quarters]
     dir_rows = []
     for r in data.get('rows') or []:
@@ -1579,8 +1642,9 @@ def _read_db(db, stt):
     for r in db.query('SELECT quarter, bank, value FROM rating_staff'):
         if r['quarter'] in staff:
             staff[r['quarter']][r['bank']] = r['value']
-    points, points_error = _points(cols, prow, banks)
-    return {'quarters': quarters, 'rows': rows, 'banks': banks, 'staff': staff,
+    prow_points = _points_rows(cols, prow, ppos, _rejected_published(lambda q, a=(): [_as_tuple(r) for r in db.query(q, a)]))
+    points, points_error = _points(cols, prow_points, banks)
+    return {'quarters': quarters, 'rows': rows, 'banks': banks, 'staff': staff, '_points_rows': prow_points,
             'points': points, 'points_error': points_error if cols else '',
             'default_staff': dict(DEFAULT_STAFF), 'projects_sheet': stt.get('projects_sheet') or '',
             'load': {'rows': load_rows, 'duplicates': dups, 'error': stt.get('load_error') or ''},
@@ -3281,6 +3345,8 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       ':is(#panel-rating,.rt-portal) .rp-apr-count{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:10px;font-size:12px;font-weight:700;background:rgba(230,162,60,.18);color:#8a5a00;border:1px solid rgba(230,162,60,.55);cursor:pointer}',
       ':is(#panel-rating,.rt-portal) .rp-apr-count.zero{display:none}',
       'body.trk-theme-dark :is(#panel-rating,.rt-portal) :is(.rp-apr-pending,.rp-apr-count), [data-trk-theme="dark"] :is(#panel-rating,.rt-portal) :is(.rp-apr-pending,.rp-apr-count){color:#fbbf24;border-color:rgba(251,191,36,.55)}',
+      'body.trk-theme-dark :is(#panel-rating,.rt-portal) .rp-apr-rejected, [data-trk-theme="dark"] :is(#panel-rating,.rt-portal) .rp-apr-rejected{background:rgba(248,113,113,.16);color:#fca5a5;border-color:rgba(248,113,113,.6)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn[data-apr-retry]{color:var(--trk-text, #344054);border-color:currentColor;font-weight:700}',
       ':is(#panel-rating,.rt-portal) .rp-apr-modal{position:fixed;inset:0;z-index:10050;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.45);padding:16px}',
       ':is(#panel-rating,.rt-portal) .rp-apr-dlg{width:min(760px,100%);max-height:86vh;overflow:auto;background:var(--ui-surface, #fff);color:var(--ui-text, #101828);border-radius:12px;box-shadow:0 18px 50px rgba(15,23,42,.35);padding:16px 18px}',
       ':is(#panel-rating,.rt-portal) .rp-apr-dlg h3{margin:0 0 10px;font-size:16px}',
@@ -3743,9 +3809,10 @@ function aprCellHtml(r){
         return h;
     }
     if (a.status === 'rejected') {
-        var why = a.reason ? ' title="Причина: ' + esc(a.reason) + '"' : '';
-        return '<span class="rp-apr rp-apr-rejected"' + why + '>✕ Отклонено</span>' +
-            '<span class="rp-apr-act"><button type="button" class="rp-apr-btn" data-apr-retry="' + a.id + '" title="Отправить черновик на согласование снова">↻</button></span>';
+        var tip = (a.action === 'delete' ? 'Удаление не согласовано' : 'Не согласовано') + (a.decided_by ? ' (' + a.decided_by + ')' : '') +
+            (a.reason ? '. Причина: ' + a.reason : '') + (a.action === 'delete' ? '' : '. В рейтинг не входит. Измените или удалите запись: правка снова уйдёт на согласование');
+        return '<span class="rp-apr rp-apr-rejected" title="' + esc(tip) + '">✕ Не согласовано</span>' +
+            (a.own ? '<span class="rp-apr-act"><button type="button" class="rp-apr-btn" data-apr-retry="' + a.id + '" title="Отправить на согласование снова без изменений">↻</button></span>' : '');
     }
     return '';
 }
@@ -3827,7 +3894,7 @@ function syncAprBar(){
     var b = byId('rpAprBar'); if (!b) return;
     b.innerHTML = '<button type="button" class="rp-apr-count" id="rpAprCount" title="Открыть список записей на согласовании">⏳ ' + n + ' на согласовании</button>' +
       (a.can_approve && n ? '<button type="button" class="rt-tbtn rp-apr-allbtn" id="rpAprAllBar" data-apr-all="1">✓ Согласовать все (' + n + ')</button>' : '') +
-      (a.rejected || []).map(function(x){ return '<button type="button" class="rt-tbtn" data-apr-draft="' + x.id + '">✎ Черновик: ' + esc(x.label || 'запись') + '</button>'; }).join('');
+      (a.rejected || []).filter(function(x){ return !x.in_table; }).map(function(x){ return '<button type="button" class="rt-tbtn" data-apr-draft="' + x.id + '">✎ Черновик: ' + esc(x.label || 'запись') + '</button>'; }).join('');
     b.hidden = !(st.data && st.data.can_edit);
 }
 function aprModalHtml(){
@@ -3897,7 +3964,7 @@ function aprDecide(ids,decision,reason){
  return p;
 }
 function aprAskReject(ids){
- aprShow('<div class="rp-apr-dlg"><h3 id="rpAprTitle">Отклонить запись</h3><p>Публично останется последняя согласованная версия. Правка сохранится черновиком автора.</p><label for="rpAprReason">Причина (обязательно)</label><textarea class="rp-apr-reason" id="rpAprReason" maxlength="2000"></textarea><div class="rp-apr-foot"><button type="button" class="rt-tbtn" id="rpAprRejectGo">Отклонить</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>');
+ aprShow('<div class="rp-apr-dlg"><h3 id="rpAprTitle">Отклонить запись</h3><p>Запись останется в таблице со статусом «Не согласовано»: автор сможет исправить или удалить её. Публично и в рейтинге останется последняя согласованная версия.</p><label for="rpAprReason">Причина (обязательно)</label><textarea class="rp-apr-reason" id="rpAprReason" maxlength="2000"></textarea><div class="rp-apr-foot"><button type="button" class="rt-tbtn" id="rpAprRejectGo">Отклонить</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>');
  byId('rpAprRejectGo').onclick=function(){var reason=byId('rpAprReason').value.trim();if(!reason){byId('rpAprReason').focus();return;}aprDecide(ids,'reject',reason);};
 }
 function aprDraft(id){
@@ -3908,7 +3975,7 @@ function aprDraft(id){
 }
 function aprResubmit(id){
  var x=(aprData().rejected || []).filter(function(x){return x.id===+id;})[0];if(!x)return;
- var inputs=document.querySelectorAll('#rpAprModal [data-rt-draft-id="'+(+id)+'"]');if(!inputs.length && x.action!=='delete'){aprDraft(id);return;}
+ var inputs=document.querySelectorAll('#rpAprModal [data-rt-draft-id="'+(+id)+'"]');if(!inputs.length && x.action!=='delete' && !x.in_table){aprDraft(id);return;}  // строка уже в таблице (v1.23): ↻ отправляет её как есть
  var after=x.action==='delete' ? null : Object.assign({},x.after || {});inputs.forEach(function(e){after[e.dataset.col]=e.value;});return aprWrite('resubmit',{id:+id,after:after});
 }
 document.addEventListener('keydown',function(e){var m=byId('rpAprModal');if(!m || m.hidden)return;if(e.key==='Escape'){e.preventDefault();closeAprModal();}if(e.key==='Tab'){var f=Array.from(m.querySelectorAll('button:not(:disabled),textarea:not(:disabled),input:not(:disabled)'));if(!f.length)return;var i=f.indexOf(document.activeElement);if(e.shiftKey && i<=0){e.preventDefault();f[f.length-1].focus();}else if(!e.shiftKey && i===f.length-1){e.preventDefault();f[0].focus();}}});

@@ -132,17 +132,13 @@ async def main():
   ud=await data(admin);rejected=ud['approvals']['rejected'];ck('author_rejected_reason',any('исправьте' in x.get('reason','') for x in rejected),rejected)
   await fresh(admin)
   user=admin
-  retry=user.locator('[data-apr-retry="'+str(reject['id'])+'"]')
-  # The live UI may put rejected draft controls in its approval dialog.
-  await user.locator('[data-apr-draft="'+str(reject['id'])+'"]').click()
-  draft=user.locator('[data-rt-draft-id="'+str(reject['id'])+'"] textarea').first
-  if not await draft.count():draft=user.locator('[data-rt-draft-id="'+str(reject['id'])+'"]')
-  if await draft.count():
-   await draft.first.fill('REJECT_BROWSER_ROW_EDITED');ck('author_draft_ui_editable',True)
-   await snap(user,'author_rejected_editable');await retry.last.click();await user.wait_for_timeout(500)
-  else:
-   # Explicit API edit/resubmit still exercises real auth+CSRF, never backend helpers.
-   ck('author_draft_ui_editable',False,await user.locator('#panel-rating').inner_text())
+  retry=user.locator('#ratingProjects [data-apr-retry="'+str(reject['id'])+'"]')
+  # v1.23: the rejected record stays in the table with «✕ Не согласовано»; «↻» sends it back for approval
+  row=user.locator('#ratingProjects tbody tr').filter(has_text='REJECT_BROWSER_ROW')
+  badge=row.locator('.rp-apr-rejected')
+  ck('author_rejected_row_in_table',await badge.count()==1 and 'Не согласовано' in (await badge.first.inner_text()),await row.count())
+  ck('author_no_draft_button_for_row_in_table',await user.locator('[data-apr-draft="'+str(reject['id'])+'"]').count()==0)
+  await snap(user,'author_rejected_editable');await retry.first.click();await user.wait_for_timeout(500)
   sd=await data(superpg);ck('author_resubmitted',sd['approvals']['count']==1,sd['approvals'])
   await fresh(admin)
   edit=admin.locator('#rpEditBtn')

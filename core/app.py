@@ -1583,11 +1583,14 @@ def create_app():
         users.sort(key=lambda x: (x.get('display_name') or x['username']).lower())
         return users
 
-    def _first_available_tab():
+    def _first_available_tab(want=None):
+        """Первая доступная вкладка; want (?tab=rating из ссылки уведомления) — если на неё есть право."""
         u = current_user(db)
         loaded = {p.get('name') for p in (app.config.get('LOADED_PLUGINS') or [])}
-        for k in ('tab.tasks', 'tab.calendar', 'tab.heatmap', 'tab.summary',
-                  'tab.stats', 'tab.dicts', 'tab.rating', 'tab.vacations'):
+        keys = ('tab.tasks', 'tab.calendar', 'tab.heatmap', 'tab.summary',
+                'tab.stats', 'tab.dicts', 'tab.rating', 'tab.vacations')
+        want = 'tab.' + str(want or '').strip().lower()
+        for k in ((want,) if want in keys else ()) + keys:
             if k == 'tab.rating' and 'rating' not in loaded:
                 continue
             if user_has(db, u, k):
@@ -1630,7 +1633,7 @@ def create_app():
     @app.route('/')
     @login_required
     def index():
-        return render_template('tracker.html', active_tab=_first_available_tab())
+        return render_template('tracker.html', active_tab=_first_available_tab(request.args.get('tab')))
 
     @app.route('/settings')
     @login_required
