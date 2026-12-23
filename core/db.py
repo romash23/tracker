@@ -66,8 +66,8 @@ TASK_STAGE_COLS = ['stage_%s_start' % k for k in TASK_STAGE_ORDER]
 
 
 def _validate_task_stages(stage_map):
-    """Проверяет, что даты начала этапов строго возрастают (этапы не
-    пересекаются). stage_map: {stage_key: 'YYYY-MM-DD'|''}. Пустые этапы
+    """Проверяет, что даты начала этапов не убывают (этапы не пересекаются;
+    v1.25: равные даты — этап длительностью 0 дней). stage_map: {stage_key: 'YYYY-MM-DD'|''}. Пустые этапы
     пропускаются. Возвращает (ok: bool, error: str|None)."""
     prev = None
     prev_key = None
@@ -75,9 +75,10 @@ def _validate_task_stages(stage_map):
         v = str((stage_map or {}).get(key) or '').strip()
         if not v:
             continue
-        if prev is not None and v <= prev:
+        # v1.25: этап может длиться 0 дней (начало = начало следующего), день стыка считается по крайнему этапу
+        if prev is not None and v < prev:
             return (False,
-                    'Этап "%s" (%s) начинается не позже предыдущего "%s" (%s): '
+                    'Этап "%s" (%s) начинается раньше предыдущего "%s" (%s): '
                     'этапы не могут пересекаться.' % (
                         TASK_STAGE_LABELS.get(key, key), v,
                         TASK_STAGE_LABELS.get(prev_key, prev_key), prev))

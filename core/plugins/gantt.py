@@ -89,6 +89,8 @@ def _heatmap_compute(data, d1, d2, mode):
                 continue
             a = _d(s['start'])
             b = _d(s.get('end') or t.get('deadline') or s['start'])
+            if a is not None and b is not None and b < a:
+                continue  # v1.25: этап 0 дней (начало = начало следующего) — на нагрузку не влияет
             if _ov(a, b, ps, pe):
                 w = max(w, float(s.get('weight') or 0))
         return w

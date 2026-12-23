@@ -1684,6 +1684,7 @@ def create_app():
             tt['overdue'] = _is_overdue(t, today)
             tt['completion_kind'] = _completion_kind(t)
             tt['plan'] = _amap.plan_info(t, _plan_day)  # v1.24: статус и этап плана (None — дат этапов нет)
+            tt['map_end'] = _amap.map_end(t, _plan_day)  # v1.25: окончание текущего этапа (ГГГГ-ММ-ДД или '')
             tasks.append(tt)
 
         all_tags = sorted({tag for t in data['tasks'] for tag in (t.get('tags') or [])})
@@ -4424,20 +4425,56 @@ def create_app():
         if not row:
             return jsonify({'success': False, 'error': 'Проверка не найдена'}), 404
         sets, before, after = {}, {}, {}
-        if 'map_status' in body:
-            v = _amap.canon_status(body.get('map_status'))
-            if v:
+        full = db.query_one('SELECT * FROM tasks WHERE id=?', (tid,)) or {}
+        shift = None
+        reason = str(body.get('reason') or '').strip()[:500]
+        dry = bool(body.get('dry_run'))
+        want_end = body.get('plan_end') if 'plan_end' in body else None
+        if 'map_status' in body or want_end is not None:
+            v = _amap.canon_status(body.get('map_status')) if 'map_status' in body else _amap.canon_status(row['map_status'])
+            if v and 'map_status' in body:
                 allowed = {_amap._norm(x): x for x in _amap.statuses(db)}
                 if _amap._norm(v) not in allowed:
                     return jsonify({'success': False, 'error': 'Статус «%s» не встречается в карте проверок' % v[:60]}), 400
                 v = allowed[_amap._norm(v)]
-            _plan = _amap.plan_info(db.query_one('SELECT * FROM tasks WHERE id=?', (tid,)) or {})
-            if _plan and _amap._norm(v) not in _amap.STATUS_CANCEL:
-                if v and _amap._norm(v) != _amap._norm(_plan['status']):
-                    where = ('этап «%s»' % _plan['stage_label']) if _plan['stage_label'] else 'этапы ещё не начались'
-                    return jsonify({'success': False, 'plan': _plan, 'error': 'Статус считается по плану (%s → «%s»). '
-                                    'Вручную можно поставить только «Отмена», иначе измените даты этапов' % (where, _plan['status'])}), 400
-                v = _plan['status']
+            if _amap._norm(v) in _amap.STATUS_DONE and _amap._norm(v) != _amap._norm(row['map_status']):
+                return jsonify({'success': False, 'error': '«Завершено» ставится автоматически, когда суперадмин согласует '
+                                'оценки проверки в «Рейтинг и загрузка ТБ»'}), 400
+            _plan = _amap.plan_info(full)
+            if _plan and _amap._norm(v) not in _amap.STATUS_CANCEL and _amap._norm(v) not in _amap.STATUS_DONE:
+                # v1.25 (вариант Б): ручная смена статуса и даты окончания этапа правит этапы плана
+                try:
+                    shift = _amap.plan_shift(full, v or _plan['status'], want_end)
+                except ValueError as e:
+                    return jsonify({'success': False, 'plan': _plan, 'error': str(e)}), 400
+                v = shift['status']
+                moved = shift['deadline'] != shift['old_deadline']
+                if dry:
+                    return jsonify({'success': True, 'dry_run': True, 'preview': shift, 'need_reason': moved})
+                if moved and not reason:
+                    return jsonify({'success': False, 'need_reason': True, 'preview': shift,
+                                    'error': 'Срок проверки меняется — укажите причину переноса'}), 400
+                for ch in shift['changes']:
+                    sets['stage_%s_start' % ch['key']] = ch['new']
+                if moved:
+                    sets['deadline'] = shift['deadline']
+                if shift['changes'] or moved:
+                    before['plan'] = {'stages': {c['key']: c['old'] for c in shift['changes']}, 'deadline': shift['old_deadline']}
+                    after['plan'] = {'stages': {c['key']: c['new'] for c in shift['changes']}, 'deadline': shift['deadline'],
+                                     'reason': reason}
+            elif want_end is not None:
+                if _plan:
+                    return jsonify({'success': False, 'error': 'Дата окончания этапа у отменённой проверки не меняется'}), 400
+                d = _amap.parse_day(want_end) if str(want_end or '').strip() else ''
+                if str(want_end or '').strip() and not d:
+                    return jsonify({'success': False, 'error': 'Некорректная дата окончания этапа'}), 400
+                if dry:
+                    return jsonify({'success': True, 'dry_run': True, 'preview': None, 'need_reason': False})
+                if d and d != (full.get('map_plan_end') or ''):
+                    sets['map_plan_end'] = d
+                    before['map_plan_end'], after['map_plan_end'] = full.get('map_plan_end') or '', d
+            elif dry:
+                return jsonify({'success': True, 'dry_run': True, 'preview': None, 'need_reason': False})
             if v != (row['map_status'] or ''):
                 sets['map_status'] = v
                 before['map_status'], after['map_status'] = row['map_status'] or '', v
@@ -4511,20 +4548,34 @@ def create_app():
             return jsonify({'success': False, 'error': str(e)}), 400
         # v1.24: переход в «Завершено» баллов не требует — проверка попадает в «Рейтинг и загрузка ТБ» для оценки;
         # если баллов или полей строки проектов не хватает, администраторам уходит уведомление
-        eval_notice = 'map_status' in sets and _amap._norm(sets['map_status']) in _amap.STATUS_DONE
+        eval_notice = 'map_status' in sets and _amap._norm(sets['map_status']) == _amap._norm(_amap.STATUS_EVAL)
         u = current_user(db)
         if sets:
-            db.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets), list(sets.values()) + [tid])
+            with db.transaction() as tx:
+                tx.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('"%s"=?' % k for k in sets), list(sets.values()) + [tid])
+                if shift and shift['deadline'] != shift['old_deadline']:
+                    _amap.record_extension(tx, full, shift, reason, (u or {}).get('display_name') or (u or {}).get('username') or '')
+            if hasattr(db, '_invalidate_cache'):
+                db._invalidate_cache()
             _audit(db, u, 'edit', 'audit_map', tid, {'name': row['name'], 'before': before, 'after': after})
             if eval_notice:
                 _amap.notify_eval_if_missing(db, tid, actor=u)
             reason = 'Карта проверок: ' + ', '.join(
                 {'map_status': '«Статус АП»', 'map_scores_json': '«Загрузка ТБ»', 'map_points_json': 'баллы участников',
-                 'map_project_json': 'поля таблицы проектов', 'status': ''}.get(k, k) for k in sets if k != 'status') \
+                 'map_project_json': 'поля таблицы проектов', 'map_plan_end': '«Окончание этапа»', 'deadline': 'срок'
+                 }.get(k, k) for k in sets if k != 'status' and not k.startswith('stage_')) \
+                + (', этапы плана' if any(k.startswith('stage_') for k in sets) else '') \
                 + ' — ' + (row['name'] or '')[:80]
             app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason=reason, task_id=tid)
-        cur = db.query_one('SELECT id, status, map_status, map_scores_json, map_points_json, map_project_json FROM tasks WHERE id=?', (tid,))
-        return jsonify(_amap.map_task_public(cur, bool(sets)))
+        cur = db.query_one('SELECT * FROM tasks WHERE id=?', (tid,))
+        out = _amap.map_task_public(cur, bool(sets))
+        from db import TASK_STAGE_COLS as DB_STAGE_COLS
+        # v1.25: поля проверки после правки — карта обновляет строку без перезагрузки
+        out['task'] = dict({k: cur.get(k) or '' for k in ('deadline', 'map_plan_end', 'completed_at') + tuple(DB_STAGE_COLS)},
+                           plan=_amap.plan_info(cur), map_end=_amap.map_end(cur))
+        if shift:
+            out['shift'] = shift
+        return jsonify(out)
 
     @app.route('/api/tracker/map/realize_info', methods=['GET'])
     @login_required

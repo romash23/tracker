@@ -1,11 +1,16 @@
-"""Real browser check (desktop 1440, classic light + new dark) of backlog item 3 and the bell fixes (v1.24).
+"""Real browser check (desktop 1440, classic light + new dark) of backlog item 3 v1.25 and the bell fixes.
 
-1. «Статус АП» in the audit map follows the plan stages: План / Подготовка / Проверка / Реализация, colours of the
-   status table; a task without stage dates keeps its file status. Users and guests do not see «План» tasks.
-2. The status editor of a planned task offers only «По плану: …» and «Отмена»; «Отмена» from the UI cancels the task.
-3. A task whose plan reached «Запас»/«Оценка ТБ» is «Завершено» (Completed tab, rating eval bar, rating_eval
-   notification to admins). Moving the stages back returns it to «Реализация» and out of the eval bar.
-4. Bell: no «Сбросить всем» button, the notification date is DD.MM.YYYY HH:MM.
+1. «Статус АП» in the audit map follows the plan stages: План / Подготовка / Проверка / Реализация / Оценка ТБ (stages
+   «Запас» and «Оценка ТБ»), colours of the status table; a task without stage dates keeps its file status. Users and
+   guests do not see «План» tasks.
+2. «Оценка ТБ» stays in the map (rating eval bar, rating_eval notification to admins); the task becomes «Завершено» and
+   leaves the map only when the superadmin approves its row of the rating project table.
+3. The status editor offers every status except «Завершено» («Отмена» from the UI cancels the task). A status change
+   edits the plan: forward — the first stage of the chosen status starts today, the skipped stages become 0 days;
+   back — the last stage of the chosen status is extended, the next stages move after it. The editor previews the
+   changes (dry_run); moving the deadline requires a reason and is written to task_extensions.
+4. «Оконч. этапа» = end of the current stage (the date cell opens the same editor); an overdue date is red.
+5. Bell: no «Сбросить всем» button, the notification date is DD.MM.YYYY HH:MM.
 MAP_CORE=<dir> runs the same checks against another core tree (negative control on the old commit).
 Uses a disposable copy of TRACKER_TEST_SOURCE_DB; the source DB is never written. PYTHONPATH=output/pylib.
 """
@@ -27,17 +32,24 @@ def ck(name,ok,info=None):
  return bool(ok)
 srv=None;H={'X-CSRF-Token':'map-csrf'}
 COLORS={'План':(229,231,235),'Подготовка':(219,231,243),'Проверка':(253,230,138),'Реализация':(198,239,206),
-        'Завершено':(34,197,94),'Отмена':(75,85,99)}
-KEYS={'План':'plan','Подготовка':'prep','Проверка':'check','Реализация':'real','Завершено':'done','Отмена':'cancel'}
+        'Оценка ТБ':(34,197,94),'Завершено':(21,128,61),'Отмена':(75,85,99)}
+KEYS={'План':'plan','Подготовка':'prep','Проверка':'check','Реализация':'real','Оценка ТБ':'eval','Завершено':'done','Отмена':'cancel'}
 def day(n):
  try:
   from zoneinfo import ZoneInfo;from datetime import datetime;t=datetime.now(ZoneInfo('Europe/Samara')).date()
  except Exception:t=date.today()
  return (t+timedelta(days=n)).isoformat()
+def fmt(iso): return '.'.join(reversed(iso.split('-')))
 PLANS={'plan':{'подготовка':5,'проверка_нжя':20},'prep':{'подготовка':-3,'проверка_нжя':10},
  'check':{'подготовка':-20,'проверка_соглЦА':-2,'ос_проф':10},'real':{'ос_проф':-1,'реализация_возражения':10},
- 'done':{'реализация_согласования':-10,'запас':-4,'оценка_тб':-1},'cancel':{'подготовка':-3,'проверка_нжя':10}}
-EXPECT={'plan':'План','prep':'Подготовка','check':'Проверка','real':'Реализация','done':'Завершено','cancel':'Подготовка'}
+ 'eval':{'реализация_согласования':-10,'запас':-2,'оценка_тб':5},            # этап «Запас» -> «Оценка ТБ»
+ 'back':{'реализация_согласования':-10,'запас':-4,'оценка_тб':-1},           # сдвиг назад в «Реализацию» из окна статуса
+ 'cancel':{'подготовка':-3,'проверка_нжя':10},
+ 'fwd':{'подготовка':-20,'проверка_нжя':-5,'проверка_соглЦА':3,'ос_проф':12,'реализация_возражения':20},  # вперёд
+ 'ext':{'ос_проф':-5,'реализация_возражения':-1,'реализация_согласования':10}}  # перенос даты -> срок и причина
+EXPECT={'plan':'План','prep':'Подготовка','check':'Проверка','real':'Реализация','eval':'Оценка ТБ','back':'Оценка ТБ',
+        'cancel':'Подготовка','fwd':'Проверка','ext':'Реализация'}
+REASON_EXT='Тест v1.25: перенос по просьбе ТБ';REASON_BACK='Тест v1.25: застряли на реализации'
 T={}
 def client(uid):
  c=app.test_client()
@@ -54,11 +66,20 @@ def setup():
   rows=[r for r in d.execute("SELECT id,name,map_status FROM tasks WHERE status='active' AND COALESCE(task_kind,'audit')<>'other' "
                  "AND TRIM(COALESCE(name,''))<>'' ORDER BY id").fetchall()
         if str(r['map_status'] or '').strip().lower() in ('проверка','реализация','подготовка')]
-  assert len(rows)>=7,len(rows)
-  for (k,pl),r in zip(PLANS.items(),rows):
-   T[k]={'id':r['id'],'name':r['name']}
-   d.execute('UPDATE tasks SET '+', '.join('"stage_%s_start"=?'%s for s in pl)+', map_points_json=? WHERE id=?',[day(v) for v in pl.values()]+['',r['id']])
-  T['noplan']={'id':rows[6]['id'],'name':rows[6]['name'],'status':d.execute('SELECT map_status FROM tasks WHERE id=?',(rows[6]['id'],)).fetchone()[0]}
+  n=len(PLANS);assert len(rows)>n,len(rows)
+  # проверки «Оценка ТБ» ищутся по названию (колокольчик, плашка рейтинга) — им достаются названия с уникальным началом
+  heads=[str(x[0] or '').strip()[:30] for x in d.execute('SELECT name FROM tasks').fetchall()]
+  uniq=lambda r:heads.count(str(r['name']).strip()[:30])==1
+  rows=sorted(rows,key=lambda r:(not uniq(r),r['id']))
+  order=['eval','back']+[k for k in PLANS if k not in ('eval','back')]
+  assert uniq(rows[0]) and uniq(rows[1]),[r['name'] for r in rows[:2]]
+  for k,r in zip(order,rows):
+   pl=PLANS[k];T[k]={'id':r['id'],'name':r['name']}
+   d.execute('UPDATE tasks SET '+', '.join('"stage_%s_start"=?'%s for s in pl)+', map_points_json=?, deadline=? WHERE id=?',
+             [day(v) for v in pl.values()]+['',day(60),r['id']])
+  r=rows[n]  # без дат этапов: статус из файла, дата окончания этапа из карты прошла -> просрочка
+  d.execute('UPDATE tasks SET map_plan_end=? WHERE id=?',(fmt(day(-3)),r['id']))
+  T['noplan']={'id':r['id'],'name':r['name'],'status':d.execute('SELECT map_status FROM tasks WHERE id=?',(r['id'],)).fetchone()[0]}
  report['tasks']=T
  (C/'config.json').write_text(json.dumps({'db_path':str(C/'test.db'),'secret_key':secrets.token_urlsafe(32)}))
  sys.path[:0]=[str(C),str(W/'output/pylib')];os.chdir(C)
@@ -119,11 +140,30 @@ async def stage(name,coro):
 async def show_row(pg,tid):
  loc=pg.locator('.kp-row[data-id="%s"]'%tid)
  if await loc.count():await loc.first.scroll_into_view_if_needed();await pg.wait_for_timeout(150)
+END_JS="""(ids)=>{const out={};for(const id of ids){const tr=document.querySelector('.kp-row[data-id="'+CSS.escape(id)+'"]');
+ const td=tr&&tr.querySelector('td.kp-planend');out[id]=td?{text:td.textContent.trim(),od:td.classList.contains('kp-planend-od'),
+ color:getComputedStyle(td.querySelector('.kp-end')||td).color,red:!!td.querySelector('.kp-end.kp-overdue'),btn:!!td.querySelector('[data-kp-edit="mapst"]')}:null}return out}"""
+ED_JS="""(()=>{const e=document.getElementById('kpEdPop');if(!e)return null;const en=e.querySelector('#kpEdEnd'),rr=e.querySelector('#kpEdReasonRow'),
+ on=e.querySelector('.kp-ed-opt.on');return {v:[...e.querySelectorAll('.kp-ed-opt')].map(o=>o.getAttribute('data-v')),on:on?on.getAttribute('data-v'):null,
+ note:(e.querySelector('.kp-ed-plan')||{}).textContent||'',end:en?en.value:null,end_disabled:en?en.disabled:null,reason:rr?!rr.hidden:null,
+ prev:(e.querySelector('#kpEdPrev')||{}).textContent||'',msg:(e.querySelector('.kp-ed-msg')||{}).textContent||''}})()"""
+STATE_JS="id=>{const t=window.__trkState.tasks.find(x=>x.id===id);return t&&{status:t.status,map_status:t.map_status,map_end:t.map_end,deadline:t.deadline}}"
+ALL_MANUAL=['План','Подготовка','Проверка','Реализация','Оценка ТБ','Отмена']
+def row(tid):
+ return db.query_one('SELECT * FROM tasks WHERE id=?',(tid,))
+def exts(tid):
+ return db.query('SELECT * FROM task_extensions WHERE task_id=? ORDER BY id',(tid,))
+def stg(r,k): return str(r['stage_%s_start'%k] or '')[:10]
+async def map_ids(pg):
+ return await pg.evaluate("[...document.querySelectorAll('.kp-row')].map(t=>t.getAttribute('data-id'))")
+async def bar_text(pg):
+ await pg.locator('.tracker-tab[data-tab="rating"]').first.click();await pg.wait_for_selector('#panel-rating',state='visible');await pg.wait_for_timeout(1500)
+ return await pg.evaluate("(()=>{const b=document.getElementById('rpEvalBar');return b?{hidden:b.hidden,text:b.textContent}:null})()")
 async def map_admin(br,skin,theme):
  tag=skin+'_'+theme;ctx,pg=await login(br,'admin',skin,theme)
  try:
   await open_map(pg)
-  keys=['plan','prep','check','real','cancel']
+  keys=list(EXPECT)
   v=await pg.evaluate(PILL_JS,[T[k]['id'] for k in keys]+[T['noplan']['id']]);report.setdefault('pills',{})[tag]=v
   for k in keys:
    p=v.get(T[k]['id']);exp=EXPECT[k]
@@ -134,58 +174,138 @@ async def map_admin(br,skin,theme):
   for st,k in KEYS.items():
    if st in ('Завершено','Отмена'):
     s=await pg.evaluate(SWATCH_JS,k);ck(tag+'_colour_'+k+'_css',near(_rgb(s['bg']),COLORS[st]) and s['contrast']>=4.5,s)
-  ck(tag+'_done_not_in_map',T['done']['id'] not in [x for x in await pg.evaluate("[...document.querySelectorAll('.kp-row')].map(t=>t.getAttribute('data-id'))")])
+  ids=await map_ids(pg)
+  ck(tag+'_eval_stays_in_map',T['eval']['id'] in ids and T['back']['id'] in ids,{'n':len(ids)})
+  e=await pg.evaluate(END_JS,[T['noplan']['id'],T['prep']['id'],T['ext']['id']]);report.setdefault('ends',{})[tag]=e
+  n,pr,x=e.get(T['noplan']['id']),e.get(T['prep']['id']),e.get(T['ext']['id'])
+  ck(tag+'_end_overdue_red',bool(n) and n['od'] and n['red'] and n['text']==fmt(day(-3)) and _rgb(n['color'])[0]-max(_rgb(n['color'])[1:])>=60,n)
+  ck(tag+'_end_is_stage_end',bool(pr) and pr['text']==fmt(day(9)) and not pr['od'] and pr['btn'] and bool(x) and x['text']==fmt(day(9)),{'prep':pr,'ext':x})
   await show_row(pg,T['check']['id']);await snap(pg,'map_'+tag)
  finally:await ctx.close()
 async def editor_and_bell(br):
  ctx,pg=await login(br,'admin','classic','light')
+ dry=lambda r:'/api/tracker/map/task' in r.url and r.request.method=='POST' and '"dry_run"' in (r.request.post_data or '')
+ real=lambda r:'/api/tracker/map/task' in r.url and r.request.method=='POST' and '"dry_run"' not in (r.request.post_data or '')
+ async def open_ed(tid,cell='.kp-mapst-td'):
+  await show_row(pg,tid);await pg.locator('.kp-row[data-id="%s"] %s [data-kp-edit="mapst"]'%(tid,cell)).click()
+  await pg.wait_for_selector('#kpEdPop .kp-ed-act');return await pg.evaluate(ED_JS)
+ async def close_ed():
+  if await pg.locator('#kpEdPop').count():await pg.locator('#kpEdPop [data-ed="cancel"]').click()
+  await pg.wait_for_timeout(200)
+ async def pick(v):
+  async with pg.expect_response(dry) as rs:await pg.locator('#kpEdPop .kp-ed-opt[data-v="%s"]'%v).click()
+  j=await (await rs.value).json();await pg.wait_for_timeout(300);return j
+ async def save():
+  async with pg.expect_response(real) as rs:await pg.locator('#kpEdPop [data-ed="save"]').click()
+  j=await (await rs.value).json();await pg.wait_for_timeout(800);return j
+ def changes(p): return {c['key']:(c['old'],c['new']) for c in (p or {}).get('changes',[])}
  try:
   await open_map(pg)
-  async def opts(tid):
-   await show_row(pg,tid);await pg.locator('.kp-row[data-id="%s"] [data-kp-edit="mapst"]'%tid).click();await pg.wait_for_selector('#kpEdPop .kp-ed-opt')
-   return await pg.evaluate("(()=>{const e=document.getElementById('kpEdPop');return {v:[...e.querySelectorAll('.kp-ed-opt')].map(o=>o.getAttribute('data-v')),"
-                            "t:[...e.querySelectorAll('.kp-ed-opt')].map(o=>o.firstChild.textContent.trim()),note:(e.querySelector('.kp-ed-plan')||{}).textContent||''}})()")
-  o=await opts(T['noplan']['id']);report['editor_noplan']=o
-  ck('editor_noplan_full_list',o['v']==['План','Подготовка','Проверка','Реализация','Завершено','Отмена'] and not o['note'],o)
-  await pg.keyboard.press('Escape');await pg.mouse.click(5,5);await pg.wait_for_timeout(200)
-  o=await opts(T['cancel']['id']);report['editor_plan']=o
-  ck('editor_plan_only_cancel',o['v']==['Подготовка','Отмена'] and o['t'][0]=='По плану: Подготовка' and 'по плану' in o['note'].lower(),o)
-  await snap(pg,'editor_plan_classic_light')
-  async with pg.expect_response(lambda r:'/api/tracker/map/task' in r.url and r.request.method=='POST') as rs:
-   await pg.locator('#kpEdPop .kp-ed-opt[data-v="Отмена"]').click()
-  j=await (await rs.value).json();ck('ui_cancel_saved',j.get('success') and j.get('status')=='cancelled',j)
-  await pg.wait_for_timeout(800)
+  # 1. no plan: every manual status, no «Завершено», no plan note
+  o=await open_ed(T['noplan']['id']);report['editor_noplan']=o
+  ck('editor_noplan_list_without_done',bool(o) and o['v']==ALL_MANUAL and not o['note'],o)
+  await close_ed()
+  # 2. planned task: the same list, plan note; «Отмена» from the UI cancels the task
+  o=await open_ed(T['cancel']['id']);report['editor_plan']=o
+  ck('editor_plan_list_without_done',bool(o) and o['v']==ALL_MANUAL and o['on']=='Подготовка' and 'по плану' in o['note'].lower(),o)
+  await pg.wait_for_timeout(600);await snap(pg,'editor_plan_classic_light')
+  await pg.locator('#kpEdPop .kp-ed-opt[data-v="Отмена"]').click();await pg.wait_for_timeout(150)
+  ck('cancel_disables_end_date',(await pg.evaluate(ED_JS))['end_disabled'] is True)
+  j=await save();ck('ui_cancel_saved',j.get('success') and j.get('status')=='cancelled',j)
   ck('ui_cancel_leaves_map',not await pg.locator('.kp-row[data-id="%s"]'%T['cancel']['id']).count())
-  # bell
+  # 3. forward: Проверка НЖЯ -> Реализация; ОС проф. starts today, skipped Проверка согл. ЦА = 0 days on the joint
+  tid=T['fwd']['id'];n0=len(exts(tid));o=await open_ed(tid)
+  ck('fwd_editor_default_end',o['on']=='Проверка' and o['end']==day(2),o)
+  j=await pick('Реализация');o=await pg.evaluate(ED_JS);report['fwd_preview']=j.get('preview')
+  ck('fwd_preview_zero_day_stage',changes(j.get('preview'))=={'проверка_соглЦА':(day(3),day(0)),'ос_проф':(day(12),day(0))}
+     and not j.get('need_reason') and not o['reason'] and 'Изменится в плане' in o['prev'] and 'Срок проверки' not in o['prev'],
+     {'ch':changes(j.get('preview')),'need':j.get('need_reason'),'prev':o['prev'][:300]})
+  await snap(pg,'editor_preview_classic_light')
+  j=await save();r=row(tid)
+  ck('fwd_saved',j.get('success') and j.get('map_status')=='Реализация',{k:j.get(k) for k in ('success','map_status','error')})
+  ck('fwd_plan_written',(stg(r,'проверка_нжя'),stg(r,'проверка_соглЦА'),stg(r,'ос_проф'),stg(r,'реализация_возражения'),r['deadline'])
+     ==(day(-5),day(0),day(0),day(20),day(60)) and len(exts(tid))==n0,{k:r[k] for k in r.keys() if k.startswith('stage_') and r[k]})
+  t=await pg.evaluate(STATE_JS,tid);v=await pg.evaluate(PILL_JS,[tid])
+  ck('fwd_map_row_updated',bool(t) and t['map_end']==day(19) and (v.get(tid) or {}).get('text')=='Реализация',{'state':t,'pill':v.get(tid)})
+  # 4. the date cell: the end of the current stage moves -> next stages and the deadline move, a reason is required
+  tid=T['ext']['id'];n0=len(exts(tid));o=await open_ed(tid,'td.kp-planend')
+  ck('ext_editor_from_date_cell',o['on']=='Реализация' and o['end']==day(9),o)
+  async with pg.expect_response(dry) as rs:
+   await pg.locator('#kpEdEnd').fill(day(20));await pg.locator('#kpEdEnd').dispatch_event('change')
+  j=await (await rs.value).json();await pg.wait_for_timeout(500);o=await pg.evaluate(ED_JS);p=j.get('preview') or {}
+  ck('ext_preview_needs_reason',j.get('need_reason') and o['reason'] and p.get('deadline')==day(71) and p.get('deadline_days')==11
+     and changes(p)=={'реализация_согласования':(day(10),day(21))} and 'Срок проверки' in o['prev'] and '+11' in o['prev'],
+     {'need':j.get('need_reason'),'p':{k:p.get(k) for k in ('deadline','deadline_days','changes')},'prev':o['prev'][:300]})
+  fit=await pg.evaluate("""()=>{const p=document.getElementById('kpEdPop'),s=p&&p.querySelector('[data-ed="save"]');if(!s)return null;
+   const a=p.getBoundingClientRect(),b=s.getBoundingClientRect();return {top:a.top,bottom:a.bottom,save_bottom:b.bottom,vh:innerHeight}}""")
+  ck('ext_popup_fits_viewport',bool(fit) and fit['top']>=0 and fit['bottom']<=fit['vh'] and fit['save_bottom']<=fit['vh'],fit)  # окно выросло после предпросмотра — «Сохранить» на экране
+  await pg.locator('#kpEdPop [data-ed="save"]').click();await pg.wait_for_timeout(400);o=await pg.evaluate(ED_JS)
+  ck('ext_reason_required',bool(o) and 'причину' in o['msg'] and row(tid)['deadline']==day(60),o and o['msg'])
+  await pg.locator('#kpEdReason').fill(REASON_EXT);await snap(pg,'editor_reason_classic_light')
+  j=await save();r=row(tid);x=exts(tid)
+  ck('ext_saved',j.get('success') and r['deadline']==day(71) and stg(r,'реализация_согласования')==day(21) and stg(r,'реализация_возражения')==day(-1),
+     {'j':{k:j.get(k) for k in ('success','error')},'deadline':r['deadline']})
+  e=x[-1] if len(x)>n0 else None
+  ck('ext_extension_recorded',bool(e) and len(x)==n0+1 and e['comment']==REASON_EXT and e['days_added']==11 and e['prev_deadline']==day(60)
+     and e['new_deadline']==day(71) and bool(e['created_by']) and json.loads(e['new_stages_json']).get('реализация_согласования')==day(21),e and dict(e))
+  t=await pg.evaluate(STATE_JS,tid);v=await pg.evaluate(END_JS,[tid])
+  ck('ext_map_row_updated',bool(t) and t['map_end']==day(20) and t['deadline']==day(71) and (v.get(tid) or {}).get('text')==fmt(day(20)),{'state':t,'end':v.get(tid)})
+  # 5. back: Оценка ТБ -> Реализация; the last Реализация stage runs until today, Запас/Оценка ТБ move after it
+  tid=T['back']['id'];n0=len(exts(tid));o=await open_ed(tid)
+  ck('back_editor_current',o['on']=='Оценка ТБ',o)
+  j=await pick('Реализация');p=j.get('preview') or {};o=await pg.evaluate(ED_JS);report['back_preview']=p
+  ck('back_preview',changes(p)=={'запас':(day(-4),day(1)),'оценка_тб':(day(-1),day(4))} and p.get('deadline')==day(65)
+     and j.get('need_reason') and o['reason'],{'ch':changes(p),'deadline':p.get('deadline'),'need':j.get('need_reason')})
+  await pg.locator('#kpEdReason').fill(REASON_BACK);j=await save();r=row(tid);x=exts(tid)
+  ck('back_saved',j.get('success') and j.get('map_status')=='Реализация' and j.get('status')=='active'
+     and (stg(r,'реализация_согласования'),stg(r,'запас'),stg(r,'оценка_тб'),r['deadline'])==(day(-10),day(1),day(4),day(65)),
+     {'j':{k:j.get(k) for k in ('success','map_status','status','error')},'r':{k:r[k] for k in r.keys() if k.startswith('stage_') and r[k]}})
+  ck('back_extension_recorded',len(x)==n0+1 and x[-1]['comment']==REASON_BACK and x[-1]['days_added']==5,x and dict(x[-1]))
+  t=await pg.evaluate(STATE_JS,tid);v=await pg.evaluate(PILL_JS,[tid])
+  ck('back_map_row_updated',bool(t) and t['map_end']==day(0) and (v.get(tid) or {}).get('text')=='Реализация',{'state':t,'pill':v.get(tid)})
+  await show_row(pg,tid);await snap(pg,'moved_back_classic_light')
+  # 6. bell
   await pg.wait_for_function("(()=>{const d=document.getElementById('trkBellDrop');return d&&d.querySelector('.trk-bell-item[data-nid]')})()")
   await pg.locator('#trkBell').click();await pg.wait_for_timeout(300)
   b=await pg.evaluate("""(n)=>{const d=document.getElementById('trkBellDrop');const it=[...d.querySelectorAll('.trk-bell-item[data-kind="rating_eval"]')].find(e=>e.textContent.includes(n));
    return {global:!!document.getElementById('trkBellMarkAllGlobal'),readall:!!document.getElementById('trkBellMarkAll'),
    heads:d.querySelector('.trk-bell-head').textContent,metas:[...d.querySelectorAll('.trk-bell-item[data-nid] .trk-bell-meta')].slice(0,6).map(m=>m.textContent.trim()),
-   eval:it?{text:it.querySelector('.trk-bell-name').textContent.trim(),link:!!it.querySelector('[data-bell-rating]'),stripe:getComputedStyle(it).borderLeftColor}:null}}""",T['done']['name'].strip()[:40])
+   eval:it?{text:it.querySelector('.trk-bell-name').textContent.trim(),link:!!it.querySelector('[data-bell-rating]'),stripe:getComputedStyle(it).borderLeftColor}:null}}""",T['eval']['name'].strip()[:40])
   report['bell']=b
   ck('bell_no_reset_all',not b['global'] and b['readall'] and 'Сбросить' not in b['heads'],b['heads'])
   ck('bell_date_format',bool(b['metas']) and all(re.match(r'^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}',m) for m in b['metas']),b['metas'])
-  ck('bell_eval_notification',bool(b['eval']) and 'Завершено' in b['eval']['text'] and b['eval']['link'],b['eval'])
+  ck('bell_eval_notification',bool(b['eval']) and 'Оценка ТБ' in b['eval']['text'] and 'Завершено' not in b['eval']['text'] and b['eval']['link'],b['eval'])
   await snap(pg,'bell_classic_light')
   await pg.evaluate('document.body.click()');await pg.wait_for_timeout(200)  # окно колокольчика закрывается кликом вне его
-  # rating tab: the finished-by-plan audit waits for the evaluation
-  await pg.locator('.tracker-tab[data-tab="rating"]').first.click();await pg.wait_for_selector('#panel-rating',state='visible');await pg.wait_for_timeout(1500)
-  bar=await pg.evaluate("(()=>{const b=document.getElementById('rpEvalBar');return b?{hidden:b.hidden,text:b.textContent}:null})()")
-  ck('rating_eval_bar_has_done',bool(bar) and not bar['hidden'] and T['done']['name'].strip()[:30] in bar['text'],bar and bar['text'][:300])
+  # 7. rating tab: «Оценка ТБ» waits for the evaluation, the task moved back does not
+  bar=await bar_text(pg);txt=(bar or {}).get('text') or ''
+  ck('rating_eval_bar_has_eval',bool(bar) and not bar['hidden'] and T['eval']['name'].strip()[:30] in txt,txt[:300])
+  ck('rating_eval_bar_without_moved_back',T['back']['name'].strip()[:30] not in (txt if bar and not bar['hidden'] else ''),txt[:300])
   if bar and not bar['hidden']:await pg.locator('#rpEvalBar').scroll_into_view_if_needed()
-  await snap(pg,'rating_eval_classic_light')
-  # the admin moves the stages back («по плану оценка, но застряли на реализации»)
-  db.exec('UPDATE tasks SET "stage_запас_start"=?, "stage_оценка_тб_start"=? WHERE id=?',(day(20),day(30),T['done']['id']))
+  await pg.wait_for_timeout(2500);await snap(pg,'rating_eval_classic_light')  # тосты «Сохранено» успевают закрыться
+  # 8. the superadmin approves the rating row of the task -> «Завершено», the task leaves the map
+  tid=T['eval']['id'];r=row(tid)
+  ck('eval_open_before_approval',(r['status'],r['map_status'])==('active','Оценка ТБ'),{'status':r['status'],'map_status':r['map_status']})
+  ca=client(users['admin']['id']);cs=client(users['superadmin']['id'])
+  D=ca.get('/api/plugins/rating/data').get_json();cols=D['projects']['columns']
+  pos=lambda name:str(next(i for i,c in enumerate(cols) if c.strip().lower().startswith(name)))
+  q=((D['projects'].get('choices') or {}).get('quarter') or D.get('quarters') or ['Зима 2027'])[0]
+  new={pos('название'):T['eval']['name'].strip(),pos('квартал'):q,pos('направление'):'К',pos('вид проекта'):'Аудиторский',pos('бб'):3,pos('мб'):2}
+  r1=ca.post('/api/plugins/rating/edit/projects',json={'version':D['version'],'cells':[],'deleted_rows':[],'new_rows':[new]},headers=H).get_json()
+  ck('approval_row_saved',r1.get('success'),r1)
+  r=row(tid);ck('pending_row_keeps_eval',(r['status'],r['map_status'])==('active','Оценка ТБ'),{'status':r['status'],'map_status':r['map_status']})
+  D=cs.get('/api/plugins/rating/data').get_json();key=T['eval']['name'].strip()
+  aid=[x['id'] for x in (D.get('approvals') or {}).get('pending',[]) if x.get('row_pos') is not None
+       and any(str(v).strip()==key for v in (x.get('after') or {}).values())]
+  res=cs.post('/api/plugins/rating/approvals/decide',json={'version':D['version'],'ids':aid,'decision':'approve'},headers=H).get_json()
+  ck('superadmin_approved',res.get('success') and len(aid)==1,{'ids':aid,'res':res.get('error')})
+  r=row(tid);ck('approval_completes_task',(r['status'],r['map_status'])==('done','Завершено') and bool(r['completed_at']),
+                {'status':r['status'],'map_status':r['map_status'],'completed_at':r['completed_at']})
   await pg.reload(wait_until='domcontentloaded');await pg.wait_for_function('window.__trkState && (window.__trkState.tasks||[]).length')
-  t=await pg.evaluate("id=>{const t=window.__trkState.tasks.find(x=>x.id===id);return t&&{status:t.status,map_status:t.map_status,plan:t.plan}}",T['done']['id'])
-  ck('moved_back_status',bool(t) and t['map_status']=='Реализация' and t['status']=='active',t)
-  await open_map(pg);v=await pg.evaluate(PILL_JS,[T['done']['id']]);p=v.get(T['done']['id'])
-  ck('moved_back_in_map',bool(p) and p['text']=='Реализация',p)
-  await show_row(pg,T['done']['id']);await snap(pg,'moved_back_classic_light')
-  await pg.locator('.tracker-tab[data-tab="rating"]').first.click();await pg.wait_for_selector('#panel-rating',state='visible');await pg.wait_for_timeout(1500)
-  bar=await pg.evaluate("(()=>{const b=document.getElementById('rpEvalBar');return b?{hidden:b.hidden,text:b.textContent}:null})()")
-  ck('moved_back_left_eval_bar',bool(bar) and T['done']['name'].strip()[:30] not in (bar['text'] if not bar['hidden'] else ''),bar and bar['text'][:200])
+  t=await pg.evaluate(STATE_JS,tid);ck('approved_state_done',bool(t) and t['status']=='done' and t['map_status']=='Завершено',t)
+  await open_map(pg);ck('approved_leaves_map',tid not in await map_ids(pg))
+  await snap(pg,'map_after_approval_classic_light')
+  bar=await bar_text(pg);ck('approved_leaves_eval_bar',T['eval']['name'].strip()[:30] not in ((bar or {}).get('text') or '' if bar and not bar['hidden'] else ''),bar and bar['text'][:200])
  finally:await ctx.close()
 async def viewer(br,role):
  ctx,pg=await login(br,role,'classic','light')

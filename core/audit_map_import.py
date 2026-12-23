@@ -53,18 +53,22 @@ STATUS_CANCEL = ('отмена', 'отменено', 'отменена')
 MAX_ROWS = 5000
 # Коэффициент этапа для нагрузки ТБ: «Статус АП» -> множитель. Другие статусы в нагрузку не входят.
 LOAD_COEF = {'проверка': 1.0, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1.0}  # «в работе» — старые файлы карты
-# v1.24 (бэклог п.3): статусы АП, которые можно выбрать, в порядке жизненного цикла проверки.
-# «В работе» и «Оценка» больше не выбираются; «Оценка» = «Завершено» (canon_status).
-STATUS_LIST = ('План', 'Подготовка', 'Проверка', 'Реализация', 'Завершено', 'Отмена')
-STATUS_ALIAS = {'оценка': 'Завершено'}
+# v1.25 (обратная связь куратора, 23.12.2026): статусы АП в порядке жизненного цикла проверки.
+# «Оценка ТБ» — проверка ждёт оценки банков в «Рейтинг и загрузка ТБ» и остаётся в карте, чтобы её не забыли оценить;
+# «Завершено» ставится только автоматически, когда суперадмин согласует строку проверки в рейтинге
+# (complete_after_approval). «В работе» больше не выбирается; «Оценка» из старых файлов = «Оценка ТБ».
+STATUS_EVAL = 'Оценка ТБ'
+STATUS_LIST = ('План', 'Подготовка', 'Проверка', 'Реализация', STATUS_EVAL, 'Завершено', 'Отмена')
+MANUAL_STATUSES = tuple(x for x in STATUS_LIST if x != 'Завершено')
+STATUS_ALIAS = {'оценка': STATUS_EVAL, 'оценка тб': STATUS_EVAL}
 # порядок статусов в списке и сортировке; неизвестные — после них по алфавиту
-STATUS_ORDER = tuple(s.lower() for s in STATUS_LIST) + ('в работе', 'оценка')
-# v1.24: этап плана -> «Статус АП» (таблица связки от Р. Марюкова, 23.12.2026). «Запас» нужен только для
-# планирования и своего статуса не имеет: сразу после «Реализации согласования» начинается «Оценка ТБ»,
-# поэтому дни запаса — уже «Завершено». До начала первого этапа — «План».
+STATUS_ORDER = tuple(x.lower() for x in STATUS_LIST) + ('в работе', 'оценка')
+# этап плана -> «Статус АП» (таблица связки, 23.12.2026). «Запас» нужен только для планирования и своего статуса
+# не имеет: сразу после «Реализации согласования» начинается «Оценка ТБ», поэтому дни запаса — уже «Оценка ТБ».
+# До начала первого этапа — «План».
 STAGE_STATUS = {'подготовка': 'Подготовка', 'проверка_нжя': 'Проверка', 'проверка_соглЦА': 'Проверка',
                 'ос_проф': 'Реализация', 'реализация_возражения': 'Реализация',
-                'реализация_согласования': 'Реализация', 'запас': 'Завершено', 'оценка_тб': 'Завершено'}
+                'реализация_согласования': 'Реализация', 'запас': STATUS_EVAL, 'оценка_тб': STATUS_EVAL}
 PLAN_BEFORE = 'План'
 EVAL_KIND = 'rating_eval'   # уведомление «оцените проверку в рейтинге»
 
@@ -111,8 +115,9 @@ def ensure_columns(db):
         if c not in cols:
             db.exec('ALTER TABLE tasks ADD COLUMN %s %s' % (c, ddl))
             print('[INIT] tasks.%s добавлено' % c)
+    db.exec(EXT_DDL)
     # «Статус АП» из прежних загрузок: «отмена» и «Отмена» — один статус
-    # v1.24: «Оценка» -> «Завершено», статус трекера — «Выполнена» (кроме отменённых в трекере)
+    # v1.25: «Оценка» -> «Оценка ТБ» (проверка остаётся в работе и в карте до согласования оценок)
     fix = [(canon_status(r['map_status']), r['id'], r['status'] or '')
            for r in db.query("SELECT id, map_status, status FROM tasks WHERE map_status<>''")
            if canon_status(r['map_status']) != r['map_status']]
@@ -132,7 +137,7 @@ def canon_status(v):
     """Единая запись статуса: лишние пробелы убраны, «отмена» -> «Отмена» (строчная первая буква -> прописная)."""
     s = re.sub(r'\s+', ' ', str(v if v is not None else '')).strip()
     s = s[:1].upper() + s[1:] if s[:1].islower() else s
-    return STATUS_ALIAS.get(_norm(s), s)   # v1.24: «Оценка» -> «Завершено»
+    return STATUS_ALIAS.get(_norm(s), s)   # v1.25: «Оценка» -> «Оценка ТБ»
 
 
 def _status_rank(v):
@@ -165,8 +170,8 @@ def remember_statuses(db, vals):
 
 
 def statuses(db):
-    """v1.24: статусы АП, которые можно выбрать вручную, — STATUS_LIST (без «В работе» и «Оценки»).
-    У проверки с датами этапов статус считается по плану, вручную — только «Отмена» (api_map_task_edit)."""
+    """v1.25: статусы АП карты — STATUS_LIST (без «В работе» и «Оценки»). Вручную выбирается любой, кроме «Завершено»
+    (MANUAL_STATUSES); у проверки с датами этапов ручная смена статуса правит этапы плана (plan_shift)."""
     return list(STATUS_LIST)
 
 
@@ -229,14 +234,14 @@ def calc_load(db, as_of=None, direction='all'):
         zero = _g_zero_from(r, today)
         if zero and day >= zero:
             continue
-        stages = [st for st in _compute_task_stages(r) if st['start'] and
+        stages = [st for st in load_stages(r, today) if st['start'] and
                   st['start'] <= day <= (st['end'] or r.get('deadline') or st['start'])]
         stage = max(stages, key=lambda st: float(st.get('weight') or 0), default=None)
         k = float(stage['weight'] or 0) if stage else 0.0
         raw_scores = r.get('map_scores_json')
         sc = scores_of(raw_scores)
         if not str(raw_scores or '').strip():
-            if not any(st['start'] for st in _compute_task_stages(r)):
+            if stage is None and not any(st['start'] for st in _compute_task_stages(r)):
                 start = r.get('start_date') or ''
                 end = r.get('deadline') or start
                 if start and start <= day <= end:
@@ -609,7 +614,8 @@ def rating_rows(db):
     for r in db.query("SELECT id, name, status, task_type, pocket, lead_department, map_lead_tb, map_participants, map_status, "
                       "map_points_json, map_project_json FROM tasks WHERE COALESCE(task_kind,'audit')<>'other'"):
         if _norm(r['map_status']) not in STATUS_DONE or r['status'] != 'done':
-            out[r['id']] = {'name': r['name'], 'eligible': False, 'values': {}}
+            out[r['id']] = {'name': r['name'], 'eligible': False, 'values': {},
+                            'eval': _norm(r['map_status']) == _norm(STATUS_EVAL)}
             continue
         pts, proj = points_of(r['map_points_json']), project_of(r['map_project_json'])
         miss = missing_for_rating(db, r['id'], pts, proj, r)
@@ -670,7 +676,8 @@ def lead_coef(task, bank_id):
 
 
 def _stage_at(stages, day):
-    return next((st for st in stages if st['start'] and
+    # v1.25: при пересечении день считает крайний (последний начавшийся) этап; этап 0 дней (end < start) не активен
+    return next((st for st in reversed(stages) if st['start'] and
                  st['start'] <= day <= (st['end'] or st['start'])), None)
 
 
@@ -748,7 +755,7 @@ def live_load(db, today=None):
     for task in db.query('SELECT * FROM tasks'):
         t = dict(task)
         banks = rel.get(t['id'], {})
-        stages = _compute_task_stages(t)
+        stages = load_stages(t, today_s, start=mon)
         zero = _g_zero_from(t, today_s)
         blocked = bool(zero and mon >= zero)
         weight = _week_weight(t, stages, mon, zero)
@@ -859,7 +866,7 @@ def _manual_cancel(task):
 
 
 def notify_eval_if_missing(db, task_id, actor=None):
-    """Проверка перешла в «Завершено»: если баллов банкам или обязательных полей строки проектов не хватает,
+    """Проверка перешла в «Оценка ТБ» (v1.25; раньше — «Завершено»): если баллов банкам или обязательных полей строки проектов не хватает,
     администраторам (admin, superadmin; кроме автора правки) — уведомление оценить её в «Рейтинг и загрузка ТБ».
     Переход не блокируется. -> число отправленных уведомлений."""
     r = db.query_one('SELECT id, name, lead_department, map_lead_tb, map_participants, map_points_json, '
@@ -873,7 +880,7 @@ def notify_eval_if_missing(db, task_id, actor=None):
     ex = str(actor.get('id') or '')
     ids = [u['id'] for u in db.query("SELECT id FROM users WHERE role IN ('admin', 'superadmin') AND COALESCE(is_active, 1)=1")
            if str(u['id']) != ex]
-    msg = 'Проверка «%s» перешла в «Завершено» — оцените её: проставьте баллы ТБ' % str(r['name'] or '').strip()[:200]
+    msg = 'Проверка «%s» перешла в «%s» — оцените её: проставьте баллы ТБ' % (str(r['name'] or '').strip()[:200], STATUS_EVAL)
     ts = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     for uid in ids:
         db.exec('INSERT INTO notifications (ts, to_user_id, from_user_id, from_username, kind, task_id, message, status) '
@@ -883,11 +890,12 @@ def notify_eval_if_missing(db, task_id, actor=None):
 
 
 def sync_plan_statuses(db, today=None, notify=True):
-    """«Статус АП» проверок с датами этапов = статус этапа плана на сегодня; статус трекера следует за ним
-    («Завершено» -> done и completed_at = сегодня, если пусто; уход из «Завершено» -> active, completed_at очищается). Не трогает проверки
-    без дат этапов и отменённые (вручную в карте или в трекере). Вызывается при чтении данных (/api/tracker/state,
-    данные рейтинга): статус меняется и со сменой дня, и после правки плана. Обновление условное (WHERE по прежним
-    значениям), поэтому параллельные запросы не дублируют уведомления. -> [{'id', 'from', 'to', 'stage'}]"""
+    """«Статус АП» проверок с датами этапов = статус этапа плана на сегодня (крайний начавшийся этап). Вызывается при
+    чтении данных (/api/tracker/state): статус меняется и со сменой дня, и после правки плана. Не трогает проверки без
+    дат этапов, отменённые (вручную в карте или в трекере) и «Завершено» — v1.25: «Завершено» ставит только согласование
+    оценок суперадмином, после него правка этапов статус не меняет. План статус «Завершено» не даёт: последний этап —
+    «Оценка ТБ», статус трекера остаётся «в работе». Обновление условное (WHERE по прежним значениям), поэтому
+    параллельные запросы не дублируют уведомления. -> [{'id', 'from', 'to', 'stage'}]"""
     from db import TASK_STAGE_COLS
     cols = {r['name'] for r in db.query('PRAGMA table_info(tasks)')}
     stc = [c for c in TASK_STAGE_COLS if c in cols]
@@ -898,27 +906,21 @@ def sync_plan_statuses(db, today=None, notify=True):
         ', '.join('"%s"' % c for c in stc), ' OR '.join("COALESCE(\"%s\", '')<>''" % c for c in stc))
     out = []
     for t in db.query(q):
-        if _manual_cancel(t):
+        if _manual_cancel(t) or (t['status'] or '') == 'done' or _norm(t['map_status']) in STATUS_DONE:
             continue
         st, key = plan_status(t, day)
         if not st:
             continue
-        ms, ts = t['map_status'] or '', t['status'] or ''
-        nts = 'done' if _norm(st) in STATUS_DONE else ('active' if ts == 'done' else ts)
-        if ms == st and nts == ts:
+        ms = t['map_status'] or ''
+        if ms == st:
             continue
-        ca = t['completed_at'] or ''
-        if nts == 'done' and ts != 'done':
-            ca = ca or day          # дата завершения — день перехода в «Завершено»
-        elif ts == 'done' and nts != 'done':
-            ca = ''                 # сроки сдвинули назад — проверка снова в работе
         with db.transaction() as tx:
-            n = tx.exec("UPDATE tasks SET map_status=?, status=?, completed_at=? WHERE id=? AND COALESCE(map_status, '')=? "
-                        "AND COALESCE(status, '')=?", (st, nts, ca, t['id'], ms, ts)).rowcount
+            n = tx.exec("UPDATE tasks SET map_status=? WHERE id=? AND COALESCE(map_status, '')=? "
+                        "AND COALESCE(status, '') NOT IN ('done', 'cancelled')", (st, t['id'], ms)).rowcount
         if not n:
             continue  # статус уже обновил параллельный запрос
         out.append({'id': t['id'], 'from': ms, 'to': st, 'stage': key or ''})
-        if notify and _norm(st) in STATUS_DONE and _norm(ms) not in STATUS_DONE:
+        if notify and _norm(st) == _norm(STATUS_EVAL) and _norm(ms) != _norm(STATUS_EVAL):
             try:
                 notify_eval_if_missing(db, t['id'])
             except Exception as e:
@@ -926,6 +928,237 @@ def sync_plan_statuses(db, today=None, notify=True):
     if out:
         print('[map] «Статус АП» по плану: ' + ', '.join('%s %s→%s' % (x['id'], x['from'] or '—', x['to']) for x in out[:20]))
     return out
+
+
+# ---------------- v1.25: ручная смена статуса правит план, дата окончания этапа, продления ----------------
+EXT_DDL = ("CREATE TABLE IF NOT EXISTS task_extensions (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, "
+           "extended_at TEXT NOT NULL, days_added INTEGER NOT NULL, initial_start_date TEXT DEFAULT '', "
+           "initial_deadline TEXT DEFAULT '', prev_deadline TEXT DEFAULT '', new_deadline TEXT DEFAULT '', "
+           "initial_stages_json TEXT DEFAULT '', prev_stages_json TEXT DEFAULT '', new_stages_json TEXT DEFAULT '', "
+           "comment TEXT DEFAULT '', created_by TEXT DEFAULT '')")
+
+
+def _shift_iso(s, n):
+    d = _pdate(s)
+    return (d + timedelta(days=n)).isoformat() if d else (s or '')
+
+
+def _starts(task):
+    from db import TASK_STAGE_ORDER
+    return {k: str((task or {}).get('stage_%s_start' % k) or '').strip()[:10] for k in TASK_STAGE_ORDER}
+
+
+def has_plan(task):
+    return any(_starts(task).values())
+
+
+def stage_keys_of(status):
+    """Этапы плана статуса в порядке плана: «Проверка» -> [проверка_нжя, проверка_соглЦА]."""
+    from db import TASK_STAGE_ORDER
+    k = _norm(canon_status(status))
+    return [x for x in TASK_STAGE_ORDER if _norm(STAGE_STATUS.get(x)) == k]
+
+
+def parse_day(v):
+    """Дата из карты: ГГГГ-ММ-ДД или ДД.ММ.ГГГГ -> ГГГГ-ММ-ДД; иначе '' («30 ноя», «tbt» — без года, не дата)."""
+    s = str(v or '').strip()
+    d = _pdate(s) if re.fullmatch(r'\d{4}-\d{2}-\d{2}', s[:10]) else None
+    m = re.fullmatch(r'(\d{1,2})\.(\d{1,2})\.(\d{4})', s)
+    if m:
+        try:
+            d = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            d = None
+    return d.isoformat() if d else ''
+
+
+def plan_end_of(task, today=None):
+    """Дата окончания текущего этапа плана (ГГГГ-ММ-ДД) или '' (дат этапов нет). Конец этапа = начало следующего
+    заполненного − 1 день, у последнего — срок проверки; до начала первого этапа — день перед ним."""
+    from db import TASK_STAGE_ORDER
+    st, key = plan_status(task, today)
+    if not st:
+        return ''
+    s = _starts(task)
+    filled = [k for k in TASK_STAGE_ORDER if s[k]]
+    if key is None:
+        return _shift_iso(s[filled[0]], -1)
+    i = filled.index(key)
+    return _shift_iso(s[filled[i + 1]], -1) if i + 1 < len(filled) else str(task.get('deadline') or '')[:10]
+
+
+def map_end(task, today=None):
+    """Столбец карты «Окончание этапа»: у проверки с планом — конец текущего этапа; без плана — дата из карты
+    (map_plan_end, если это дата), иначе срок проверки. -> ГГГГ-ММ-ДД или ''."""
+    if has_plan(task):
+        return plan_end_of(task, today)
+    d = parse_day(task.get('map_plan_end'))
+    if d:
+        return d
+    dl = str(task.get('deadline') or '')[:10]
+    return dl if _pdate(dl) else ''
+
+
+def load_stages(t, today=None, start=None):
+    """Этапы для расчёта нагрузки. В плане есть даты этапов — этапы плана (_compute_task_stages; этап длительностью
+    0 дней не активен ни в один день, день стыка считается по крайнему этапу). Дат нет — этап «вытягивается» из карты
+    без записи в БД: один этап по «Статусу АП» с коэффициентом LOAD_COEF с сегодняшнего дня (start — начало расчётного
+    периода, например понедельник недели) до даты окончания этапа в карте (иначе срок проверки); просроченный этап, у
+    которого статус ещё не обновили, считается идущим по сегодняшний день."""
+    from db import _compute_task_stages
+    stages = _compute_task_stages(t)
+    if any(st['start'] for st in stages) or (t.get('task_kind') or 'audit') == 'other' or map_closed(t):
+        return stages
+    ms = canon_status(t.get('map_status'))
+    k = load_coef(ms)
+    if not k:
+        return stages
+    day = _day(today)
+    s = _day(start) if start else day
+    end = max(map_end(t, day) or day, day)
+    return [{'key': 'map', 'label': ms, 'weight': k, 'color': '', 'start': s, 'end': max(end, s), 'virtual': True}]
+
+
+def plan_shift(task, status, end=None, today=None):
+    """v1.25 (вариант Б): ручная смена «Статуса АП» и/или даты окончания этапа в карте правит этапы плана.
+    status — выбранный статус (пусто — текущий по плану), end — дата окончания его этапа (ГГГГ-ММ-ДД; None — по умолчанию).
+    Вперёд: первый этап статуса начинается сегодня (текущий этап заканчивается вчера), пропущенные заполненные этапы
+    становятся 0-дневными на стыке (начинаются сегодня) и на нагрузку не влияют — день считает крайний этап.
+    Назад («по плану оценка, застряли на реализации»): последний этап статуса продлевается до end (по умолчанию —
+    сегодня), следующие этапы идут после него. Дата end сдвигает следующие этапы с сохранением длительностей,
+    вместе с ними — срок проверки. -> {'status', 'stage', 'end', 'starts', 'old_starts', 'deadline', 'old_deadline',
+    'changes': [{'key', 'label', 'old', 'new'}], 'deadline_days'}; ValueError — сменить так нельзя."""
+    from db import TASK_STAGE_ORDER as O, TASK_STAGE_LABELS, _validate_task_stages
+    T = _day(today)
+    old = _starts(task)
+    new = dict(old)
+    dl = str(task.get('deadline') or '')[:10]
+    if end is not None and str(end).strip():
+        if not parse_day(end):
+            raise ValueError('Некорректная дата окончания этапа')
+        end = parse_day(end)
+    else:
+        end = None
+    cur_st, cur = plan_status(task, T)
+    if not cur_st:
+        raise ValueError('В плане нет дат этапов')
+    ci = O.index(cur) if cur else -1
+    want = canon_status(status) or cur_st
+    same = _norm(want) == _norm(cur_st)
+    if _norm(want) == _norm(PLAN_BEFORE):
+        if not same:
+            raise ValueError('Вернуть проверку в «План» можно только в карточке, изменив даты этапов')
+        j = -1
+    else:
+        keys = stage_keys_of(want)
+        if not keys:
+            raise ValueError('Статус «%s» выбрать нельзя: у него нет этапов плана' % want)
+        idx = [O.index(k) for k in keys]
+        if same:
+            j = ci
+        elif min(idx) > ci:
+            j = min(idx)
+            for i in range(ci + 1, j + 1):
+                if new[O[i]] or i == j:
+                    new[O[i]] = T
+        else:
+            filled = [i for i in idx if new[O[i]]]
+            j = max(filled) if filled else max(idx)
+            if not new[O[j]]:
+                new[O[j]] = T
+    nxt = next((i for i in range(j + 1, len(O)) if new[O[i]]), None)
+    cur_end = _shift_iso(new[O[nxt]], -1) if nxt is not None else dl
+    if end is None:
+        end = cur_end if same or (cur_end and cur_end >= T) else T
+    new_dl = dl
+    if end and end != cur_end:
+        if end < T:
+            raise ValueError('Дата окончания этапа не может быть раньше сегодняшнего дня')
+        if nxt is not None:
+            delta = (_pdate(end) - _pdate(new[O[nxt]])).days + 1
+            for i in range(nxt, len(O)):
+                if new[O[i]]:
+                    new[O[i]] = _shift_iso(new[O[i]], delta)
+            if dl:
+                new_dl = _shift_iso(dl, delta)
+        else:
+            new_dl = end
+    ok, err = _validate_task_stages(new)
+    if not ok:
+        raise ValueError(err)
+    last = max([v for v in new.values() if v] or [''])
+    if new_dl and last and last > new_dl:
+        raise ValueError('Этап начинается позже срока проверки')
+    probe = dict(task, deadline=new_dl, **{'stage_%s_start' % k: v for k, v in new.items()})
+    got = plan_status(probe, T)[0]
+    if _norm(got) != _norm(want):
+        raise ValueError('После изменения дат статус по плану — «%s», а не «%s»' % (got, want))
+    changes = [{'key': k, 'label': TASK_STAGE_LABELS.get(k, k), 'old': old[k], 'new': new[k]} for k in O if old[k] != new[k]]
+    days = (_pdate(new_dl) - _pdate(dl)).days if _pdate(new_dl) and _pdate(dl) else 0
+    return {'status': want, 'stage': O[j] if j >= 0 else '', 'end': plan_end_of(probe, T), 'starts': new, 'old_starts': old,
+            'deadline': new_dl, 'old_deadline': dl, 'changes': changes, 'deadline_days': days}
+
+
+def record_extension(tx, task, shift, reason, who, now=None):
+    """Запись о переносе срока проверки (task_extensions — та же таблица, что у «Продлить»): для статистики, сколько
+    проверок за квартал/год продлены и почему. tx — транзакция (exec)."""
+    cols = {r[1] for r in tx.exec('PRAGMA table_info(tasks)').fetchall()}
+    st_old = {k: v for k, v in shift['old_starts'].items() if v}
+    st_new = {k: v for k, v in shift['starts'].items() if v}
+    ini_st = task.get('initial_start_date') or task.get('start_date') or ''
+    ini_dl = task.get('initial_deadline') or shift['old_deadline'] or ''
+    ini_js = task.get('initial_stages_json') or json.dumps(st_old, ensure_ascii=False)
+    tx.exec('INSERT INTO task_extensions (task_id, extended_at, days_added, initial_start_date, initial_deadline, '
+            'prev_deadline, new_deadline, initial_stages_json, prev_stages_json, new_stages_json, comment, created_by) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            (task['id'], now or datetime.now().strftime('%Y-%m-%d %H:%M:%S'), int(shift['deadline_days'] or 0), ini_st,
+             ini_dl, shift['old_deadline'], shift['deadline'], ini_js, json.dumps(st_old, ensure_ascii=False),
+             json.dumps(st_new, ensure_ascii=False), str(reason or '')[:500], str(who or '')[:200]))
+    if {'initial_start_date', 'initial_deadline', 'initial_stages_json'} <= cols:
+        tx.exec("UPDATE tasks SET initial_start_date=?, initial_deadline=?, initial_stages_json=? WHERE id=? "
+                "AND COALESCE(initial_deadline, '')=''", (ini_st, ini_dl, ini_js, task['id']))
+    if 'extended_deadline' in cols:
+        tx.exec('UPDATE tasks SET extended_deadline=? WHERE id=?', (shift['deadline'], task['id']))
+
+
+def complete_after_approval(tx, row_pos, values, today=None):
+    """v1.25: суперадмин согласовал строку «Таблицы текущих проектов» -> проверки этой строки в «Оценка ТБ» получают
+    «Завершено» (статус трекера done, дата завершения — сегодня) и уходят из карты в «Завершённые». Строка проверки —
+    связь rating_task_links или то же «Название проекта» (norm_name; тогда связь создаётся). -> [task_id]"""
+    from db import TASK_STAGE_COLS
+    day = _day(today)
+    cols = {r[1] for r in tx.exec('PRAGMA table_info(tasks)').fetchall()}
+    if 'map_status' not in cols:
+        return []
+    vals = values or {}
+    name = ''
+    for pos, cname in tx.exec('SELECT pos, name FROM rating_project_columns').fetchall():
+        if _norm(cname) == 'название проекта':
+            v = vals.get(str(pos), vals.get(pos))
+            name = norm_name('' if v is None else str(v))
+    linked = {r[0] for r in tx.exec('SELECT task_id FROM rating_task_links WHERE row_pos=?', (row_pos,)).fetchall()}
+    stc = [c for c in TASK_STAGE_COLS if c in cols]
+    cur = tx.exec("SELECT id, name, status, map_status, deadline%s FROM tasks WHERE COALESCE(status, '') "
+                  "NOT IN ('done', 'cancelled')" % ''.join(', "%s"' % c for c in stc))
+    names = [d[0] for d in cur.description]
+    done = []
+    for row in cur.fetchall():
+        t = dict(zip(names, row))
+        if t['id'] not in linked and not (name and norm_name(t['name']) == name):
+            continue
+        if _norm(t['map_status']) in STATUS_CANCEL:
+            continue
+        st = plan_status(t, day)[0] or canon_status(t['map_status'])
+        if _norm(st) == _norm(STATUS_EVAL):
+            done.append(t['id'])
+    for tid in done:
+        tx.exec("UPDATE tasks SET map_status='Завершено', status='done', completed_at=CASE WHEN COALESCE(completed_at, '')='' "
+                "THEN ? ELSE completed_at END WHERE id=?", (day, tid))
+        if tid not in linked:
+            tx.exec('INSERT OR IGNORE INTO rating_task_links (task_id, row_pos, created) VALUES (?,?,0)', (tid, row_pos))
+    if done:
+        print('[map] оценки согласованы — «Завершено»: %s' % ', '.join(done[:20]))
+    return done
 
 
 def bank_capacity(dep, direction='all'):
@@ -1070,7 +1303,7 @@ def set_live_load(db, task_id, bank_id, value, who, today=None, user_id=None):
         _, rel = _ctx(tx)
         if bank_id not in rel.get(task_id, {}):
             raise ValueError('банк не участвует в проверке')
-        stages = _compute_task_stages(task)
+        stages = load_stages(task, today_s, start=_iso(_monday(td)))
         until = _pdate(_edit_until(task, stages, today_s))
         zero = _g_zero_from(task, today_s)
         if not until or until < td or zero and _iso(_monday(td)) >= zero:

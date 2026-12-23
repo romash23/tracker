@@ -103,8 +103,8 @@ def test_eval_tasks_rule(env):
     seed(db)
     h = m._task_hints(db)
     ev = {x['id']: x for x in h['eval']}
-    # v1.24: завершённая по плану (этап «Оценка ТБ» наступил) без строки в таблице тоже ждёт оценки
-    assert set(ev) == {'t_map', 't_stage', 't_today', 't_other', 't_linked', 't_named', 't_done_stage'}
+    # v1.25: «Завершено» ставит согласование строки суперадмином — завершённые оценки уже не ждут (t_done_stage)
+    assert set(ev) == {'t_map', 't_stage', 't_today', 't_other', 't_linked', 't_named'}
     assert ev['t_map']['reason'] == 'map' and ev['t_stage']['reason'] == 'stage'
     assert ev['t_stage']['direction'] == 'Р' and ev['t_stage']['pocket'] == 'ПВР 2026'
     assert ev['t_other']['kind'] == 'other' and ev['t_map']['kind'] == 'audit'
@@ -145,10 +145,12 @@ def test_api_gives_hints_to_editors_also_when_unchanged(env, role):
     assert c.get('/api/tracker/state').status_code == 200  # страница трекера: «Статус АП» пересчитан по плану
     d = c.get('/api/plugins/rating/data').get_json()
     assert d['success'] and d['can_edit']
-    assert {x['id'] for x in d['task_hints']['eval']} >= {'t_map', 't_stage'}
-    # v1.24: этап «Оценка ТБ» наступил -> «Завершено»
-    assert {x['id'] for x in d['task_hints']['done']} == {'t_done_stage', 't_done_old', 't_done_map',
-                                                          't_stage', 't_today', 't_other'}
+    # v1.25: этап «Оценка ТБ» наступил -> статус «Оценка ТБ», проверка остаётся активной и ждёт оценки
+    assert {x['id'] for x in d['task_hints']['eval']} >= {'t_map', 't_stage', 't_today', 't_other'}
+    assert {x['id'] for x in d['task_hints']['done']} == {'t_done_stage', 't_done_old', 't_done_map'}
+    for tid in ('t_stage', 't_today'):
+        r = db.query_one('SELECT status, map_status FROM tasks WHERE id=?', (tid,))
+        assert (r['status'], r['map_status']) == ('active', 'Оценка ТБ'), (tid, dict(r))
     assert db.query_one("SELECT map_status FROM tasks WHERE id='t_future'")['map_status'] == 'План'
     d2 = c.get('/api/plugins/rating/data?v=' + str(d.get('version') or '')).get_json()
     assert 'task_hints' in d2

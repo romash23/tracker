@@ -1016,7 +1016,8 @@ def _decide_project_approvals(db, actor, body):
                 raise EditConflict()
             records.append(rec)
         old_points = set(_points(*_tx_projects(tx), _bank_list(tx))[0])
-        by_author = {}
+        import audit_map_import as amap
+        by_author, completed = {}, []
         # Порядок как в таблице (row_pos), а не как прислал клиент: очередь в UI идёт от новых к старым.
         for rec in sorted(records, key=lambda r: (r['row_pos'], r['id'])):
             rp, aid = rec['row_pos'], rec['id']
@@ -1028,6 +1029,8 @@ def _decide_project_approvals(db, actor, body):
                     tx.exec('INSERT OR REPLACE INTO rating_project_published '
                             '(row_pos,values_json,columns_json,approval_id) VALUES (?,?,?,?)',
                             (rp, json.dumps(after, ensure_ascii=False), json.dumps(cols, ensure_ascii=False), aid))
+                # v1.25: оценки согласованы — проверки этой строки в «Оценка ТБ» -> «Завершено», уходят из карты
+                completed.extend(amap.complete_after_approval(tx, rp, after))
             elif rec['action'] == 'delete':
                 # отклонено удаление: строка возвращается в последней согласованной версии
                 published = tx.exec('SELECT values_json,columns_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
@@ -1047,9 +1050,12 @@ def _decide_project_approvals(db, actor, body):
             _notify_approval(tx, [author_id], actor, 'rating_' + ('approved' if decision == 'approve' else 'rejected'),
                              _decision_message(decision, labels, reason))
         _finish_approval_write(tx, actor, version, old_points)
-        _approval_audit(tx, actor, decision, {'ids': ids, 'reason': reason, 'records': [{'id': r['id'], 'author_id': r['author_id'], 'before': _jload(r['before_json']), 'after': _jload(r['after_json'])} for r in records]})
+        _approval_audit(tx, actor, decision, {'ids': ids, 'reason': reason, 'completed_tasks': completed, 'records': [{'id': r['id'], 'author_id': r['author_id'], 'before': _jload(r['before_json']), 'after': _jload(r['after_json'])} for r in records]})
     _CACHE.update(key=None, data=None)
-    return {'success': True, 'decision': decision, 'done': ids, 'count': len(ids), 'version': str(version + 1)}
+    if completed and hasattr(db, '_invalidate_cache'):
+        db._invalidate_cache()
+    return {'success': True, 'decision': decision, 'done': ids, 'count': len(ids), 'version': str(version + 1),
+            'completed_tasks': completed}
 
 
 def _resubmit_project_approval(db, actor, body):
@@ -1776,6 +1782,8 @@ def sync_tasks(db, user=None, only_if_changed=False):
                 link_del.append(tid)
                 ln = None
             if not w['eligible']:
+                if w.get('eval'):
+                    continue  # v1.25: проверка в «Оценка ТБ» ждёт согласования оценок — строку и связь не трогаем
                 if ln:
                     if ln[1]:
                         deleted.append(ln[0])
@@ -1828,15 +1836,15 @@ def sync_tasks(db, user=None, only_if_changed=False):
 # ---------------- v1.22: «Оценка ТБ» -> подсветка в таблице проектов; завершённые задачи -> выбор названия ----------------
 EVAL_STAGE_COL = 'stage_оценка_тб_start'
 EVAL_MAP_STATUS = 'оценка'
+EVAL_MAP_STATUSES = (EVAL_MAP_STATUS, 'оценка тб')   # v1.25: «Статус АП» = «Оценка ТБ» (и «Оценка» старых файлов)
 
 
 def _task_hints(db):
     """Подсказки для «Таблицы текущих проектов» (отдаются только admin/superadmin; v1.22).
     eval — проверки и прочие задачи, которые ждут оценки ТБ: не отменены (ни в трекере, ни в карте) и
-      либо «Статус АП» карты = «Оценка» (старые файлы), либо наступило начало этапа «Оценка ТБ» (stage_оценка_тб_start <=
-      сегодня, Europe/Samara; это последний этап, он длится до срока), либо по плану уже «Завершено» (этап «Запас», v1.24).
-      v1.24: такие проверки получают «Завершено» автоматически; завершённая по плану остаётся в eval, пока у неё нет
-      строки, а со строкой — до срока проверки. Завершённые без плана (файл, вручную) — только в done. in_table/row_pos — строка проекта уже есть: связь
+      либо «Статус АП» карты = «Оценка ТБ» («Оценка» старых файлов), либо наступило начало этапа «Оценка ТБ»
+      (stage_оценка_тб_start <= сегодня, Europe/Samara), либо по плану уже «Оценка ТБ» (этап «Запас»). v1.25: «Завершено»
+      ставит согласование строки суперадмином — завершённые в eval не попадают, только в done. in_table/row_pos — строка проекта уже есть: связь
       rating_task_links или строка с тем же названием (amap.norm_name). Сначала задачи без строки.
     done — завершённые задачи (трекер done или карта «Завершено», не отменённые), которых ещё нет в таблице: список
       выбора в поле «Название проекта» новой строки, сначала завершённые позже. Ручной ввод названия не ограничен.
@@ -1886,12 +1894,12 @@ def _task_hints(db):
             done = status == 'done' or ms in amap.STATUS_DONE
             if done and rp is None:
                 out['done'].append(dict(item, completed_at=str(t['completed_at'] or '')[:10]))
-            start, by_status = str(t[EVAL_STAGE_COL] or '')[:10], ms == EVAL_MAP_STATUS
-            # v1.24: «Завершено» по плану (этап «Запас» или «Оценка ТБ» наступил) — проверка ждёт оценки
-            by_plan = start and start <= today or amap.plan_status(t, today)[0] == 'Завершено'
+            if done:
+                continue  # v1.25: «Завершено» = оценки согласованы суперадмином — проверка оценки больше не ждёт
+            start, by_status = str(t[EVAL_STAGE_COL] or '')[:10], ms in EVAL_MAP_STATUSES
+            # v1.25: по плану «Оценка ТБ» (наступил этап «Запас» или «Оценка ТБ») — проверка ждёт оценки
+            by_plan = start and start <= today or amap.plan_status(t, today)[0] == amap.STATUS_EVAL
             dl = str(t['deadline'] or '')[:10]
-            if done and (not by_plan or (rp is not None and dl and dl < today)):
-                continue  # завершена без плана — только список done; оценённая по плану — до срока проверки
             if by_status or by_plan:
                 item.update(row_pos=rp, in_table=rp is not None, stage_start=start,
                             deadline=dl, reason='map' if by_status else 'stage')

@@ -11636,7 +11636,7 @@ body:not(.trk-theme-light) .kp-pop { background:#1f2326; color:var(--trk-text, #
 .kp-edit { all:unset; cursor:pointer; display:block; border-radius:4px; outline-offset:2px; }
 .kp-edit:hover { background:rgba(127,127,127,.12); }
 .kp-edit:focus-visible { outline:2px solid var(--ui-forest, #2563eb); }
-.kp-ed-pop { position:fixed; z-index:2000; min-width:220px; max-width:360px; padding:10px 12px; border-radius:8px;
+.kp-ed-pop { position:fixed; z-index:2000; min-width:220px; max-width:360px; max-height:calc(100vh - 12px); overflow-y:auto; padding:10px 12px; border-radius:8px;
   background:var(--trk-card-bg, #fff); color:inherit; border:1px solid rgba(127,127,127,.35); box-shadow:0 8px 24px rgba(0,0,0,.22); font-size:13px; }
 body.dark .kp-ed-pop, [data-theme="dark"] .kp-ed-pop { background:var(--trk-card-bg, #1f2328); }
 .kp-ed-h { font-weight:600; margin-bottom:2px; }
@@ -11908,6 +11908,24 @@ html body .task-card-badge.kp-mapst.kp-ms-plan   { background:#e5e7eb !important
 html body .task-card-badge.kp-mapst.kp-ms-prep   { background:#dbe7f3 !important; color:#1e3a5f !important; }
 html body .task-card-badge.kp-mapst.kp-ms-check  { background:#fde68a !important; color:#713f12 !important; }
 html body .task-card-badge.kp-mapst.kp-ms-real   { background:#c6efce !important; color:#14532d !important; }
-html body .task-card-badge.kp-mapst.kp-ms-done   { background:#22c55e !important; color:#052e16 !important; }
+html body .task-card-badge.kp-mapst.kp-ms-eval   { background:#22c55e !important; color:#052e16 !important; }  /* v1.25: «Оценка ТБ» — ярко-зелёный (фото) */
+html body .task-card-badge.kp-mapst.kp-ms-done   { background:#15803d !important; color:#f0fdf4 !important; }  /* «Завершено» — после согласования оценок */
 html body .task-card-badge.kp-mapst.kp-ms-cancel { background:#4b5563 !important; color:#f9fafb !important; }
 .kp-ed-sub.kp-ed-plan { margin-top:4px; font-size:12px; line-height:1.35; opacity:.85; }
+
+/* ==== PATCH map-stage-end (v1.25): «Окончание этапа» в карте, просрочка, предпросмотр изменений плана ==== */
+.kp-planend .kp-edit { background:none; border:0; padding:0; font:inherit; color:inherit; cursor:pointer; text-align:left; }
+.kp-planend .kp-edit:hover .kp-end, .kp-planend .kp-edit:focus-visible .kp-end { text-decoration:underline dotted; }
+html body .kp-end.kp-overdue { color:#b91c1c !important; font-weight:700; background:rgba(239,68,68,.12); border-radius:4px; padding:0 4px; }
+html body:not(.trk-theme-light) .kp-end.kp-overdue { color:#fca5a5 !important; background:rgba(239,68,68,.22); }
+.kp-ed-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; font-size:12px; }
+.kp-ed-row input { font:inherit; padding:3px 6px; border-radius:6px; border:1px solid rgba(127,127,127,.45); background:transparent; color:inherit; min-width:0; }
+.kp-ed-row input[type=date] { color-scheme:light dark; }
+.kp-ed-reason { flex-direction:column; align-items:stretch; }
+.kp-ed-reason[hidden] { display:none !important; }
+.kp-ed-prev { margin-top:6px; font-size:12px; line-height:1.4; }
+.kp-ed-prev ul { margin:2px 0 0; padding-left:16px; }
+.kp-ed-prev-h { font-weight:600; }
+.kp-ed-prev .kp-ed-dl { font-weight:600; }
+.kp-ed-err { color:#dc2626; }
+.task-stage-zero { font-size:11px; opacity:.75; margin-left:4px; white-space:nowrap; }

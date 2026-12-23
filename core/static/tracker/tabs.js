@@ -1460,13 +1460,14 @@ function renderBankStatsPanel(bank){
         }
         for (var i = 0; i < stages.length; i++) {
             var s = stages[i];
-            if (!s.end || s.end < s.start) s.end = s.start;
+            if (s.end && s.end < s.start) { s.zero = true; s.end = s.start; }  // v1.25: этап 0 дней — не сдвигает соседей, нагрузки не даёт
+            if (!s.end) s.end = s.start;
             if (s.weight === undefined || s.weight === null) s.weight = stageWeight(s.key);
         }
         for (var k = 1; k < stages.length; k++) {
             var prev = stages[k-1], cur = stages[k];
             var prevEnd = parse(prev.end || prev.start), curStart = parse(cur.start), curEnd = parse(cur.end || cur.start);
-            if (prevEnd && curStart && curEnd && curStart <= prevEnd) {
+            if (!prev.zero && !cur.zero && prevEnd && curStart && curEnd && curStart <= prevEnd) {
                 var len = Math.max(1, Math.round((curEnd - curStart) / 86400000));
                 cur.start = addDaysISO(prev.end || prev.start, 1);
                 cur.end = addDaysISO(cur.start, len);
@@ -1773,7 +1774,7 @@ function renderBankStatsPanel(bank){
             var stages = dashNormalizeStages(draft);
             var maxW = 0;
             stages.forEach(function(s){
-                if (!s.start) return;
+                if (!s.start || s.zero) return;
                 var a = parse(s.start), b = parse(s.end || draft.deadline || s.start);
                 if (ovl(a, b, slotStart, slotEnd)) {
                     var sw = (s.weight !== undefined && s.weight !== null) ? Number(s.weight) : stageWeight(s.key);
@@ -3188,13 +3189,14 @@ function renderBankStatsPanel(bank){
         }
         for (var i = 0; i < stages.length; i++) {
             var s = stages[i];
-            if (!s.end || s.end < s.start) s.end = s.start;
+            if (s.end && s.end < s.start) { s.zero = true; s.end = s.start; }  // v1.25: этап 0 дней — не сдвигает соседей, нагрузки не даёт
+            if (!s.end) s.end = s.start;
             if (s.weight === undefined || s.weight === null) s.weight = stageWeight(s.key);
         }
         for (var k = 1; k < stages.length; k++) {
             var prev = stages[k-1], cur = stages[k];
             var prevEnd = parse(prev.end || prev.start), curStart = parse(cur.start), curEnd = parse(cur.end || cur.start);
-            if (prevEnd && curStart && curEnd && curStart <= prevEnd) {
+            if (!prev.zero && !cur.zero && prevEnd && curStart && curEnd && curStart <= prevEnd) {
                 var len = Math.max(1, Math.round((curEnd - curStart) / 86400000));
                 cur.start = addDaysISO(prev.end || prev.start, 1);
                 cur.end = addDaysISO(cur.start, len);
@@ -3531,7 +3533,7 @@ function renderBankStatsPanel(bank){
             var stages = plan2027NormalizeStages(draft);
             var maxW = 0;
             stages.forEach(function(s){
-                if (!s.start) return;
+                if (!s.start || s.zero) return;
                 var a = parse(s.start), b = parse(s.end || draft.deadline || s.start);
                 if (ovl(a, b, slotStart, slotEnd)) {
                     var sw = (s.weight !== undefined && s.weight !== null) ? Number(s.weight) : stageWeight(s.key);

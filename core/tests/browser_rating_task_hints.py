@@ -32,7 +32,7 @@ def setup():
  shutil.copytree(CORE,C,ignore=shutil.ignore_patterns('tests','__pycache__','*.db','*.db-*','*.sqlite*','*secret*','.env*','config.json','.plugins_state.json'))
  if OVERRIDE:shutil.copy(OVERRIDE,C/'plugins/rating.py')
  with sqlite3.connect(source.as_uri()+'?mode=ro',uri=True) as src,sqlite3.connect(C/'test.db') as dst:src.backup(dst)
- # v1.24: «Оценка» мигрирует в «Завершено», кандидат на оценку теперь по плану — в копии БД у одной активной
+ # v1.25: «Оценка» мигрирует в «Оценка ТБ»; кроме неё в копии БД у одной активной
  # проверки без строки в таблице этап «Оценка ТБ» начался вчера (срок не раньше чем через 14 дней)
  with sqlite3.connect(C/'test.db') as d:
   from datetime import datetime as _dt,timedelta as _td
@@ -111,13 +111,13 @@ def oracle():
   t=dict(t);nm=str(t['name'] or '').strip();st=str(t['status'] or '').lower();ms=nname(t['map_status'])
   if not nm or st=='cancelled' or ms in ('отмена','отменено','отменена'):continue
   rp=links.get(t['id']);rp=names.get(nname(nm)) if rp is None else rp
-  # v1.24: текущий этап = последний начавшийся; «Запас» и «Оценка ТБ» -> «Завершено» по плану
-  started=sorted((str(v)[:10],k) for k,v in t.items() if k.startswith('stage_') and k.endswith('_start') and v and str(v)[:10]<=today)
-  by_plan=bool(started) and started[-1][1] in ('stage_запас_start','stage_оценка_тб_start')
-  done=st=='done' or ms in ('завершено','завершена','завершен');dl=str(t.get('deadline') or '')[:10]
+  # v1.25: «Запас» и «Оценка ТБ» по плану -> статус «Оценка ТБ» (крайний начавшийся этап — один из них,
+  # если наступил хотя бы один: даты этапов не убывают); «Оценка» старых файлов мигрирует в «Оценка ТБ»
+  by_plan=any(str(t.get(k) or '')[:10] and str(t.get(k))[:10]<=today for k in ('stage_запас_start','stage_оценка_тб_start'))
+  done=st=='done' or ms in ('завершено','завершена','завершен')
   if done and rp is None:dn.append(t['id'])
-  if done and (not by_plan or (rp is not None and dl and dl<today)):continue
-  if ms=='оценка' or by_plan:ev[t['id']]=rp is not None
+  if done:continue  # v1.25: «Завершено» = оценки согласованы суперадмином, оценки больше не ждёт
+  if ms in ('оценка','оценка тб') or by_plan:ev[t['id']]=rp is not None
  c.close();return ev,sorted(dn)
 # номер в колонке «№» у строки «⚑ Оценка ТБ» стоит там же, где у соседней строки с тем же бейджем согласования
 ALIGN_JS="""()=>{const rows=[...document.querySelectorAll('#ratingProjects tbody tr')].slice(0,60).map(tr=>{const td=tr.cells[0];if(!td)return null;

@@ -1115,10 +1115,14 @@ var KP_COLS = [
       vals: function(t) { var s = kpTerm(t); return s ? [s] : []; },
       sort: function(t) { return kpStrKey(t.deadline || t.start_date); },
       cell: function(t) { return '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + escapeHtml(kpTerm(t) || '—') + '</td>'; } },
-    { id: 'planend', label: 'План. заверш.', wrap: true,
-      vals: function(t) { var p = kpFlat(t.map_plan_end); return p ? [p] : []; },
-      sort: function(t) { return kpStrKey(t.map_plan_end); },
-      cell: function(t) { return '<td class="kp-planend">' + (t.map_plan_end ? escapeHtml(t.map_plan_end) : kpMuted()) + '</td>'; } },
+    { id: 'planend', label: 'Оконч. этапа', wrap: true,
+      vals: function(t) { var e = kpMapEnd(t), p = e ? kpFmtD(e) : kpFlat(t.map_plan_end); return p ? [p] : []; },
+      sort: function(t) { return kpStrKey(kpMapEnd(t) || t.map_plan_end); },
+      cell: function(t) {
+          var e = kpMapEnd(t), txt = e ? kpFmtD(e) : String(t.map_plan_end || '').trim(), od = kpOverdue(t), ed = hasPerm('action.task.edit');
+          var inner = txt ? '<span class="kp-end' + (od ? ' kp-overdue' : '') + '" title="' + escapeHtml(od ? 'Этап должен был закончиться ' + txt + ', а статус не обновлён' : 'Окончание текущего этапа') + '">' + escapeHtml(txt) + '</span>' : kpMuted();
+          return '<td class="kp-planend' + (od ? ' kp-planend-od' : '') + '">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП» и дату окончания этапа">' + inner + '</button>' : inner) + '</td>';
+      } },
     { id: 'days', label: 'Длительность этапа', wrap: true,
       vals: function(t) { var d = trkDaysSinceStart(t); return d === null ? [] : [d + ' дн.']; },
       sort: function(t) { var d = trkDaysSinceStart(t); return d === null ? [2, 0] : [0, d]; },
@@ -1769,10 +1773,18 @@ function kpPopInput(e) {
 }
 /* ---- правка «Статус АП» и «Загрузки ТБ» прямо в таблице карты ---- */
 var TRK_LOAD_K = { 'проверка': 1, 'подготовка': 0.7, 'реализация': 0.5, 'в работе': 1 };
-var KP_MAPST_ORDER = ['план', 'подготовка', 'проверка', 'реализация', 'завершено', 'отмена', 'в работе', 'оценка'];
+var KP_MAPST_ORDER = ['план', 'подготовка', 'проверка', 'реализация', 'оценка тб', 'завершено', 'отмена', 'в работе', 'оценка'];
 /* v1.24 (бэклог п.3): цвет плашки «Статуса АП» (таблица связки этапов), подсказка о плане, «План» скрыт от user/guest */
 var KP_MS_KEY = { 'план': 'plan', 'подготовка': 'prep', 'проверка': 'check', 'реализация': 'real',
+    'оценка тб': 'eval', 'оценка': 'eval',
     'завершено': 'done', 'завершена': 'done', 'завершен': 'done', 'отмена': 'cancel', 'отменено': 'cancel', 'отменена': 'cancel' };
+/* v1.25: «Окончание этапа» в карте = конец текущего этапа плана (сервер: map_end), без плана — дата из карты или срок */
+function kpMapEnd(t) { return String((t && t.map_end) || '').slice(0, 10); }
+function kpFmtD(iso) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '')); return m ? m[3] + '.' + m[2] + '.' + m[1] : String(iso || ''); }
+function kpOverdue(t) {
+    var e = kpMapEnd(t);
+    return /^\d{4}-\d{2}-\d{2}$/.test(e) && e < todayISO() && !kpTaskClosed(t) && !/^отмен/i.test(String(t.map_status || '').trim());
+}
 function kpMsKey(m) { return KP_MS_KEY[String(m || '').trim().toLowerCase().replace(/ё/g, 'е')] || 'other'; }
 function kpPlanNote(t) { var p = t && t.plan; return p ? ' · по плану: ' + (p.stage_label ? 'этап «' + p.stage_label + '»' : 'этапы ещё не начались') : ''; }
 function kpPlanVisible(t) {
@@ -1791,8 +1803,17 @@ function kpMapStatuses() {
 }
 function kpEdClose() { var el = $('kpEdPop'); if (el) el.remove(); }
 function kpEdPlace(el, anchor) {
-    if (!anchor) return;
-    var r = anchor.getBoundingClientRect(), vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    // v1.25: окно растёт после открытия (предпросмотр плана, причина переноса срока, сообщение) — его ставят заново
+    // при каждом изменении размера, чтобы «Сохранить» не уходила за край экрана (окно position:fixed не прокручивается).
+    if (anchor) el._anchor = anchor; else anchor = el._anchor;
+    var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    el.style.maxHeight = (vh - 12) + 'px'; el.style.overflowY = 'auto';
+    if (!anchor || !anchor.isConnected) {
+        var top0 = parseFloat(el.style.top) || 6;
+        el.style.top = Math.max(6, Math.min(top0, vh - el.offsetHeight - 6)) + 'px';
+        return;
+    }
+    var r = anchor.getBoundingClientRect();
     el.style.left = '0px'; el.style.top = '0px';
     var w = el.offsetWidth, h = el.offsetHeight;
     el.style.left = Math.max(6, Math.min(r.left, vw - w - 6)) + 'px';
@@ -1819,7 +1840,11 @@ function kpApplyMapResp(id, r, noLd) {
     (state.tasks || []).forEach(function(x) {
         if (x.id !== id) return;
         ['status', 'map_status', 'map_scores_json', 'map_points_json', 'map_project_json'].forEach(function(k) { if (r[k] !== undefined) x[k] = r[k]; });
+        if (r.task) Object.keys(r.task).forEach(function(k) { x[k] = r.task[k]; });  // v1.25: этапы, срок, окончание этапа
     });
+    if (r.shift && ((r.shift.changes || []).length || r.shift.deadline !== r.shift.old_deadline) && typeof loadState === 'function') {
+        try { loadState(); } catch (e) {}  // план изменён — Гант и нагрузка пересчитываются
+    }
     if (!noLd && kp.ld) kpLdFetch();  // «Загрузка ТБ» и «Статус АП» меняют текущую нагрузку
     if (window.trkRatingReload) try { window.trkRatingReload(); } catch (e) {}
 }
@@ -1874,25 +1899,78 @@ function kpOpenEditor(btn) {
     el.setAttribute('data-id', id); el.setAttribute('data-kind', kind);
     var title = escapeHtml(String(t.name || '').slice(0, 90));
     if (kind === 'mapst') {
-        var cur = String(t.map_status || '').trim(), pl = t.plan || null;
-        /* v1.24: у проверки с датами этапов статус — по плану, вручную только «Отмена» */
-        var list = pl ? [pl.status, 'Отмена'] : ((state.mapStatuses && state.mapStatuses.length) ? state.mapStatuses.slice() : kpMapStatuses());
+        var cur = String(t.map_status || '').trim(), pl = t.plan || null, e0 = kpMapEnd(t);
+        /* v1.25: вручную — любой статус, кроме «Завершено» (его ставит согласование оценок суперадмином);
+           у проверки с планом смена статуса и даты окончания этапа правит этапы плана (предпросмотр — dry_run) */
+        var list = ((state.mapStatuses && state.mapStatuses.length) ? state.mapStatuses.slice() : kpMapStatuses())
+            .filter(function(m) { return !/^заверш/i.test(m); });
+        var sel = cur, endTouched = false, need = false, seq = 0;
+        var isCancel = function(m) { return /^отмен/i.test(String(m || '')); };
         el.setAttribute('aria-label', 'Статус АП');
         el.innerHTML = '<div class="kp-ed-h">Статус АП</div><div class="kp-ed-sub">' + title + '</div>'
-            + (pl ? '<div class="kp-ed-sub kp-ed-plan">Статус считается по плану' + (pl.stage_label ? ': этап «' + escapeHtml(pl.stage_label) + '»' : ' — этапы ещё не начались')
-                + '. Вручную — только «Отмена»; чтобы сменить статус, измените даты этапов.</div>' : '')
+            + (pl ? '<div class="kp-ed-sub kp-ed-plan">По плану: ' + (pl.stage_label ? 'этап «' + escapeHtml(pl.stage_label) + '»' : 'этапы ещё не начались')
+                + '. Смена статуса или даты правит этапы плана.</div>' : '')
+            + (/^заверш/i.test(cur) ? '<div class="kp-ed-sub">«Завершено» ставится согласованием оценок в «Рейтинг и загрузка ТБ».</div>' : '')
             + (list.length ? '<div class="kp-ed-opts">' + list.map(function(m) {
                 var k = TRK_LOAD_K[m.toLowerCase()];
-                return '<button type="button" class="kp-ed-opt' + (m === cur ? ' on' : '') + '" data-v="' + escapeHtml(m) + '">' + escapeHtml(pl && m === pl.status && m !== 'Отмена' ? 'По плану: ' + m : m)
+                return '<button type="button" class="kp-ed-opt' + (m === cur ? ' on' : '') + '" data-v="' + escapeHtml(m) + '">' + escapeHtml(m)
                     + '<span>' + (k ? '×' + String(k).replace('.', ',') : 'не учит.') + '</span></button>';
             }).join('') + '</div>' : '<div class="kp-ed-sub">Статусов нет: загрузите карту проверок из файла</div>')
-            + '<div class="kp-ed-msg"></div>';
+            + '<label class="kp-ed-row">Окончание этапа <input type="date" id="kpEdEnd" value="' + escapeHtml(/^\d{4}-\d{2}-\d{2}$/.test(e0) ? e0 : '') + '"' + (isCancel(cur) ? ' disabled' : '') + '></label>'
+            + '<div class="kp-ed-prev" id="kpEdPrev"></div>'
+            + '<label class="kp-ed-row kp-ed-reason" id="kpEdReasonRow" hidden>Причина переноса срока <input type="text" id="kpEdReason" maxlength="500" placeholder="срок проверки меняется — укажите причину"></label>'
+            + '<div class="kp-ed-msg"></div>'
+            + '<div class="kp-ed-act"><button type="button" class="kp-tbtn" data-ed="cancel">Закрыть</button><button type="button" class="kp-tbtn kp-ed-ok" data-ed="save">Сохранить</button></div>';
+        var preview = function() {
+            var my = ++seq, pv = el.querySelector('#kpEdPrev'), rr = el.querySelector('#kpEdReasonRow'), en = el.querySelector('#kpEdEnd');
+            en.disabled = isCancel(sel);
+            if (!pl || isCancel(sel)) { pv.innerHTML = ''; rr.hidden = true; need = false; return; }
+            var b = { id: t.id, map_status: sel, dry_run: true };
+            if (endTouched && en.value) b.plan_end = en.value;
+            pv.innerHTML = '<span class="kp-muted">Считаю изменения плана…</span>';
+            apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), label: 'Предпросмотр' })
+                .then(function(r) {
+                    if (my !== seq) return;
+                    if (!r || !r.success) throw new Error((r && r.error) || 'Ошибка');
+                    var p = r.preview || {}; need = !!r.need_reason; rr.hidden = !need;
+                    if (!endTouched && p.end) en.value = p.end;
+                    var rows = (p.changes || []).map(function(c) {
+                        return '<li>' + escapeHtml(c.label) + ': ' + (c.old ? kpFmtD(c.old) : '—') + ' → ' + (c.new ? kpFmtD(c.new) : '—') + '</li>';
+                    });
+                    if (p.deadline !== p.old_deadline) rows.push('<li class="kp-ed-dl">Срок проверки: ' + (p.old_deadline ? kpFmtD(p.old_deadline) : '—') + ' → '
+                        + kpFmtD(p.deadline) + (p.deadline_days ? ' (' + (p.deadline_days > 0 ? '+' : '') + p.deadline_days + ' дн.)' : '') + '</li>');
+                    pv.innerHTML = rows.length ? '<div class="kp-ed-prev-h">Изменится в плане:</div><ul>' + rows.join('') + '</ul>' : '<span class="kp-muted">План не меняется</span>';
+                })
+                .catch(function(e) {
+                    if (my !== seq) return;
+                    need = false; rr.hidden = true;
+                    pv.innerHTML = '<span class="kp-ed-err">❌ ' + escapeHtml(((e && e.message) || 'Ошибка').replace(/^HTTP \d+ — /, '')) + '</span>';
+                });
+        };
+        var saveSt = function() {
+            var en = el.querySelector('#kpEdEnd'), rs = el.querySelector('#kpEdReason'), msg = el.querySelector('.kp-ed-msg');
+            var b = { map_status: sel };
+            if (!isCancel(sel) && endTouched && en.value) b.plan_end = en.value;
+            if (need) {
+                var why = rs.value.trim();
+                if (!why) { msg.textContent = '❌ Укажите причину переноса срока'; msg.className = 'kp-ed-msg err'; rs.focus(); return; }
+                b.reason = why;
+            }
+            if (sel === cur && !b.plan_end) { kpEdClose(); return; }
+            kpEdSave(t, b, el);
+        };
         el.addEventListener('click', function(e) {
-            var o = e.target.closest && e.target.closest('.kp-ed-opt'); if (!o) return;
-            var v = o.getAttribute('data-v');
-            if (v === cur) { kpEdClose(); return; }
-            kpSetMapStatus(t, v, el);
+            var o = e.target.closest && e.target.closest('.kp-ed-opt');
+            if (o) {
+                sel = o.getAttribute('data-v');
+                Array.prototype.forEach.call(el.querySelectorAll('.kp-ed-opt'), function(x) { x.classList.toggle('on', x === o); });
+                preview(); return;
+            }
+            var b = e.target.closest && e.target.closest('[data-ed]'); if (!b) return;
+            if (b.getAttribute('data-ed') === 'save') saveSt(); else kpEdClose();
         });
+        el.addEventListener('change', function(e) { if (e.target && e.target.id === 'kpEdEnd') { endTouched = true; preview(); } });
+        el.addEventListener('keydown', function(e) { if (e.key === 'Enter' && e.target && e.target.id === 'kpEdReason') { e.preventDefault(); saveSt(); } });
     } else {
         var o = trkMapScores(t), banks = TRK_MAP_BANKS.slice();
         Object.keys(o).forEach(function(b) { if (banks.indexOf(b) < 0) banks.push(b); });
@@ -1925,7 +2003,11 @@ function kpOpenEditor(btn) {
     el._openedAt = Date.now();  // прокрутка в первые мгновения (подвод ячейки к экрану, фокус) окно не закрывает
     document.body.appendChild(el);
     kpEdPlace(el, btn);
-    var f = el.querySelector('input') || el.querySelector('.kp-ed-opt.on') || el.querySelector('button');
+    if (window.ResizeObserver) {
+        var ro = new ResizeObserver(function() { if (el.isConnected) kpEdPlace(el); else ro.disconnect(); });
+        ro.observe(el);
+    }
+    var f = (kind === 'mapst' ? el.querySelector('.kp-ed-opt.on') : null) || el.querySelector('input') || el.querySelector('.kp-ed-opt.on') || el.querySelector('button');
     if (f) { try { f.focus({ preventScroll: true }); } catch (e) { f.focus(); } }
 }
 document.addEventListener('mousedown', function(e) {
@@ -4277,7 +4359,7 @@ document.addEventListener('change', function(e) { if (e.target && e.target.id ==
 function _stageMinStart(idx) {
     for (var j = idx - 1; j >= 0; j--) {
         if (_taskStagesDraft[TASK_STAGE_ORDER[j]]) {
-            return _stageDayShift(_taskStagesDraft[TASK_STAGE_ORDER[j]], 1);
+            return _taskStagesDraft[TASK_STAGE_ORDER[j]];  // v1.25: этап может длиться 0 дней
         }
     }
     var sd = $('task_start_date') ? $('task_start_date').value.trim() : '';
@@ -4288,7 +4370,7 @@ function _stageMinStart(idx) {
 function _stageMaxStart(idx) {
     for (var j = idx + 1; j < TASK_STAGE_ORDER.length; j++) {
         if (_taskStagesDraft[TASK_STAGE_ORDER[j]]) {
-            return _stageDayShift(_taskStagesDraft[TASK_STAGE_ORDER[j]], -1);
+            return _taskStagesDraft[TASK_STAGE_ORDER[j]];  // v1.25: 0 дней — начало = начало следующего
         }
     }
     var dl = $('task_deadline') ? $('task_deadline').value.trim() : '';
@@ -4305,7 +4387,7 @@ function _taskStagesConflicts() {
         if (prevIdx >= 0) {
             var ps = _taskStagesDraft[TASK_STAGE_ORDER[prevIdx]];
             // следующий заполненный этап обязан начинаться ПОЗЖE предыдущего
-            if (s <= ps) { bad[i] = 1; bad[prevIdx] = 1; }
+            if (s < ps) { bad[i] = 1; bad[prevIdx] = 1; }  // v1.25: равные даты — этап 0 дней
         }
         prevIdx = i;
     }
@@ -4333,9 +4415,10 @@ function renderTaskStages() {
         html +=   '<span class="task-stage-chip" style="background:' + col + '"></span>';
         html +=   '<span class="task-stage-name">' + escapeHtml(TASK_STAGE_LABELS[key] || key) + '</span>';
         html +=   '<label class="task-stage-f">\u043d\u0430\u0447. <input type="date" class="task-stage-start" data-stage="' + key + '" data-stage-idx="' + idx + '" value="' + start + '"' + minAttr + maxAttr + '></label>';
-        var endMin = start ? ' min="' + _stageDayShift(start, 1) + '"' : '';
-        var endMax = maxS ? ' max="' + _stageDayShift(maxS, 1) + '"' : '';
+        var endMin = start ? ' min="' + _stageDayShift(start, -1) + '"' : '';
+        var endMax = '';
         html +=   '<label class="task-stage-f">\u043a\u043e\u043d. <input type="date" class="task-stage-end" data-stage-idx="' + idx + '" value="' + end + '"' + (isLast ? ' disabled' : endMin + endMax) + '></label>';
+        if (start && end && end < start) html += '<span class="task-stage-zero" title="Этап длительностью 0 дней: на нагрузку не влияет">0 дн.</span>';
         html += '</div>';
     });
     box.innerHTML = html;

@@ -66,6 +66,9 @@ def test_api_batch_success_public_shape_audit_and_hook_after_commit(db, client, 
         assert set(task) == {'success', 'changed', 'id', 'status', 'map_status', 'map_scores_json',
                              'map_points_json', 'map_project_json', 'in_rating'}
         current = client.post('/api/tracker/map/task', json={'id': task['id']}, headers=HEADERS).json
+        # v1.25: ответ правки одной проверки дополнительно отдаёт этапы, срок и окончание этапа (поле task)
+        plan = current.pop('task')
+        assert {'deadline', 'map_plan_end', 'map_end', 'completed_at'} <= set(plan)
         assert dict(task, changed=False) == current
     assert data['load'] == amap.map_load(db)
     logs = db.query("SELECT * FROM audit_log WHERE entity='audit_map' AND entity_id LIKE 'batch_%' ORDER BY entity_id")

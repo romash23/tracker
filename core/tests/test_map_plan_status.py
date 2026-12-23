@@ -1,11 +1,10 @@
-"""v1.24 (бэклог п.3): «Статус АП» в карте проверок считается по этапам плана.
+"""v1.25 (обратная связь куратора, 23.12.2026): «Статус АП» в карте проверок считается по этапам плана.
 
-Связка (Р. Марюков, 23.12.2026): этапы ещё не начались -> «План»; Подготовка -> «Подготовка»; Проверка НЖЯ и
-Проверка согл. ЦА -> «Проверка»; ОС проф., Реализация возражения и согласования -> «Реализация»; «Запас» своего
-статуса не имеет (только для планирования, после Реализации согласования сразу идёт Оценка ТБ) — «Завершено»;
-Оценка ТБ -> «Завершено». Вручную — только «Отмена». Проверка без дат этапов сохраняет статус из файла или ручной.
-Переход в «Завершено» баллов не требует: администраторам уходит уведомление rating_eval, если баллов не хватает.
-Сдвиг этапов назад выводит проверку из «Завершено» (статус трекера active, строка рейтинга убирается).
+Связка: до начала «Подготовки» -> «План»; Подготовка -> «Подготовка»; Проверка НЖЯ и согл. ЦА -> «Проверка»;
+ОС проф., Реализация возражения и согласования -> «Реализация»; «Запас» (только для планирования) и Оценка ТБ ->
+«Оценка ТБ» — проверка остаётся в карте, пока её не оценят. «Завершено» ставит только согласование строки рейтинга
+суперадмином. Ручная смена статуса и даты окончания этапа правит этапы плана (этап может длиться 0 дней, день стыка
+считается по крайнему этапу); перенос срока проверки требует причины и пишется в task_extensions.
 """
 import os
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
@@ -98,12 +97,12 @@ def row(db, tid):
 @pytest.mark.parametrize('stage,expected', [
     ('подготовка', 'Подготовка'), ('проверка_нжя', 'Проверка'), ('проверка_соглЦА', 'Проверка'),
     ('ос_проф', 'Реализация'), ('реализация_возражения', 'Реализация'), ('реализация_согласования', 'Реализация'),
-    ('запас', 'Завершено'), ('оценка_тб', 'Завершено')])
+    ('запас', 'Оценка ТБ'), ('оценка_тб', 'Оценка ТБ')])
 def test_stage_to_status(stage, expected):
     t = {'stage_%s_start' % k: day(i - len(TASK_STAGE_ORDER)) for i, k in enumerate(TASK_STAGE_ORDER)}
     i = TASK_STAGE_ORDER.index(stage)
     for k in TASK_STAGE_ORDER[i + 1:]:
-        t['stage_%s_start' % k] = day(5 + TASK_STAGE_ORDER.index(k))  # следующие этапы — впереди
+        t['stage_%s_start' % k] = day(5 + TASK_STAGE_ORDER.index(k))
     assert amap.plan_status(t) == (expected, stage)
 
 
@@ -115,25 +114,33 @@ def test_plan_before_start_and_no_plan():
     assert amap.plan_status(plan(подготовка=3, проверка_нжя=10)) == ('План', None)
     assert amap.plan_status({}) == (None, None)
     assert amap.plan_info({}) is None
-    # частичный план: заполнены не все этапы — текущий = последний начавшийся
     assert amap.plan_status(plan(проверка_нжя=-5, оценка_тб=20))[0] == 'Проверка'
-    # день начала этапа уже относится к нему
     assert amap.plan_status(plan(подготовка=-5, реализация_возражения=0))[0] == 'Реализация'
 
 
 def test_status_list_and_aliases():
-    assert amap.statuses(None) == ['План', 'Подготовка', 'Проверка', 'Реализация', 'Завершено', 'Отмена']
-    assert amap.canon_status('оценка') == 'Завершено'
+    assert amap.statuses(None) == ['План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка ТБ', 'Завершено', 'Отмена']
+    assert amap.canon_status('оценка') == amap.canon_status('оценка тб') == 'Оценка ТБ'
     assert amap.canon_status(' отмена ') == 'Отмена'
 
 
-def test_migration_estimate_to_done(env):
+def test_migration_estimate_to_eval(env):
     app, db, m = env
     add_task(db, 'a', map_status='Оценка')
-    add_task(db, 'b', map_status='Оценка', status='cancelled')
     amap.ensure_columns(db)
-    assert (row(db, 'a')['map_status'], row(db, 'a')['status']) == ('Завершено', 'done')
-    assert (row(db, 'b')['map_status'], row(db, 'b')['status']) == ('Завершено', 'cancelled')
+    assert (row(db, 'a')['map_status'], row(db, 'a')['status']) == ('Оценка ТБ', 'active')
+
+
+# ---------- этапы 0 дней ----------
+def test_zero_day_stage_allowed_and_latest_stage_counts():
+    from db import _validate_task_stages, _compute_task_stages
+    assert _validate_task_stages({'запас': day(0), 'оценка_тб': day(0)}) == (True, None)
+    assert _validate_task_stages({'запас': day(1), 'оценка_тб': day(0)})[0] is False
+    t = dict(deadline=day(30), **plan(реализация_согласования=-5, запас=0, оценка_тб=0))
+    assert amap.plan_status(t) == ('Оценка ТБ', 'оценка_тб')
+    st = _compute_task_stages(t)
+    assert amap._stage_at(st, day(0))['key'] == 'оценка_тб'      # запас 0 дней не активен
+    assert amap._stage_at(st, day(-1))['key'] == 'реализация_согласования'
 
 
 # ---------- пересчёт по плану ----------
@@ -141,51 +148,27 @@ def test_sync_follows_plan_and_keeps_tasks_without_plan(env):
     app, db, m = env
     add_task(db, 'prep', map_status='Проверка', **plan(подготовка=-2, проверка_нжя=5))
     add_task(db, 'future', map_status='Проверка', **plan(подготовка=4))
-    add_task(db, 'excel', map_status='Реализация')                     # дат этапов нет — статус из файла
+    add_task(db, 'excel', map_status='Реализация')
     add_task(db, 'cancel', map_status='Отмена', status='cancelled', **plan(подготовка=-2))
-    add_task(db, 'cancel_tr', map_status='Проверка', status='cancelled', **plan(оценка_тб=-2))
+    add_task(db, 'done', map_status='Завершено', status='done', **plan(подготовка=-30, реализация_возражения=5))
     ch = {x['id']: x['to'] for x in amap.sync_plan_statuses(db)}
     assert ch == {'prep': 'Подготовка', 'future': 'План'}
     assert row(db, 'excel')['map_status'] == 'Реализация'
-    assert (row(db, 'cancel')['map_status'], row(db, 'cancel_tr')['status']) == ('Отмена', 'cancelled')
-    assert amap.sync_plan_statuses(db) == []  # повторно ничего не меняется
+    assert row(db, 'cancel')['map_status'] == 'Отмена'
+    assert (row(db, 'done')['map_status'], row(db, 'done')['status']) == ('Завершено', 'done')  # после согласования финально
+    assert amap.sync_plan_statuses(db) == []
 
 
-def test_done_by_plan_then_dates_moved_back(env):
+def test_eval_by_plan_stays_active_then_dates_moved_back(env):
     app, db, m = env
-    add_task(db, 'x', map_status='Реализация', points='{"ББ": 4}',
-             map_project_json=json.dumps({'Квартал': 'Зима 2026'}, ensure_ascii=False),
-             **plan(реализация_возражения=-20, реализация_согласования=-10, запас=-4, оценка_тб=-1))
+    add_task(db, 'x', map_status='Реализация', **plan(реализация_согласования=-10, запас=-4, оценка_тб=-1))
     amap.sync_plan_statuses(db)
-    r = row(db, 'x')
-    assert (r['map_status'], r['status'], r['completed_at']) == ('Завершено', 'done', day(0))
-    # «по плану уже оценка, но застряли на реализации»: админ сдвигает этапы задним числом
+    assert (row(db, 'x')['map_status'], row(db, 'x')['status']) == ('Оценка ТБ', 'active')
     db.exec('UPDATE tasks SET "stage_запас_start"=?, "stage_оценка_тб_start"=? WHERE id=?', (day(20), day(30), 'x'))
-    out = amap.sync_plan_statuses(db)
-    assert out == [{'id': 'x', 'from': 'Завершено', 'to': 'Реализация', 'stage': 'реализация_согласования'}]
-    r = row(db, 'x')
-    assert (r['map_status'], r['status'], r['completed_at']) == ('Реализация', 'active', '')
-    assert amap.rating_rows(db)['x']['eligible'] is False
+    assert amap.sync_plan_statuses(db)[0]['to'] == 'Реализация'
 
 
-def test_rating_row_leaves_when_status_leaves_done(env):
-    app, db, m = env
-    for pos, n in enumerate(['№', 'Название проекта', 'Направление', 'Карман']):
-        db.exec('INSERT INTO rating_project_columns (pos, name) VALUES (?,?)', (pos, n))
-    db.exec('UPDATE rating_state SET version=1 WHERE id=1')  # таблица рейтинга уже заведена
-    add_task(db, 'x', map_status='Реализация', points='{"ББ": 4}', map_project_json=full_project(db),
-             **plan(реализация_согласования=-10, оценка_тб=-1))
-    amap.sync_plan_statuses(db)
-    m.sync_tasks(db)
-    assert amap.rating_rows(db)['x']['eligible'], amap.rating_rows(db)['x']
-    assert db.query_one('SELECT COUNT(*) n FROM rating_task_links WHERE task_id=?', ('x',))['n'] == 1
-    db.exec('UPDATE tasks SET "stage_оценка_тб_start"=? WHERE id=?', (day(15), 'x'))
-    amap.sync_plan_statuses(db)
-    m.sync_tasks(db)
-    assert db.query_one('SELECT COUNT(*) n FROM rating_task_links WHERE task_id=?', ('x',))['n'] == 0
-
-
-def test_notify_admins_when_done_without_points(env):
+def test_notify_admins_when_eval_without_points(env):
     app, db, m = env
     sa = db.user_create('sa', hash_kody('x'), 'superadmin', 'SA', '')
     us = db.user_create('us', hash_kody('x'), 'user', 'U', '')
@@ -193,60 +176,94 @@ def test_notify_admins_when_done_without_points(env):
     amap.sync_plan_statuses(db)
     to = {r['to_user_id'] for r in db.query("SELECT to_user_id FROM notifications WHERE kind='rating_eval' AND task_id='x'")}
     assert to == {1, sa} and us not in to
-    amap.sync_plan_statuses(db)  # статус не менялся — повторного уведомления нет
+    amap.sync_plan_statuses(db)
     assert db.query_one("SELECT COUNT(*) n FROM notifications WHERE kind='rating_eval'")['n'] == 2
 
 
-def test_no_notice_when_points_present(env):
+def test_approval_completes_eval_task(env):
     app, db, m = env
-    db.user_create('sa', hash_kody('x'), 'superadmin', 'SA', '')
-    add_task(db, 'x', map_status='Реализация', points='{"ББ": 3}', map_project_json=full_project(db), **plan(оценка_тб=-1))
-    add_task(db, 'y', map_status='Реализация', points='{"ББ": 3}', **plan(оценка_тб=-1))  # поля строки не заполнены
-    amap.sync_plan_statuses(db)
-    assert row(db, 'x')['map_status'] == row(db, 'y')['map_status'] == 'Завершено'
-    got = {r['task_id'] for r in db.query("SELECT task_id FROM notifications WHERE kind='rating_eval'")}
-    assert got == {'y'}
+    for pos, n in enumerate(['№', 'Название проекта']):
+        db.exec('INSERT INTO rating_project_columns (pos, name) VALUES (?,?)', (pos, n))
+    add_task(db, 'x', map_status='Оценка ТБ')
+    add_task(db, 'y', map_status='Реализация')
+    db.exec('INSERT INTO rating_task_links (task_id, row_pos, created) VALUES (?,?,1)', ('y', 7))
+    with db.transaction() as tx:
+        assert amap.complete_after_approval(tx, 5, {'1': 'Проверка x'}) == ['x']
+        assert amap.complete_after_approval(tx, 7, {'1': 'другое'}) == []   # не в «Оценка ТБ» — не завершается
+    r = db.query_one('SELECT status, map_status, completed_at FROM tasks WHERE id=?', ('x',))
+    assert (r['map_status'], r['status'], r['completed_at']) == ('Завершено', 'done', amap.samara_today().isoformat())
+    assert db.query_one('SELECT row_pos FROM rating_task_links WHERE task_id=?', ('x',))['row_pos'] == 5
 
 
-# ---------- API ----------
-def test_state_gives_plan_and_recomputes(env):
+# ---------- нагрузка без дат этапов ----------
+def test_load_stages_from_map_without_plan():
+    t = {'id': 'v', 'deadline': day(60), 'map_status': 'Проверка', 'map_plan_end': day(20), 'task_kind': 'audit', 'status': 'active'}
+    st = amap.load_stages(t)
+    assert len(st) == 1 and st[0]['start'] == day(0) and st[0]['end'] == day(20) and st[0]['weight'] == 1.0
+    st = amap.load_stages(dict(t, map_plan_end='30 ноя'))
+    assert st[0]['end'] == day(60)                    # даты в карте нет — до срока проверки
+    assert amap.load_stages(dict(t, map_status='Оценка ТБ'))[0]['start'] == ''   # оценка нагрузки не даёт
+
+
+# ---------- API: ручная смена статуса правит план ----------
+def stages_of(db, tid):
+    r = db.query_one('SELECT * FROM tasks WHERE id=?', (tid,))
+    return {k: r['stage_%s_start' % k] or '' for k in TASK_STAGE_ORDER}, r['deadline']
+
+
+def test_state_gives_plan_and_map_end(env):
     app, db, m = env
-    add_task(db, 'x', map_status='Проверка', **plan(подготовка=-10, ос_проф=-1))
+    add_task(db, 'x', map_status='Проверка', **plan(подготовка=-10, ос_проф=-1, оценка_тб=10))
     add_task(db, 'y', map_status='Проверка')
+    db.exec('UPDATE tasks SET map_plan_end=? WHERE id=?', (day(5), 'y'))
     d = as_user(app, 1).get('/api/tracker/state').get_json()
     t = {x['id']: x for x in d['tasks']}
-    assert t['x']['map_status'] == 'Реализация'
-    assert t['x']['plan'] == {'status': 'Реализация', 'stage': 'ос_проф', 'stage_label': 'ОС проф.'}
-    assert t['y']['plan'] is None and t['y']['map_status'] == 'Проверка'
+    assert t['x']['map_status'] == 'Реализация' and t['x']['map_end'] == day(9)
+    assert t['y']['plan'] is None and t['y']['map_end'] == day(5)
     assert d['map_statuses'] == list(amap.STATUS_LIST)
 
 
-def test_manual_status_only_cancel_for_planned(env):
+def test_manual_forward_status_rewrites_stages(env):
     app, db, m = env
-    add_task(db, 'x', map_status='Подготовка', **plan(подготовка=-3, проверка_нжя=10))
+    add_task(db, 'x', map_status='Проверка', **plan(подготовка=-20, проверка_нжя=-10, проверка_соглЦА=3, ос_проф=10, оценка_тб=20))
     c = as_user(app, 1)
-    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Проверка'})
-    assert r.status_code == 400 and 'по плану' in r.get_json()['error'] and r.get_json()['plan']['status'] == 'Подготовка'
-    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Отмена'})
-    assert r.status_code == 200 and (row(db, 'x')['map_status'], row(db, 'x')['status']) == ('Отмена', 'cancelled')
-    amap.sync_plan_statuses(db)
-    assert row(db, 'x')['map_status'] == 'Отмена'      # отмена важнее плана
-    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Подготовка'})  # снять отмену = вернуть план
-    assert r.status_code == 200 and (row(db, 'x')['map_status'], row(db, 'x')['status']) == ('Подготовка', 'active')
-
-
-def test_manual_done_without_points_not_blocked(env):
-    app, db, m = env
-    add_task(db, 'x', map_status='Реализация')  # без плана — статус ручной
-    r = post(as_user(app, 1), '/api/tracker/map/task', {'id': 'x', 'map_status': 'Завершено'})
+    before = stages_of(db, 'x')
+    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Реализация', 'dry_run': True})
+    assert r.status_code == 200 and r.get_json()['dry_run'] and stages_of(db, 'x') == before   # предпросмотр не пишет
+    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Реализация'})
     assert r.status_code == 200, r.get_json()
-    assert (row(db, 'x')['map_status'], row(db, 'x')['status']) == ('Завершено', 'done')
-    # автор правки — admin 1 — уведомление себе не получает; других админов нет
-    assert db.query_one("SELECT COUNT(*) n FROM notifications WHERE kind='rating_eval'")['n'] == 0
-    sa = db.user_create('sa', hash_kody('x'), 'superadmin', 'SA', '')
-    add_task(db, 'y', map_status='Реализация')
-    assert post(as_user(app, 1), '/api/tracker/map/task', {'id': 'y', 'map_status': 'Завершено'}).status_code == 200
-    assert [r['to_user_id'] for r in db.query("SELECT to_user_id FROM notifications WHERE kind='rating_eval'")] == [sa]
+    st, dl = stages_of(db, 'x')
+    assert st['проверка_соглЦА'] == day(0) and st['ос_проф'] == day(0)   # соглЦА — 0 дней на стыке
+    assert row(db, 'x')['map_status'] == 'Реализация' and dl == day(60)
+    assert amap.sync_plan_statuses(db) == []
+
+
+def test_extension_needs_reason_and_is_recorded(env):
+    app, db, m = env
+    add_task(db, 'x', map_status='Реализация', **plan(ос_проф=-30, реализация_согласования=-20, запас=-10, оценка_тб=-5))
+    c = as_user(app, 1)
+    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Реализация', 'plan_end': day(10)})
+    assert r.status_code == 400 and r.get_json()['need_reason']
+    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Реализация', 'plan_end': day(10), 'reason': 'ТБ не прислал возражения'})
+    assert r.status_code == 200, r.get_json()
+    st, dl = stages_of(db, 'x')
+    assert st['запас'] == day(11) and row(db, 'x')['map_status'] == 'Реализация'
+    e = db.query_one('SELECT * FROM task_extensions WHERE task_id=?', ('x',))
+    assert e['comment'] == 'ТБ не прислал возражения' and e['new_deadline'] == dl and e['prev_deadline'] == day(60)
+    assert e['days_added'] == (amap._pdate(dl) - amap._pdate(day(60))).days > 0
+
+
+def test_manual_done_rejected_cancel_allowed(env):
+    app, db, m = env
+    add_task(db, 'x', map_status='Реализация')
+    c = as_user(app, 1)
+    r = post(c, '/api/tracker/map/task', {'id': 'x', 'map_status': 'Завершено'})
+    assert r.status_code == 400 and 'автоматически' in r.get_json()['error']
+    add_task(db, 'y', map_status='Подготовка', **plan(подготовка=-3, проверка_нжя=10))
+    r = post(c, '/api/tracker/map/task', {'id': 'y', 'map_status': 'Отмена'})
+    assert r.status_code == 200 and (row(db, 'y')['map_status'], row(db, 'y')['status']) == ('Отмена', 'cancelled')
+    amap.sync_plan_statuses(db)
+    assert row(db, 'y')['map_status'] == 'Отмена'
 
 
 def test_removed_statuses_rejected(env):
