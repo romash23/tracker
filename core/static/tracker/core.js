@@ -1111,16 +1111,11 @@ var KP_COLS = [
               : '<span class="task-card-badge status-' + escapeHtml(sv) + '" title="«Статус АП» не задан, показан статус трекера">' + escapeHtml(KP_ST[sv] || sv) + '</span>';
           return '<td class="kp-mapst-td">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП»">' + inner + '</button>' : inner) + '</td>';
       } },
-    /* бэклог п.2: «Срок» -> «Дедлайн» (дат начала проверок нет); ↻N — сколько раз продлевали, в подсказке причины */
-    { id: 'term', label: 'Дедлайн',
-      vals: function(t) { return t.deadline ? [kpFmtD(t.deadline)] : []; },
-      sort: function(t) { return kpStrKey(t.deadline); },
-      cell: function(t) { return '<td class="kp-term' + (t.overdue ? ' tsk-row-overdue' : '') + '">' + (t.deadline ? escapeHtml(kpFmtD(t.deadline)) : kpMuted()) + kpExtBadge(t) + '</td>'; } },
-    { id: 'planend', label: 'Оконч. этапа', wrap: true,
-      vals: function(t) { var e = kpMapEnd(t), p = e ? kpFmtD(e) : kpFlat(t.map_plan_end); return p ? [p] : []; },
-      sort: function(t) { return kpStrKey(kpMapEnd(t) || t.map_plan_end); },
+    { id: 'planend', label: 'Дата планируемого завершения', wrap: true,
+      vals: function(t) { var e = kpMapEnd(t), p = e ? kpFmtD(e) : ''; return p ? [p] : []; },
+      sort: function(t) { return kpStrKey(kpMapEnd(t)); },
       cell: function(t) {
-          var e = kpMapEnd(t), txt = e ? kpFmtD(e) : String(t.map_plan_end || '').trim(), od = kpOverdue(t), ed = hasPerm('action.task.edit');
+          var e = kpMapEnd(t), txt = e ? kpFmtD(e) : '', od = kpOverdue(t), ed = hasPerm('action.task.edit');
           var inner = txt ? '<span class="kp-end' + (od ? ' kp-overdue' : '') + '" title="' + escapeHtml(od ? 'Этап должен был закончиться ' + txt + ', а статус не обновлён' : 'Окончание текущего этапа') + '">' + escapeHtml(txt) + '</span>' : kpMuted();
           return '<td class="kp-planend' + (od ? ' kp-planend-od' : '') + '">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП» и дату окончания этапа">' + inner + '</button>' : inner) + '</td>';
       } },
@@ -1164,7 +1159,7 @@ var KP_COLS = [
       cell: function(t) { var f = String(t.final_doc_no || '').trim(); return '<td class="kp-fdoc">' + (f ? kpCut(t, 'fdoc', f, { chars: 24 }) : kpMuted()) + '</td>'; } }
 ];
 /* короткие подписи в шапке (в «☰ Колонки» и меню столбца — полные): узкий столбец без переносов посреди слова */
-var KP_HYPH = { lead: 'Рук. ТБ', days: 'До конца этапа', planend: 'Оконч. этапа', comment: 'Коммент.', fdoc: 'Итог. док.' };
+var KP_HYPH = { lead: 'Рук. ТБ', days: 'До конца этапа', planend: 'Дата планируемого завершения', comment: 'Коммент.', fdoc: 'Итог. док.' };
 function kpAllCols() {
     var isAdm = !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
     return KP_COLS.filter(function(c) { return !c.admin || isAdm; });
@@ -1459,7 +1454,7 @@ function kpRenderTools(isList) {
             + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadBtn" aria-pressed="false" title="Показать столбцы банков с «Загрузкой ТБ» (правка прямо в ячейке, как в Excel)">⚖ Нагрузка ТБ</button>'
             + '<button type="button" class="kp-tbtn kp-list-only" id="kpLoadEditBtn" hidden>Корректировать нагрузку</button>'
             + '<button type="button" class="kp-tbtn" id="kpLoadSaveBtn" hidden>Сохранить</button><button type="button" class="kp-tbtn" id="kpLoadCancelBtn" hidden>Отмена</button><span id="kpLoadDraftCount" hidden></span>'
-            + '<input type="search" id="kpMapSearch" placeholder="Поиск по карте" aria-label="Поиск по карте"><select id="kpMapSort" aria-label="Сортировка карты"><option value="deadline_asc">Дедлайн ↑</option><option value="deadline_desc">Дедлайн ↓</option><option value="name_asc">Название А–Я</option><option value="name_desc">Название Я–А</option><option value="status">Статус</option><option value="direction_asc">Направление А–Я</option><option value="direction_desc">Направление Я–А</option><option value="pocket_asc">Карман А–Я</option><option value="pocket_desc">Карман Я–А</option></select>'
+            + '<input type="search" id="kpMapSearch" placeholder="Поиск по карте" aria-label="Поиск по карте"><select id="kpMapSort" aria-label="Сортировка карты"><option value="deadline_asc">Окончание этапа ↑</option><option value="deadline_desc">Окончание этапа ↓</option><option value="name_asc">Название А–Я</option><option value="name_desc">Название Я–А</option><option value="status">Статус</option><option value="direction_asc">Направление А–Я</option><option value="direction_desc">Направление Я–А</option><option value="pocket_asc">Карман А–Я</option><option value="pocket_desc">Карман Я–А</option></select>'
             + '<span class="btn-seg kp-dir-seg" id="kpDirSeg" role="group" aria-label="Направление проверок">'
             + '<button type="button" class="btn-seg-btn" data-dir="all">Всего ОАМ</button>'
             + '<button type="button" class="btn-seg-btn" data-dir="corp">Корпоративное</button>'
@@ -1817,7 +1812,10 @@ var KP_MS_KEY = { 'план': 'plan', 'подготовка': 'prep', 'пров�
     'оценка тб': 'eval', 'оценка': 'eval',
     'завершено': 'done', 'завершена': 'done', 'завершен': 'done', 'отмена': 'cancel', 'отменено': 'cancel', 'отменена': 'cancel' };
 /* v1.25: «Окончание этапа» в карте = конец текущего этапа плана (сервер: map_end), без плана — дата из карты или срок */
-function kpMapEnd(t) { return String((t && t.map_end) || '').slice(0, 10); }
+function kpMapEnd(t) {
+    if (Object.prototype.hasOwnProperty.call(t, 'map_end')) return t.map_end || '';
+    return ''; // server map_end is authoritative
+}
 function kpFmtD(iso) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '')); return m ? m[3] + '.' + m[2] + '.' + m[1] : String(iso || ''); }
 function kpOverdue(t) {
     var e = kpMapEnd(t);
@@ -1979,9 +1977,9 @@ function kpOpenEditor(btn) {
         var preview = function() {
             var my = ++seq, pv = el.querySelector('#kpEdPrev'), rr = el.querySelector('#kpEdReasonRow'), en = el.querySelector('#kpEdEnd');
             en.disabled = isCancel(sel);
-            if (!pl || isCancel(sel)) { pv.innerHTML = ''; rr.hidden = true; need = false; return; }
+            if (isCancel(sel)) { pv.innerHTML = ''; rr.hidden = true; need = false; return; }
             var b = { id: t.id, map_status: sel, dry_run: true };
-            if (endTouched && en.value) b.plan_end = en.value;
+            if (endTouched) b.plan_end = en.value;
             pv.innerHTML = '<span class="kp-muted">Считаю изменения плана…</span>';
             apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), label: 'Предпросмотр' })
                 .then(function(r) {
@@ -2005,13 +2003,13 @@ function kpOpenEditor(btn) {
         var saveSt = function() {
             var en = el.querySelector('#kpEdEnd'), rs = el.querySelector('#kpEdReason'), msg = el.querySelector('.kp-ed-msg');
             var b = { map_status: sel };
-            if (!isCancel(sel) && endTouched && en.value) b.plan_end = en.value;
+            if (!isCancel(sel) && endTouched) b.plan_end = en.value;
             if (need) {
                 var why = rs.value.trim();
                 if (!why) { msg.textContent = '❌ Укажите причину переноса срока'; msg.className = 'kp-ed-msg err'; rs.focus(); return; }
                 b.reason = why;
             }
-            if (sel === cur && !b.plan_end) { kpEdClose(); return; }
+            if (sel === cur && !Object.prototype.hasOwnProperty.call(b, 'plan_end')) { kpEdClose(); return; }
             kpEdSave(t, b, el);
         };
         el.addEventListener('click', function(e) {
@@ -2736,8 +2734,8 @@ function renderTasksFull() {
     }
     tasks.sort(function(a, b) {
         switch (sort) {
-            case 'deadline_asc':  return (a.deadline || '9999').localeCompare(b.deadline || '9999');
-            case 'deadline_desc': return (b.deadline || '').localeCompare(a.deadline || '');
+            case 'deadline_asc':  return (kpMapEnd(a) || '9999').localeCompare(kpMapEnd(b) || '9999');
+            case 'deadline_desc': return (kpMapEnd(b) || '').localeCompare(kpMapEnd(a) || '');
             case 'created_desc':  return (b.created_at || '').localeCompare(a.created_at || '');
             case 'created_asc':   return (a.created_at || '').localeCompare(b.created_at || '');
             case 'name_asc':      return (a.name || '').toLowerCase().localeCompare((b.name || '').toLowerCase());
@@ -4368,6 +4366,8 @@ var TASK_STAGE_COLORS = {
     'реализация_согласования':'#e59866','запас':'#af7ac5','оценка_тб':(window.uiC||String)('#ec7063','#f0625f')
 };
 var _taskStagesDraft = {};
+var _taskStageEndsDraft = {};
+var _taskStageEnabledDraft = {};
 
 function _stageDayShift(ds, delta) {
     if (!ds) return '';
@@ -4379,15 +4379,13 @@ function _stageDayShift(ds, delta) {
     return d.getFullYear() + '-' + mm + '-' + dd;
 }
 function _stageEnd(idx) {
-    var startKey = TASK_STAGE_ORDER[idx];
-    if (!_taskStagesDraft[startKey]) return '';
+    var k = TASK_STAGE_ORDER[idx];
+    if (Object.prototype.hasOwnProperty.call(_taskStageEndsDraft, k)) return _taskStageEndsDraft[k] || '';
+    if (!_taskStagesDraft[k]) return '';
     for (var j = idx + 1; j < TASK_STAGE_ORDER.length; j++) {
-        if (_taskStagesDraft[TASK_STAGE_ORDER[j]]) {
-            return _stageDayShift(_taskStagesDraft[TASK_STAGE_ORDER[j]], -1);
-        }
+        if (_taskStagesDraft[TASK_STAGE_ORDER[j]]) return _stageDayShift(_taskStagesDraft[TASK_STAGE_ORDER[j]], -1);
     }
-    var dl = $('task_deadline') ? $('task_deadline').value.trim() : '';
-    return dl || '';
+    return '';
 }
 function _fillPocketOptions() {
     var sel = $('task_pocket');
@@ -4433,8 +4431,7 @@ function _stageMaxStart(idx) {
             return _taskStagesDraft[TASK_STAGE_ORDER[j]];  // v1.25: 0 дней — начало = начало следующего
         }
     }
-    var dl = $('task_deadline') ? $('task_deadline').value.trim() : '';
-    return dl || '';
+    return '';
 }
 // Проверка пересечений/нарушения порядка по текущему черновику.
 // Возвращает массив индексов конфликтных этапов (пусто = всё ок).
@@ -4469,7 +4466,7 @@ function renderTaskStages() {
         var minAttr = minS ? ' min="' + minS + '"' : '';
         var maxAttr = maxS ? ' max="' + maxS + '"' : '';
         var rowCls = 'task-stage-row' + (conflicts[idx] ? ' task-stage-conflict' : '');
-        var checked = (start !== '' || (idx===1 && !start && !_taskStagesDraft[key])) ? ' checked' : ''; // default проверка_нжя
+        var checked = (_taskStageEnabledDraft[key] != null ? _taskStageEnabledDraft[key] : !!(start || end)) ? ' checked' : ''; // default проверка_нжя
         html += '<div class="' + rowCls + '">';
         html +=   '<label class="task-stage-check"><input type="checkbox" class="task-stage-active" data-stage="' + key + '"' + checked + '></label>';
         html +=   '<span class="task-stage-chip" style="background:' + col + '"></span>';
@@ -4477,7 +4474,7 @@ function renderTaskStages() {
         html +=   '<label class="task-stage-f">\u043d\u0430\u0447. <input type="date" class="task-stage-start" data-stage="' + key + '" data-stage-idx="' + idx + '" value="' + start + '"' + minAttr + maxAttr + '></label>';
         var endMin = start ? ' min="' + _stageDayShift(start, -1) + '"' : '';
         var endMax = '';
-        html +=   '<label class="task-stage-f">\u043a\u043e\u043d. <input type="date" class="task-stage-end" data-stage-idx="' + idx + '" value="' + end + '"' + (isLast ? ' disabled' : endMin + endMax) + '></label>';
+        html +=   '<label class="task-stage-f">\u043a\u043e\u043d. <input type="date" class="task-stage-end" data-stage-idx="' + idx + '" value="' + end + '"' + (endMin + endMax) + '></label>';
         if (start && end && end < start) html += '<span class="task-stage-zero" title="Этап длительностью 0 дней: на нагрузку не влияет">0 дн.</span>';
         html += '</div>';
     });
@@ -4487,11 +4484,12 @@ function renderTaskStages() {
         if (!cb.checked) row.classList.add('task-stage-disabled');
         cb.addEventListener('change', function() {
             var key = this.getAttribute('data-stage');
+            _taskStageEnabledDraft[key] = this.checked;
             if (this.checked) {
                 // Инициализация при включении (базовая заглушка, чтобы появился start, если пусто)
-                _taskStagesDraft[key] = $('task_start_date') ? $('task_start_date').value || todayISO() : todayISO();
+                _taskStageEndsDraft[key] = _taskStageEndsDraft[key] || ''; // dates stay explicit
             } else {
-                _taskStagesDraft[key] = ''; // отключаем этап = нет старта
+                _taskStagesDraft[key] = ''; _taskStageEndsDraft[key] = ''; // отключаем этап = нет старта
             }
             renderTaskStages();
         });
@@ -4514,17 +4512,7 @@ function renderTaskStages() {
     box.querySelectorAll('.task-stage-end').forEach(function(inp){
         inp.addEventListener('change', function(){
             var idx = parseInt(this.getAttribute('data-stage-idx'), 10);
-            var nextKey = TASK_STAGE_ORDER[idx+1];
-            if (!nextKey) return;
-            // правка конца = начало следующего этапа (конец + 1 день), с клипом
-            var ns = this.value ? _stageDayShift(this.value, 1) : '';
-            if (ns) {
-                var hi = _stageMaxStart(idx+1);
-                var lo = _stageMinStart(idx+1);
-                if (hi && ns > hi) ns = hi;
-                if (lo && ns < lo) ns = lo;
-            }
-            _taskStagesDraft[nextKey] = ns;
+            _taskStageEndsDraft[TASK_STAGE_ORDER[idx]] = this.value || '';
             renderTaskStages();
         });
     });
@@ -4557,13 +4545,13 @@ window.trkChangedDates = function(orig, next) {
     if (orig.stages && !Array.isArray(orig.stages)) os = orig.stages;
     var ns = next.stages || {};
     if (Array.isArray(ns)) { var o2 = {}; ns.forEach(function(x) { if (x && x.key) o2[x.key] = x.start || ''; }); ns = o2; }
-    Object.keys(Object.assign({}, os, ns)).forEach(function(k) { cmp(os[k], ns[k]); });
+    Object.keys(Object.assign({}, os, ns)).forEach(function(k) { var n=ns[k], oe=(orig.stages||[]).find(function(st){return st.key===k;}); cmp(os[k], n && typeof n === 'object' ? n.start : n); if(n && typeof n==='object') cmp(oe ? oe.end : orig['stage_'+k+'_end'], n.end); });
     var op = JSON.stringify(_trkTaskPeriods(orig)), np = JSON.stringify(next.periods || []);
     if (next.periods && op !== np) {
         _trkTaskPeriods(orig).concat(next.periods).forEach(function(p) { out.push(p.start); out.push(p.end); });
     }
     if (!orig.id) {  // новая задача: любые даты в прошлом
-        out = [next.start_date, next.deadline].concat(Object.keys(ns).map(function(k) { return ns[k]; }));
+        out = [next.start_date, next.deadline]; Object.keys(ns).forEach(function(k){var n=ns[k];out.push(n && typeof n==='object' ? n.start : n);if(n && typeof n==='object')out.push(n.end);});
         (next.periods || []).forEach(function(p) { out.push(p.start); });
     }
     return out;
@@ -4723,14 +4711,18 @@ function openTaskModal(task, forceKind) {
     var _pkSel = $('task_pocket'); if (_pkSel) _pkSel.setAttribute('data-cur', (task && task.pocket) || '');
     _fillPocketOptions();
     _taskStagesDraft = {};
+    _taskStageEndsDraft = {};
+    _taskStageEnabledDraft = {};
     if (task && Array.isArray(task.stages)) {
         task.stages.forEach(function(s){
-            if (s && s.key) _taskStagesDraft[s.key] = s.start || '';
+            if (s && s.key) { _taskStagesDraft[s.key] = s.start || ''; _taskStageEndsDraft[s.key] = s.end || ''; _taskStageEnabledDraft[s.key] = !!(s.start || s.end); }
         });
     } else if (task) {
         TASK_STAGE_ORDER.forEach(function(k){
             var v = task['stage_' + k + '_start'];
             if (v) _taskStagesDraft[k] = v;
+            var e = task['stage_' + k + '_end'];
+            if (e != null) _taskStageEndsDraft[k] = e;
         });
     }
     renderTaskStages();
@@ -5204,7 +5196,7 @@ function saveTask() {
         pocket: $('task_pocket') ? $('task_pocket').value.trim() : '',
         curator: _curator,
         department_shares: window.__taskDepSharesDraft || {},
-        stages: (function(){ var o = {}; TASK_STAGE_ORDER.forEach(function(k){ o[k] = _taskStagesDraft[k] || ''; }); return o; })(),
+        stages: (function(){ var o = {}; TASK_STAGE_ORDER.forEach(function(k, i){ o[k] = {start: _taskStagesDraft[k] || '', end: _stageEnd(i)}; }); return o; })(),
     };
     if (_isOther) {
         var _pcs = _collectTaskPeriods().periods;

@@ -221,7 +221,7 @@ def test_map_task_rejects_score_writes_atomically(db, banks, client):
 
 
 def test_task_without_end_has_no_load_anywhere(db, banks, client):
-    db.exec("UPDATE tasks SET map_plan_end='tbt', deadline='' WHERE id='u_parts'")
+    db.exec("UPDATE tasks SET map_plan_end='tbt', deadline='', stage_подготовка_end='' WHERE id='u_parts'")
     t = db.query_one("SELECT * FROM tasks WHERE id='u_parts'")
     assert not [s for s in amap.load_stages(t, TODAY.isoformat()) if s.get('start')]
     for load in (amap.map_load(db, TODAY), amap.live_load(db, TODAY)):

@@ -367,8 +367,8 @@ def test_api_rollback_mid_batch(db, task, client):
 # ---- Текущая нагрузка ТБ из «Карты проверок» (map_load): балл × коэффициент «Статуса АП» ----
 def _map_task(db, tid, status, scores, lead='', deadline='2099-12-31'):
     # v1.26: этап из карты действует с сегодня до «Окончания этапа» (здесь — срок); без даты окончания нагрузки нет
-    db.exec("INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline) "
-            "VALUES (?,?,?,?,?,?,?,?,?)", (tid, tid, 'active', status, json.dumps(scores, ensure_ascii=False), '', lead, '2026-12-17', deadline))
+    db.exec("INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline,map_plan_end) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)", (tid, tid, 'active', status, json.dumps(scores, ensure_ascii=False), '', lead, '2026-12-17', deadline, deadline))
 
 
 def test_map_load_excel_formula(db):

@@ -93,8 +93,8 @@ for tid, name, status, map_status, scores in [
     (CLOSED[1], 'Batch acceptance cancelled stale audit', 'cancelled', 'Проверка', {'ББ': 4}),
     (CLOSED[2], 'Batch acceptance map completed audit', 'active', 'Завершено', {'ВВБ': 5}),
 ]:
-    db.exec('INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline) VALUES (?,?,?,?,?,?,?,?,?)',
-            (tid, name, status, map_status, json.dumps(scores, ensure_ascii=False), '', 'МБ', '2026-12-17', NEAR))
+    db.exec('INSERT INTO tasks(id,name,status,task_kind,map_status,map_scores_json,lead_department,map_lead_tb,created_at,map_plan_end) VALUES (?,?,?,?,?,?,?,?,?,?)',
+            (tid, name, status, 'audit', map_status, json.dumps(scores, ensure_ascii=False), '', 'МБ', '2026-12-17', NEAR))
 res['fixtures'] = {'active': [TID, SECOND], 'closed': CLOSED}
 res['requests'] = []
 res['responses'] = []
@@ -313,7 +313,7 @@ async def main():
         async def zero_delete():
             await begin(); before=snapshot(); n=writes()
             await edit('МБ','0')
-            await pg.locator(cell('ПБ',SECOND)).click(); await pg.keyboard.press('Delete')
+            await pg.locator(cell('ПБ',SECOND)).dblclick(); await pg.locator(cell('ПБ',SECOND)+' .kp-ld-inp').press('Delete'); await pg.locator(cell('ПБ',SECOND)+' .kp-ld-inp').press('Enter')
             # v1.26: 0/Delete = ручная правка «нагрузка 0 на текущий этап»; банк остаётся участником,
             # черновик показывает 0 (kp-ld-zero + kp-ld-man) — так же, как ячейка после сохранения
             zt = [(await pg.locator(c).inner_text()).replace('👑', '').strip() for c in (cell('МБ'), cell('ПБ', SECOND))]
@@ -347,13 +347,12 @@ async def main():
             ck('header_filter_specific_value', await pg.locator('.kp-row').count()==1 and await pg.locator(f'.kp-row[data-id="{TID}"]').count()==1)
             await pg.click('#kpResetBtn'); await isolated()
             # бэклог п.2: поиск в фильтре столбца как в Excel — «Готово» оставляет только найденное, без ручного «Снять все»
-            ck('header_planend_label', any(h['id']=='planend' and 'Оконч. этапа' in h['text'] for h in headers), headers)
-            ck('header_deadline_label', any(h['id']=='term' and 'Дедлайн' in h['text'] for h in headers)
-               and not any('Срок' in h['text'] for h in headers), headers)
+            ck('header_planend_label', any(h['id']=='planend' and 'Дата планируемого завершения' in h['text'] for h in headers), headers)
+            ck('header_deadline_absent', not any(h['id']=='term' or 'Дедлайн' in h['text'] for h in headers), headers)
             ck('header_days_left_label', any(h['id']=='days' and 'До конца этапа' in h['text'] for h in headers)
                and not any('Длит' in h['text'] for h in headers), headers)
             srt=await pg.locator('#kpMapSort option[value="deadline_asc"]').text_content()
-            ck('sort_deadline_label', 'Дедлайн' in (srt or ''), srt)
+            ck('sort_stage_end_label', 'Окончание этапа' in (srt or '') and 'Дедлайн' not in (srt or ''), srt)
             async def rows(): return sorted(await pg.locator('.kp-row').evaluate_all('(es)=>es.map(e=>e.dataset.id)'))
             async def open_name():
                 await header.click(); await pg.wait_for_selector('#kpPop:not([hidden])')
@@ -404,8 +403,8 @@ async def main():
             palette_ids = ['browser_palette_lead', 'browser_palette_part']
             for tid, lead, value in zip(palette_ids, api['banks'][:2], (2, 3)):
                 fixture_scores = {b['abbr']: value for b in api['banks']}
-                db.exec('INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline) VALUES (?,?,?,?,?,?,?,?,?)',
-                        (tid, 'Palette acceptance ' + tid, 'active', 'Проверка',
+                db.exec('INSERT INTO tasks(id,name,status,task_kind,map_status,map_scores_json,lead_department,map_lead_tb,created_at,map_plan_end) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                        (tid, 'Palette acceptance ' + tid, 'active', 'audit', 'Проверка',
                          json.dumps(fixture_scores, ensure_ascii=False), lead['id'], lead['abbr'], '2026-12-17', NEAR))
             fixture_totals = amap.map_load(db)['totals']
             palette_expected = {}

@@ -8,7 +8,8 @@
 3. The status editor offers every status except «Завершено» («Отмена» from the UI cancels the task). A status change
    edits the plan: forward — the first stage of the chosen status starts today, the skipped stages become 0 days;
    back — the last stage of the chosen status is extended, the next stages move after it. The editor previews the
-   changes (dry_run); moving the deadline requires a reason and is written to task_extensions.
+   changes (dry_run); extending a stage requires a reason and is written to task_extensions.
+   Explicit stage ends persist independently; the baseline deadline never moves.
 4. «Оконч. этапа» = end of the current stage (the date cell opens the same editor); an overdue date is red.
 5. Bell: no «Сбросить всем» button, the notification date is DD.MM.YYYY HH:MM.
 MAP_CORE=<dir> runs the same checks against another core tree (negative control on the old commit).
@@ -46,7 +47,7 @@ PLANS={'plan':{'подготовка':5,'проверка_нжя':20},'prep':{'�
  'back':{'реализация_согласования':-10,'запас':-4,'оценка_тб':-1},           # сдвиг назад в «Реализацию» из окна статуса
  'cancel':{'подготовка':-3,'проверка_нжя':10},
  'fwd':{'подготовка':-20,'проверка_нжя':-5,'проверка_соглЦА':3,'ос_проф':12,'реализация_возражения':20},  # вперёд
- 'ext':{'ос_проф':-5,'реализация_возражения':-1,'реализация_согласования':10}}  # перенос даты -> срок и причина
+ 'ext':{'ос_проф':-5,'реализация_возражения':-1,'реализация_согласования':10}}  # продление этапа -> причина, baseline неизменен
 EXPECT={'plan':'План','prep':'Подготовка','check':'Проверка','real':'Реализация','eval':'Оценка','back':'Оценка',
         'cancel':'Подготовка','fwd':'Проверка','ext':'Реализация'}
 REASON_EXT='Тест v1.25: перенос по просьбе ТБ';REASON_BACK='Тест v1.25: застряли на реализации'
@@ -62,6 +63,11 @@ def setup():
  with sqlite3.connect(source.as_uri()+'?mode=ro',uri=True) as src,sqlite3.connect(C/'test.db') as dst:src.backup(dst)
  with sqlite3.connect(C/'test.db') as d:  # planned stages for six real active audits, one more keeps its file status
   d.row_factory=sqlite3.Row
+  # Legacy source databases get stage ends only at runtime. Reset only existing columns
+  # in the disposable copy: NULL preserves legacy inference, '' would explicitly clear ends.
+  cols={r['name'] for r in d.execute('PRAGMA table_info(tasks)')}
+  end_cols=sorted(c for c in cols if c.startswith('stage_') and c.endswith('_end'))
+  start_cols=sorted(c for c in cols if c.startswith('stage_') and c.endswith('_start'))
   # SQLite LOWER() меняет только ASCII, поэтому кириллический статус сравниваем в Python
   rows=[r for r in d.execute("SELECT id,name,map_status FROM tasks WHERE status='active' AND COALESCE(task_kind,'audit')<>'other' "
                  "AND TRIM(COALESCE(name,''))<>'' ORDER BY id").fetchall()
@@ -75,9 +81,14 @@ def setup():
   assert uniq(rows[0]) and uniq(rows[1]),[r['name'] for r in rows[:2]]
   for k,r in zip(order,rows):
    pl=PLANS[k];T[k]={'id':r['id'],'name':r['name']}
+   reset=[ '"%s"=NULL'%c for c in start_cols+end_cols ]
+   if 'map_plan_end' in cols:reset.append("map_plan_end=''")
+   if reset:d.execute('UPDATE tasks SET '+', '.join(reset)+' WHERE id=?',(r['id'],))
    d.execute('UPDATE tasks SET '+', '.join('"stage_%s_start"=?'%s for s in pl)+', map_points_json=?, deadline=? WHERE id=?',
              [day(v) for v in pl.values()]+['',day(60),r['id']])
   r=rows[n]  # без дат этапов: статус из файла, дата окончания этапа из карты прошла -> просрочка
+  reset=['"%s"=NULL'%c for c in start_cols+end_cols]
+  if reset:d.execute('UPDATE tasks SET '+', '.join(reset)+' WHERE id=?',(r['id'],))
   d.execute('UPDATE tasks SET map_plan_end=? WHERE id=?',(fmt(day(-3)),r['id']))
   T['noplan']={'id':r['id'],'name':r['name'],'status':d.execute('SELECT map_status FROM tasks WHERE id=?',(r['id'],)).fetchone()[0]}
  report['tasks']=T
@@ -114,6 +125,7 @@ def _rgb(s):
  m=re.findall(r'[\d.]+',s or '');return tuple(round(float(x)) for x in m[:3]) if len(m)>=3 else None
 def near(a,b,tol=6): return bool(a) and all(abs(x-y)<=tol for x,y in zip(a,b))
 async def snap(pg,name):
+ if os.environ.get('TRACKER_TEST_NOSHOT','').lower() in ('1','true','yes'):return
  await pg.evaluate('document.fonts.ready');p=OUT/(name+'.png');await pg.screenshot(path=str(p));report['screenshots'].append(str(p.relative_to(W)))
 async def login(br,role,skin,theme):
  ctx=await br.new_context(viewport={'width':1440,'height':900})
@@ -227,15 +239,21 @@ async def editor_and_bell(br):
      ==(day(-5),day(0),day(0),day(20),day(60)) and len(exts(tid))==n0,{k:r[k] for k in r.keys() if k.startswith('stage_') and r[k]})
   t=await pg.evaluate(STATE_JS,tid);v=await pg.evaluate(PILL_JS,[tid])
   ck('fwd_map_row_updated',bool(t) and t['map_end']==day(19) and (v.get(tid) or {}).get('text')=='Реализация',{'state':t,'pill':v.get(tid)})
-  # 4. the date cell: the end of the current stage moves -> next stages and the deadline move, a reason is required
+  # 4. the date cell: explicit end and next stages move, baseline stays fixed; extension needs a reason
   tid=T['ext']['id'];n0=len(exts(tid));o=await open_ed(tid,'td.kp-planend')
   ck('ext_editor_from_date_cell',o['on']=='Реализация' and o['end']==day(9),o)
   async with pg.expect_response(dry) as rs:
    await pg.locator('#kpEdEnd').fill(day(20));await pg.locator('#kpEdEnd').dispatch_event('change')
   j=await (await rs.value).json();await pg.wait_for_timeout(500);o=await pg.evaluate(ED_JS);p=j.get('preview') or {}
-  ck('ext_preview_needs_reason',j.get('need_reason') and o['reason'] and p.get('deadline')==day(71) and p.get('deadline_days')==11
-     and changes(p)=={'реализация_согласования':(day(10),day(21))} and 'Срок проверки' in o['prev'] and '+11' in o['prev'],
-     {'need':j.get('need_reason'),'p':{k:p.get(k) for k in ('deadline','deadline_days','changes')},'prev':o['prev'][:300]})
+  extension=p.get('stage_extension') or {}
+  ck('ext_preview_needs_reason',j.get('success') and j.get('need_reason') and o['reason']
+     and p.get('deadline')==p.get('old_deadline')==day(60) and p.get('deadline_days')==0
+     and extension.get('key')=='реализация_возражения' and extension.get('old')==day(9)
+     and extension.get('new')==day(20) and extension.get('days')==11
+     and (p.get('ends') or {}).get('реализация_возражения')==day(20)
+     and changes(p)=={'реализация_согласования':(day(10),day(21))}
+     and 'Изменится в плане' in o['prev'] and 'Срок проверки' not in o['prev'],
+     {'need':j.get('need_reason'),'p':{k:p.get(k) for k in ('deadline','deadline_days','stage_extension','ends','changes')},'prev':o['prev'][:300]})
   fit=await pg.evaluate("""()=>{const p=document.getElementById('kpEdPop'),s=p&&p.querySelector('[data-ed="save"]');if(!s)return null;
    const a=p.getBoundingClientRect(),b=s.getBoundingClientRect();return {top:a.top,bottom:a.bottom,save_bottom:b.bottom,vh:innerHeight}}""")
   ck('ext_popup_fits_viewport',bool(fit) and fit['top']>=0 and fit['bottom']<=fit['vh'] and fit['save_bottom']<=fit['vh'],fit)  # окно выросло после предпросмотра — «Сохранить» на экране
@@ -245,31 +263,51 @@ async def editor_and_bell(br):
   ck('ext_reason_msg_clears_on_input',bool(o) and not o['msg'].strip(),o and o['msg'])  # бэклог п.2: ошибка уходит сразу после ввода причины
   await snap(pg,'editor_reason_classic_light')
   j=await save();r=row(tid);x=exts(tid)
-  ck('ext_saved',j.get('success') and r['deadline']==day(71) and stg(r,'реализация_согласования')==day(21) and stg(r,'реализация_возражения')==day(-1),
+  ck('ext_saved',j.get('success') and r['deadline']==day(60) and stg(r,'реализация_согласования')==day(21)
+     and stg(r,'реализация_возражения')==day(-1) and r['stage_реализация_возражения_end']==r['map_plan_end']==day(20),
      {'j':{k:j.get(k) for k in ('success','error')},'deadline':r['deadline']})
   e=x[-1] if len(x)>n0 else None
-  ck('ext_extension_recorded',bool(e) and len(x)==n0+1 and e['comment']==REASON_EXT and e['days_added']==11 and e['prev_deadline']==day(60)
-     and e['new_deadline']==day(71) and bool(e['created_by']) and json.loads(e['new_stages_json']).get('реализация_согласования')==day(21),e and dict(e))
+  ck('ext_extension_recorded',bool(e) and len(x)==n0+1 and e['comment']==REASON_EXT and e['days_added']==extension.get('days')==11 and e['prev_deadline']==day(60)
+     and e['new_deadline']==day(60) and bool(e['created_by'])
+     and json.loads(e['prev_stages_json'])['реализация_возражения']['end']==day(9)
+     and json.loads(e['new_stages_json'])['реализация_возражения']['end']==day(20)
+     and json.loads(e['new_stages_json'])['реализация_согласования']['start']==day(21),e and dict(e))
   t=await pg.evaluate(STATE_JS,tid);v=await pg.evaluate(END_JS,[tid])
-  ck('ext_map_row_updated',bool(t) and t['map_end']==day(20) and t['deadline']==day(71) and (v.get(tid) or {}).get('text')==fmt(day(20)),{'state':t,'end':v.get(tid)})
-  # бэклог п.2: «Дедлайн» = срок + значок ↻N с причинами; «До конца этапа» = дни до окончания этапа
-  try: await pg.wait_for_function("id=>{const b=document.querySelector('.kp-row[data-id=\"'+id+'\"] td.kp-term .kp-ext');return !!b}",arg=tid,timeout=6000)
-  except Exception: pass
-  q=await pg.evaluate("""id=>{const tr=document.querySelector('.kp-row[data-id="'+id+'"]');if(!tr)return null;const tm=tr.querySelector('td.kp-term'),b=tm&&tm.querySelector('.kp-ext'),
-   dd=tr.querySelector('td.kp-days');return {term:tm?tm.textContent.trim():'',badge:b?b.textContent.trim():'',tip:b?b.title:'',days:dd?dd.textContent.trim():''}}""",tid)
-  ck('deadline_cell_badge',bool(q) and q['term'].startswith(fmt(day(71))) and q['badge']=='↻%d'%(n0+1) and REASON_EXT in q['tip'] and fmt(day(71)) in q['tip'],q)
+  ck('ext_map_row_updated',bool(t) and t['map_end']==day(20) and t['deadline']==day(60) and (v.get(tid) or {}).get('text')==fmt(day(20)),{'state':t,'end':v.get(tid)})
+  # One stage-date column, no baseline deadline column. Extension history remains in the API.
+  q=await pg.evaluate("""id=>{const tr=document.querySelector('.kp-row[data-id="'+id+'"]');if(!tr)return null;
+   const table=tr.closest('table'),dd=tr.querySelector('td.kp-days');
+   return {headers:[...table.querySelectorAll('thead th')].map(h=>h.textContent.trim()),
+    dates:tr.querySelectorAll('td.kp-planend').length,deadline:!!tr.querySelector('td.kp-term'),days:dd?dd.textContent.trim():''}}""",tid)
+  headers=(q or {}).get('headers',[])
+  ck('map_one_date_header_no_deadline',bool(q) and q['dates']==1 and not q['deadline']
+     and sum('Дата планируемого завершения' in h for h in headers)==1 and not any('Дедлайн' in h or 'Срок проверки' in h for h in headers),q)
   ck('days_left_cell',bool(q) and q['days']=='20 дн.',q)
+  api_response=await pg.request.get(BASE+'/api/tracker/state')
+  state_data=await api_response.json()
+  api_task=next((t for t in state_data.get('tasks',[]) if t['id']==tid),{})
+  history=api_task.get('extensions') or []
+  entry=next((e for e in history if e.get('reason')==REASON_EXT),None)
+  ck('ext_history_via_api',api_response.status==200 and len(history)==n0+1 and bool(entry)
+     and entry.get('days')==extension.get('days')==11 and entry.get('prev')==entry.get('new')==day(60)
+     and history==(j.get('task') or {}).get('extensions'),history)
   # 5. back: Оценка ТБ -> Реализация; the last Реализация stage runs until today, Запас/Оценка ТБ move after it
   tid=T['back']['id'];n0=len(exts(tid));o=await open_ed(tid)
   ck('back_editor_current',o['on']=='Оценка',o)
   j=await pick('Реализация');p=j.get('preview') or {};o=await pg.evaluate(ED_JS);report['back_preview']=p
-  ck('back_preview',changes(p)=={'запас':(day(-4),day(1)),'оценка_тб':(day(-1),day(4))} and p.get('deadline')==day(65)
-     and j.get('need_reason') and o['reason'],{'ch':changes(p),'deadline':p.get('deadline'),'need':j.get('need_reason')})
+  ck('back_preview',changes(p)=={'запас':(day(-4),day(1)),'оценка_тб':(day(-1),day(4))} and p.get('deadline')==p.get('old_deadline')==day(60) and p.get('deadline_days')==0
+     and (p.get('stage_extension') or {}).get('days')==5 and j.get('need_reason') and o['reason'],
+     {'ch':changes(p),'deadline':p.get('deadline'),'stage_extension':p.get('stage_extension'),'need':j.get('need_reason')})
   await pg.locator('#kpEdReason').fill(REASON_BACK);j=await save();r=row(tid);x=exts(tid)
   ck('back_saved',j.get('success') and j.get('map_status')=='Реализация' and j.get('status')=='active'
-     and (stg(r,'реализация_согласования'),stg(r,'запас'),stg(r,'оценка_тб'),r['deadline'])==(day(-10),day(1),day(4),day(65)),
+     and (stg(r,'реализация_согласования'),stg(r,'запас'),stg(r,'оценка_тб'),r['deadline'])==(day(-10),day(1),day(4),day(60))
+     and r['stage_реализация_согласования_end']==r['map_plan_end']==day(0),
      {'j':{k:j.get(k) for k in ('success','map_status','status','error')},'r':{k:r[k] for k in r.keys() if k.startswith('stage_') and r[k]}})
-  ck('back_extension_recorded',len(x)==n0+1 and x[-1]['comment']==REASON_BACK and x[-1]['days_added']==5,x and dict(x[-1]))
+  ck('back_extension_recorded',len(x)==n0+1 and x[-1]['comment']==REASON_BACK
+     and x[-1]['days_added']==(p.get('stage_extension') or {}).get('days')==5
+     and x[-1]['prev_deadline']==x[-1]['new_deadline']==day(60)
+     and json.loads(x[-1]['prev_stages_json'])['реализация_согласования']['end']==day(-5)
+     and json.loads(x[-1]['new_stages_json'])['реализация_согласования']['end']==day(0),x and dict(x[-1]))
   t=await pg.evaluate(STATE_JS,tid);v=await pg.evaluate(PILL_JS,[tid])
   ck('back_map_row_updated',bool(t) and t['map_end']==day(0) and (v.get(tid) or {}).get('text')=='Реализация',{'state':t,'pill':v.get(tid)})
   await show_row(pg,tid);await snap(pg,'moved_back_classic_light')

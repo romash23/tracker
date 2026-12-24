@@ -1027,7 +1027,7 @@ body.gg-filling, body.gg-filling * { cursor: crosshair !important; user-select: 
 .gg-flash.bad { color: #7f1d1d; border-color: var(--uix-e53935, #c62828); }
 
 /* Таблица проверок в 2 раза ниже (компактно) */
-#ganttBox .gg-mode-week .gg-row, #ganttBox .gg-mode-week .gg-track { height: 35px; }
+#ganttBox .gg-mode-week .gg-row, #ganttBox .gg-mode-week .gg-track, #ganttBox .gg-mode-month .gg-row, #ganttBox .gg-mode-month .gg-track { height: 35px; }
 #ganttBox .gg-mode-day .gg-row, #ganttBox .gg-mode-day .gg-track { height: 22px; }
 #ganttBox .gg-mode-day .gg-bar { height: 16px; border-radius: 5px; padding: 0 8px; font-size: 0.72rem; }
 #ganttBox .gg-wk-cell, #ganttBox .gg-mo-cell { top: 3px; bottom: 3px; }
@@ -1038,16 +1038,16 @@ body.gg-filling, body.gg-filling * { cursor: crosshair !important; user-select: 
 #ganttBox .gg-mode-day .gg-task-name { font-size: 0.76rem; }
 #tasksTitle { margin-top: 10px; }
 /* Колбаски проверок в «Неделях» и «Месяцах»: без цифр, блоки по неделям */
-#ganttBox .gg-sau { position: absolute; top: 50%; transform: translateY(-50%); height: 18px; border-radius: 7px; overflow: hidden; display: flex; z-index: 2; cursor: default;
+#ganttBox .gg-sau { position: absolute; top: 50%; transform: translateY(-50%); height: 32px; border-radius: 7px; overflow: hidden; display: flex; z-index: 2; cursor: default;
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 1px 4px rgba(0,0,0,0.3); }
 body.gg-can-ov #ganttBox .gg-sau { cursor: cell; }
-/* Блоки разделены настоящими просветами: светлая подложка колбаски видна в зазорах */
-#ganttBox .gg-sau { background: #15181a; gap: 2px; padding: 1px; }
+/* Цвет занимает >=90% высоты строки; без внутренних просветов и усадки колонок. */
+#ganttBox .gg-sau { background: #15181a; gap: 0; padding: 0; box-sizing: border-box; }
 body.trk-theme-light #ganttBox .gg-sau { background: #8a9096; box-shadow: 0 0 0 1px rgba(0,0,0,0.12), 0 1px 3px rgba(0,0,0,0.18); }
-#ganttBox .gg-sau-col { display: flex; height: 100%; gap: 1px; min-width: 0; }
-#ganttBox .gg-sau-col > i { flex: 1 1 0; min-width: 0; height: 100%; display: block; position: relative; }
+#ganttBox .gg-sau-col { display: flex; height: 100%; gap: 0; min-width: 0; min-height: 0; }
+#ganttBox .gg-sau-col > i { flex: 1 1 0; min-width: 0; min-height: 0; height: 100%; display: block; position: relative; }
 #ganttBox .gg-sau-col > i:first-child { border-top-left-radius: 0; }
-#ganttBox .gg-sau.gg-sau-day { height: 14px; border-radius: 5px; }
+#ganttBox .gg-sau.gg-sau-day { height: 20px; border-radius: 5px; }
 #ganttBox .gg-sau-col > i.gg-sau-off { opacity: 0.45; }
 #ganttBox .gg-sau-col > i.gg-sau-gap { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.35) 0 4px, rgba(160,160,160,0.15) 4px 8px); }
 .gg-sau-gapchip { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.55) 0 3px, rgba(160,160,160,0.2) 3px 6px) !important; }
@@ -1062,8 +1062,6 @@ body.gg-lp-open .wrap { margin-right: calc(410px / 0.85); transition: margin-rig
 @media (max-width: 1100px) { body.gg-lp-open .wrap, body.gg-lp-open > .page, body.gg-lp-open .gg-page { margin-right: 0; } }
 .gg-today-line { z-index: 3; pointer-events: none; }
 .gg-mode-week .gg-today-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--uix-4cc46f, #2ecc71); box-shadow: 0 0 6px var(--uix-ra-76-196-111-0p55, rgba(46,204,113,0.55)); }
-#ganttBox .gg-sau-col > i.gg-sau-os { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,0.55) 0 2px, transparent 2px 5px); }
-.lg-chip.gg-sau-oschip { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,0.55) 0 2px, transparent 2px 5px) !important; }
 .gg-skel { padding: 10px 12px; }
 .gg-skel-row { display: flex; align-items: center; gap: 12px; height: 34px; border-bottom: 1px solid rgba(128,128,128,0.12); }
 .gg-skel-row i { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, rgba(128,128,128,0.16) 25%, rgba(128,128,128,0.30) 50%, rgba(128,128,128,0.16) 75%); background-size: 400% 100%; animation: ggSkel 1.3s ease-in-out infinite; }
@@ -1113,6 +1111,10 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
 .gg-mode-week .gg-mo-cell { position: absolute; top: 4px; bottom: 4px; border-radius: 4px; overflow: hidden; display: flex; }
 .gg-mo-cell > i { flex: 1 1 0; height: 100%; display: block; }
 .gg-mo-cell > i[style] + i[style] { border-left: 1px solid rgba(0,0,0,0.35); }
+/* Stage occupies the cell, regardless of later row-height/zoom rules. */
+.gg-sau,.gg-sau.gg-sau-day{height:94%;top:3%;padding:0;gap:0;box-sizing:border-box}
+.gg-sau-col{height:100%;gap:0;padding:0;box-sizing:border-box;min-width:0}
+.gg-sau-col>i{min-height:0;height:100%;margin:0;padding:0;box-sizing:border-box}
 </style>
 </head>
 <body>
@@ -1229,6 +1231,9 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
 <script>
 (function(){
 'use strict';
+
+/* Единая палитра карты: дни, недели, месяцы, легенда и Excel. */
+var GG_STAGE_COLORS = {'подготовка':'#dbe7f3','проверка_нжя':'#fde68a','проверка_соглЦА':'#fde68a','ос_проф':'#c6efce','реализация_возражения':'#c6efce','реализация_согласования':'#c6efce','запас':'#22c55e','оценка_тб':'#22c55e'};
 
 var DAY_W = 44;
 var ROW_H = 42;
@@ -1775,7 +1780,7 @@ function renderDay(d) {
 
     /* Этапы задачи (зеркало db.py TASK_STAGE_*) */
     var STAGE_ORDER = ['подготовка','проверка_нжя','проверка_соглЦА','ос_проф','реализация_возражения','реализация_согласования','запас','оценка_тб'];
-    var STAGE_COLORS = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#7D9B6E','запас':'#A8A9AB','оценка_тб':'#A3A4A7'};
+    var STAGE_COLORS = GG_STAGE_COLORS;
     var STAGE_LABELS = {'подготовка':'Подготовка','проверка_нжя':'Проверка НЖЯ','проверка_соглЦА':'Проверка согл. ЦА','ос_проф':'ОС проф.','реализация_возражения':'Реализация возражения','реализация_согласования':'Реализация согласования','запас':'Запас','оценка_тб':'Оценка ТБ'};
     function dayIndex(ds) {
         if (!ds) return -1;
@@ -1813,7 +1818,7 @@ function renderDay(d) {
         html +=   '<div class="gg-track" style="width:' + trackW + 'px">';
         /* Колбаска без подписи: блок на каждый день, цвет = этап, активный в этот день */
         var _ds = ggSausageHtml(t, days.map(function(dk) { return [dk]; }), DAY_W, STAGE_COLORS, STAGE_LABELS, function(i) { return fmtD(days[i]) + (isOffDay(days[i]) ? ' (выходной)' : ''); }, true);
-        if (!_ds) _ds = '<div class="gg-sau gg-sau-day" style="left:' + barLeft + 'px;width:' + barWidth + 'px" title="' + esc(title) + '"><span class="gg-sau-col" style="flex:1 1 auto"><i class="gg-sau-gap"></i></span></div>';
+        if (!_ds && (t.task_kind || 'audit') === 'other') _ds = '<div class="gg-sau gg-sau-day" style="left:' + barLeft + 'px;width:' + barWidth + 'px" title="' + esc(title) + '"><span class="gg-sau-col" style="flex:1 1 auto"><i class="gg-sau-gap"></i></span></div>';
         html += _ds;
         html +=   '</div>';
         html += '</div>';
@@ -1827,7 +1832,7 @@ function renderDay(d) {
     /* Легенда этапов */
     html += '<div class="gg-stage-legend">';
     STAGE_ORDER.forEach(function(k) {
-        html += '<span class="lg-item"><span class="lg-chip' + (k === 'ос_проф' ? ' gg-sau-oschip' : '') + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
+        html += '<span class="lg-item"><span class="lg-chip' + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
     });
     html += '</div>';
 
@@ -1847,7 +1852,7 @@ function renderWeek(d) {
     if (!days.length) { box.innerHTML = '<div class="empty">Пустой диапазон дат</div>'; return; }
 
     var STAGE_ORDER = ['подготовка','проверка_нжя','проверка_соглЦА','ос_проф','реализация_возражения','реализация_согласования','запас','оценка_тб'];
-    var STAGE_COLORS = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#7D9B6E','запас':'#A8A9AB','оценка_тб':'#A3A4A7'};
+    var STAGE_COLORS = GG_STAGE_COLORS;
     var STAGE_LABELS = {'подготовка':'Подготовка','проверка_нжя':'Проверка НЖЯ','проверка_соглЦА':'Проверка согл. ЦА','ос_проф':'ОС проф.','реализация_возражения':'Реализация возражения','реализация_согласования':'Реализация согласования','запас':'Запас','оценка_тб':'Оценка ТБ'};
 
     var weeks = buildWeeks(days);
@@ -1925,7 +1930,7 @@ function renderWeek(d) {
     /* Легенда этапов */
     html += '<div class="gg-stage-legend">';
     STAGE_ORDER.forEach(function(k) {
-        html += '<span class="lg-item"><span class="lg-chip' + (k === 'ос_проф' ? ' gg-sau-oschip' : '') + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
+        html += '<span class="lg-item"><span class="lg-chip' + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
     });
     html += '<span class="lg-item"><span class="lg-chip gg-sau-gapchip"></span>Нет активного этапа</span>';
     html += '</div>';
@@ -1949,6 +1954,18 @@ function ggFitMonthW(n) {
 /* Колбаска проверки для «Недель» и «Месяцев»: сплошная полоса от первой до последней
    активной недели, внутри — блоки по неделям цвета этапа. Подписей нет.
    groups[i] — список понедельников, попадающих в колонку i (неделя: 1, месяц: 4–5). */
+function ggStageColor(st) {
+    if (!st) return '';
+    if (GG_STAGE_COLORS[st.key]) return GG_STAGE_COLORS[st.key];
+    if (st.virtual || st.key === 'map') {
+        var label = String(st.label || '').toLowerCase();
+        if (label.indexOf('подготов') >= 0) return GG_STAGE_COLORS['подготовка'];
+        if (label.indexOf('провер') >= 0) return GG_STAGE_COLORS['проверка_нжя'];
+        if (label.indexOf('ос проф') >= 0 || label.indexOf('реализа') >= 0 || label.indexOf('согласован') >= 0) return GG_STAGE_COLORS['ос_проф'];
+        if (label.indexOf('запас') >= 0 || label.indexOf('оцен') >= 0) return GG_STAGE_COLORS['оценка_тб'];
+    }
+    return '';
+}
 function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
     var first = -1, last = -1;
     groups.forEach(function(mons, i) {
@@ -1956,18 +1973,18 @@ function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
         if (any) { if (first < 0) first = i; last = i; }
     });
     if (first < 0) return '';
-    var left = first * cellW + 2, width = (last - first + 1) * cellW - 4;
+    var left = first * cellW + 1, width = (last - first + 1) * cellW - 2;
     var h = '<div class="gg-sau' + (isDay ? ' gg-sau-day' : '') + '" style="left:' + left + 'px;width:' + width + 'px">';
     for (var i = first; i <= last; i++) {
         var mons = groups[i] || [], n = Math.max(1, mons.length);
-        h += '<span class="gg-sau-col" style="flex:0 1 ' + (cellW - ((i === first ? 2 : 0) + (i === last ? 2 : 0))) + 'px">';
+        h += '<span class="gg-sau-col" style="flex:0 0 ' + (cellW - ((i === first ? 1 : 0) + (i === last ? 1 : 0))) + 'px">';
         mons.forEach(function(mn) {
             var st = stageAtMonday(t.stages, mn);
-            var col = st ? (COLORS[st.key] || (window.uiC||String)('#888','#a0a0a0')) : ((t.task_kind === 'other' && ggTaskCalcAt(t, '', mn) > 0) ? '#8FA9C9' : '');
+            var col = st ? (ggStageColor(st) || (window.uiC||String)('#888','#a0a0a0')) : ((t.task_kind === 'other' && ggTaskCalcAt(t, '', mn) > 0) ? '#8FA9C9' : '');
             var man = ggTovAny(t.id, isDay ? mondayOf(mn) : mn);
             var off = isDay && isOffDay(mn);
-            var ttl = perLbl(i) + (isDay ? '' : ' · ' + fmtD(mn)) + ': ' + (st ? (LABELS[st.key] || st.key) : 'нет активного этапа') + (man ? ' · ✎ нагрузка задана вручную' : '');
-            h += '<i class="' + (col ? '' : 'gg-sau-gap') + (st && st.key === 'ос_проф' ? ' gg-sau-os' : '') + (man ? ' gg-man' : '') + (off ? ' gg-sau-off' : '') + '"' + (col ? ' style="background:' + col + '"' : '') + ' title="' + esc(ttl) + '"></i>';
+            var ttl = perLbl(i) + (isDay ? '' : ' · ' + fmtD(mn)) + ': ' + (st ? (LABELS[st.key] || st.label || st.key) : 'нет активного этапа') + (man ? ' · ✎ нагрузка задана вручную' : '');
+            h += '<i class="' + (col ? '' : 'gg-sau-gap') + (man ? ' gg-man' : '') + (off ? ' gg-sau-off' : '') + '"' + (col ? ' style="background:' + col + '"' : '') + ' title="' + esc(ttl) + '"></i>';
         });
         if (!mons.length) h += '<i class="gg-sau-gap"></i>';
         h += '</span>';
@@ -1996,7 +2013,7 @@ function renderMonth(d) {
     if (!tasks.length) { box.innerHTML = ggEmptyHtml(); clearBanks(); return; }
     var months = buildMonths(days);
     if (!months.length) { box.innerHTML = '<div class="empty">Пустой диапазон дат</div>'; return; }
-    var STAGE_COLORS = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#6E8F6A','запас':'#B0BEC5','оценка_тб':'#8FA9C9'};
+    var STAGE_COLORS = GG_STAGE_COLORS;
     var SL = GG_STAGE_LABELS;
     MONTH_W = ggFitMonthW(months.length);
     var trackW = months.length * MONTH_W;
@@ -2526,6 +2543,10 @@ function ggTovOpen(tid, banks, mode, p) {
     banks = (banks && banks.length ? banks : (t.dept_ids || [])).filter(Boolean);
     if (!banks.length) { ggFlash('❌ У проверки нет банков', true); return; }
     var weeks = ggPeriodWeeks(mode, p);
+    if ((t.task_kind || 'audit') !== 'other') {
+        weeks = weeks.filter(function(mon) { return !ggZeroAt(t, mon) && !!stageAtMonday(t.stages, mon); });
+        if (!weeks.length) return;
+    }
     var old = document.getElementById('ggTovMask'); if (old) old.remove();
     var mk = document.createElement('div'); mk.className = 'gg-modal-mask open'; mk.id = 'ggTovMask';
     var h = '<div class="gg-modal gg-tov" role="dialog" aria-modal="true"><div class="gg-modal-head"><div class="gg-modal-title">✎ Нагрузка по проверке</div>'
@@ -2620,13 +2641,19 @@ document.addEventListener('click', function(ev) {
     var p = per.periods[i];
     if (per.mode === 'day' && isOffDay(p)) return;
     var weeks = ggPeriodWeeks(per.mode, p);
-    var inTask = weeks.some(function(mon) { return mon <= (t.deadline || '9999') && isoAddDays(mon, 6) >= (t.start_date || ''); });
+    var inTask = weeks.some(function(mon) {
+        if ((t.task_kind || 'audit') === 'other') {
+            return mon <= (t.deadline || '9999') && isoAddDays(mon, 6) >= (t.start_date || '');
+        }
+        /* Окно проверки — реальные этапы, не устаревший дедлайн;
+           неактивная/обнулённая неделя не открывает ручную правку. */
+        return !ggZeroAt(t, mon) && !!stageAtMonday(t.stages, mon);
+    });
     if (!inTask) return;
     var bank = row.getAttribute('data-bank');
     ggTovOpen(tid, bank ? [bank] : null, per.mode, p);
 });
 /* Выгрузка в Excel */
-var GG_STAGE_COLORS_X = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#7D9B6E','запас':'#A8A9AB','оценка_тб':'#A3A4A7'};
 /* Лист «Проверки» для выгрузки: строки — проверки, колонки — текущие периоды */
 function ggExportTasksPart() {
     var d = window.__ggLastData, per = window.__ggPer;
@@ -2644,12 +2671,12 @@ function ggExportTasksPart() {
             if (mode === 'day') {
                 var st0 = null;
                 (t.stages || []).forEach(function(st) { if (!st0 && st.start && st.start <= p && p <= (st.end || st.start)) st0 = st; });
-                if (st0) { keys.push(st0.key); col = GG_STAGE_COLORS_X[st0.key] || ''; }
+                if (st0) { keys.push(st0.key); col = ggStageColor(st0); }
                 man = ggTovAny(t.id, mondayOf(p));
             } else {
                 mons.forEach(function(mn) {
                     var st = stageAtMonday(t.stages, mn);
-                    if (st) { if (keys.indexOf(st.key) < 0) keys.push(st.key); if (!col) col = GG_STAGE_COLORS_X[st.key] || ''; }
+                    if (st) { if (keys.indexOf(st.key) < 0) keys.push(st.key); if (!col) col = ggStageColor(st); }
                     if (ggTovAny(t.id, mn)) man = true;
                 });
             }
@@ -3249,15 +3276,25 @@ def register(app, db, hooks):
                     continue
             sd = t.get('start_date') or ''
             dl = t.get('deadline') or ''
-            if not sd and not dl:
-                continue
-            # PATCH v1.0.8: не рисуем задачу, если она полностью вне окна.
-            # Раньше задача без start_date, но с deadline < d1_iso,
-            # растягивалась на всю ширину окна.
-            if dl and dl < d1_iso:
-                continue
-            if sd and sd > d2_iso:
-                continue
+            stages = _amap.load_stages(t, today, start=d1_iso) or []
+            if (t.get('task_kind') or 'audit') == 'other':
+                # Для «Другого» сохраняем прежний фильтр дат задачи.
+                if not sd and not dl:
+                    continue
+                if dl and dl < d1_iso:
+                    continue
+                if sd and sd > d2_iso:
+                    continue
+            else:
+                # Проверки отбираем по этапам, а не по старому deadline.
+                stage_windows = [(s.get('start'), s.get('map_end') or s.get('end'))
+                                 for s in stages if s.get('start')]
+                map_end = _amap.map_end(t, today)
+                if not stage_windows and map_end:
+                    stage_windows = [(d1_iso, map_end)]
+                if not any(a and b and a <= b and a <= d2_iso and b >= d1_iso
+                           for a, b in stage_windows):
+                    continue
             active_days = []
             for l in logs_by_task.get(t['id'], []):
                 ld = l.get('date') or ''
@@ -3288,7 +3325,7 @@ def register(app, db, hooks):
                 'deadline': dl or d2_iso,
                 'overdue': overdue,
                 'active_days': active_days,
-                'stages': _amap.load_stages(t, today) or t.get('stages') or [],   # v1.26: этап из карты без дат
+                'stages': stages,   # тот же расчёт с началом окна; без fallback из deadline
                 'bank_coefs': {_b: round(_c, 4) for _b, _c in _coefs.items()},
                 'map_overdue': _amap.map_overdue(t, today),
                 'task_type': t.get('task_type') or '',

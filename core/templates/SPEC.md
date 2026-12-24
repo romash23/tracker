@@ -35,3 +35,6 @@ Jinja создаёт DOM и globals → JS находит panel/data attributes 
 ## Вкладки по правам
 
 `tracker.html`: меню «Сотрудники» показывается при `tab.heatmap | tab.vacations | tab.dicts`, пункт «Отсутствия» — по `tab.vacations`, кнопка и панель рейтинга — по `tab.rating`; панель `#panel-noaccess` для пользователя без вкладок; `window.TRK_ACTIVE_TAB` берётся из `active_tab` (переменная, заданная внутри block, снаружи не видна).
+
+## Карточка: сроки этапов
+Подсказка tasksStagesGroup описывает независимые start/end, end-only, дату карты текущего этапа и неизменный исходный deadline. Не утверждает, что deadline ограничивает последний этап.

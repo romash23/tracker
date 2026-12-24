@@ -2134,7 +2134,7 @@ def create_app():
         icon = str(body.get('icon', '')).strip()[:8] or '📋'
         description = str(body.get('description', '')).strip()[:2000]
         # Описание больше не редактируется в карточке: если клиент его не прислал — сохраняем прежнее
-        _old_row = db.query_one('SELECT description, km, audit_type, final_doc_no FROM tasks WHERE id=?', (task_id,)) if task_id else None
+        _old_row = db.query_one('SELECT * FROM tasks WHERE id=?', (task_id,)) if task_id else None
         if 'description' not in body and _old_row:
             description = str(_old_row.get('description') or '')
         # КМ: формат XX-XXXXX (только цифры); тип определяется автоматически из вида задачи. Не присланы — не трогаем.
@@ -2149,7 +2149,7 @@ def create_app():
         else:
             final_doc_no = str((_old_row or {}).get('final_doc_no') or '')
         status = str(body.get('status', 'active')).strip()[:20]
-        deadline = str(body.get('deadline', '')).strip()[:20]
+        deadline = str(body.get('deadline') or '').strip()[:20] if 'deadline' in body else str((_old_row or {}).get('deadline') or '')
         start_date = str(body.get('start_date', '')).strip()[:20]
         completed_at = str(body.get('completed_at', '')).strip()[:20]
         folder = str(body.get('folder', '')).strip()[:2000]
@@ -2189,15 +2189,33 @@ def create_app():
         # PATCH tasks-lead: руководитель проверки (банк обязателен, сотрудник опц.)
         lead_department = str(body.get('lead_department', '')).strip()
         lead_employee = str(body.get('lead_employee', '')).strip()
-        _stages_raw = body.get('stages') or {}
+        _stages_raw = body.get('stages', {})
         if not isinstance(_stages_raw, dict):
-            _stages_raw = {}
+            return jsonify({'success': False, 'error': 'Некорректный формат этапов'}), 400
         stages = {}
         for _sk in _STAGE_ORDER:
-            _sv = str(_stages_raw.get(_sk, '') or '').strip()[:20]
+            if _sk not in _stages_raw:
+                continue
+            _value = _stages_raw[_sk]
+            _sv = _value.get('start', (_old_row or {}).get('stage_%s_start' % _sk, '')) if isinstance(_value, dict) else _value
+            _sv = str(_sv or '').strip()
             if _sv and not _valid_date(_sv):
-                _sv = ''
-            stages[_sk] = _sv
+                return jsonify({'success': False, 'error': 'Некорректная дата начала этапа'}), 400
+            if isinstance(_value, dict):
+                stages[_sk] = {'start': _sv}
+                if 'end' in _value:
+                    _ev = str(_value['end'] or '').strip()
+                    if _ev and not _valid_date(_ev):
+                        return jsonify({'success': False, 'error': 'Некорректная дата окончания этапа'}), 400
+                    stages[_sk]['end'] = _ev
+            else:
+                stages[_sk] = _sv  # старый клиент не присылает end: не стираем его
+        stage_ends = body.get('stage_ends', {})
+        if not isinstance(stage_ends, dict):
+            return jsonify({'success': False, 'error': 'Некорректный формат окончаний этапов'}), 400
+        for _sk, _ev in stage_ends.items():
+            if _sk in _STAGE_ORDER and _ev and not _valid_date(str(_ev).strip()):
+                return jsonify({'success': False, 'error': 'Некорректная дата окончания этапа'}), 400
         # PATCH v1.0.18: метка «очень срочная»
         is_urgent = bool(body.get('is_urgent', False))
         # PATCH v1.0.19: несколько ссылок с описанием
@@ -2352,7 +2370,7 @@ def create_app():
                 parent_task_id = ''
             if periods:
                 start_date = periods[0]['start']
-                deadline = max(x['end'] for x in periods)
+                # Периоды не переписывают baseline: deadline только из явного поля.
         if task_kind == 'other' and other_subkind == 'audit_extra':
             _par = db.query_one('SELECT id, status, task_kind, task_type, pocket FROM tasks WHERE id=?',
                                 (parent_task_id,)) if parent_task_id else None
@@ -2517,6 +2535,7 @@ def create_app():
                 'lead_department': lead_department,
                 'lead_employee': lead_employee,
                 'stages': stages,
+                'stage_ends': stage_ends,
             })
         except ValueError as _ve:
             # PATCH tasks-stages: валидация пересечения этапов в db.upsert_task
@@ -2561,7 +2580,13 @@ def create_app():
                 _notify_task_created(db, task_id, u)
             except Exception as _e:
                 print(f'[notify] task_created hook failed: {_e}')
-        return jsonify({'success': True, 'id': task_id, 'created': created})
+        from db import _compute_task_stages, TASK_STAGE_END_COLS
+        saved = db.query_one('SELECT * FROM tasks WHERE id=?', (task_id,))
+        saved_stages = _compute_task_stages(saved)
+        return jsonify({'success': True, 'id': task_id, 'created': created,
+                        'task': dict({k: saved.get(k) for k in TASK_STAGE_END_COLS},
+                                     deadline=saved.get('deadline') or '', stages=saved_stages,
+                                     ends={st['key']: st['end'] for st in saved_stages})})
 
 
     @app.route('/api/tracker/task/extend', methods=['POST'])
@@ -4377,6 +4402,8 @@ def create_app():
             return jsonify({'success': False, 'error': str(e)}), 400
         try:
             res = _amap.apply_plan(db, plan)
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
         except Exception as e:
             print(f'[map_import] {type(e).__name__}: {e}')
             return jsonify({'success': False, 'error': 'Не удалось сохранить карту в базу'}), 500
@@ -4452,33 +4479,86 @@ def create_app():
                 except ValueError as e:
                     return jsonify({'success': False, 'plan': _plan, 'error': str(e)}), 400
                 v = shift['status']
-                moved = shift['deadline'] != shift['old_deadline']
+                moved = bool(shift['stage_extension'])
                 if dry:
                     return jsonify({'success': True, 'dry_run': True, 'preview': shift, 'need_reason': moved})
                 if moved and not reason:
                     return jsonify({'success': False, 'need_reason': True, 'preview': shift,
-                                    'error': 'Срок проверки меняется — укажите причину переноса'}), 400
+                                    'error': 'Окончание этапа продлевается — укажите причину переноса'}), 400
                 for ch in shift['changes']:
                     sets['stage_%s_start' % ch['key']] = ch['new']
-                if moved:
-                    sets['deadline'] = shift['deadline']
-                if shift['changes'] or moved:
-                    before['plan'] = {'stages': {c['key']: c['old'] for c in shift['changes']}, 'deadline': shift['old_deadline']}
-                    after['plan'] = {'stages': {c['key']: c['new'] for c in shift['changes']}, 'deadline': shift['deadline'],
+                for ch in shift['end_changes']:
+                    sets['stage_%s_end' % ch['key']] = ch['new']
+                if shift['stage'] and (shift['changes'] or shift['end_changes'] or want_end is not None):
+                    sets['map_plan_end'] = shift['end']  # совместимость, не baseline
+                if shift['changes'] or shift['end_changes']:
+                    before['plan'] = {'stages': shift['old_starts'], 'ends': shift['old_ends'], 'deadline': shift['old_deadline']}
+                    after['plan'] = {'stages': shift['starts'], 'ends': shift['ends'], 'deadline': shift['deadline'],
                                      'reason': reason}
-            elif want_end is not None:
-                if _plan:
+            else:
+                if _plan and want_end is not None:
                     return jsonify({'success': False, 'error': 'Дата окончания этапа у отменённой проверки не меняется'}), 400
-                d = _amap.parse_day(want_end) if str(want_end or '').strip() else ''
-                if str(want_end or '').strip() and not d:
-                    return jsonify({'success': False, 'error': 'Некорректная дата окончания этапа'}), 400
-                if dry:
-                    return jsonify({'success': True, 'dry_run': True, 'preview': None, 'need_reason': False})
-                if d and d != (full.get('map_plan_end') or ''):
+                probe = dict(full, map_status=v)
+                stage = _amap.current_stage_key(probe)
+                if want_end is not None:
+                    from db import _validate_task_stages
+                    ok, err = _validate_task_stages({}, {stage or 'подготовка': want_end})
+                    if not ok:
+                        return jsonify({'success': False, 'error': err}), 400
+                    d = _amap.parse_day(want_end) if str(want_end or '').strip() else ''
+                    if str(want_end or '').strip() and not d:
+                        return jsonify({'success': False, 'error': 'Некорректная дата окончания этапа'}), 400
+                else:
+                    # Смена статуса не переносит дату прежнего этапа на новый.
+                    from db import _compute_task_stages
+                    d = next((st['end'] for st in _compute_task_stages(full) if st['key'] == stage), '')
+                if stage and (want_end is not None or v != row['map_status']):
+                    col = 'stage_%s_end' % stage
+                    if full.get(col) != d:
+                        sets[col] = d
+                        before[col], after[col] = full.get(col), d
+                if (want_end is not None or v != row['map_status']) and d != (full.get('map_plan_end') or ''):
                     sets['map_plan_end'] = d
                     before['map_plan_end'], after['map_plan_end'] = full.get('map_plan_end') or '', d
-            elif dry:
-                return jsonify({'success': True, 'dry_run': True, 'preview': None, 'need_reason': False})
+                from db import _validate_task_stage_candidate
+                ok, err = _validate_task_stage_candidate(dict(probe, **sets))
+                if not ok:
+                    return jsonify({'success': False, 'error': err}), 400
+                if (want_end is not None and d and d < _amap.samara_today().isoformat()
+                        and (current_user(db) or {}).get('role') not in ('admin', 'superadmin')):
+                    return jsonify({'success': False, 'error': 'Дата окончания этапа не может быть раньше сегодняшнего дня'}), 400
+                from db import TASK_STAGE_LABELS, _compute_task_stages
+                old_stages = _compute_task_stages(full)
+                preview_stages = _compute_task_stages(dict(probe, **sets))
+                starts = {st['key']: st['start'] for st in old_stages}
+                old_ends = {st['key']: st['end'] for st in old_stages}
+                previous_end = old_ends.get(stage, '')
+                extension_days = ((_amap._pdate(d) - _amap._pdate(previous_end)).days
+                                  if d and previous_end and d > previous_end else 0)
+                extension = {'key': stage, 'label': TASK_STAGE_LABELS.get(stage, stage),
+                             'old': previous_end, 'new': d, 'days': extension_days} if extension_days else None
+                end_changes = [{'key': st['key'], 'label': st['label'],
+                                'old': full.get('stage_%s_end' % st['key']), 'new': st['end']}
+                               for st in preview_stages if 'stage_%s_end' % st['key'] in sets]
+                shift = {'status': v, 'stage': stage or '', 'end': d,
+                         'starts': starts, 'old_starts': dict(starts),
+                         'ends': {st['key']: st['end'] for st in preview_stages},
+                         'old_ends': old_ends, 'stages': preview_stages,
+                         'end_changes': end_changes, 'changes': [],
+                         'stage_extension': extension, 'stage_days': extension_days,
+                         'deadline': full.get('deadline') or '',
+                         'old_deadline': full.get('deadline') or '', 'deadline_days': 0}
+                moved = bool(extension)
+                if dry:
+                    return jsonify({'success': True, 'dry_run': True, 'need_reason': moved, 'preview': shift})
+                if moved and not reason:
+                    return jsonify({'success': False, 'need_reason': True, 'preview': shift,
+                                    'error': 'Окончание этапа продлевается — укажите причину переноса'}), 400
+                if end_changes:
+                    before['plan'] = {'stages': shift['old_starts'], 'ends': shift['old_ends'],
+                                      'deadline': shift['old_deadline']}
+                    after['plan'] = {'stages': shift['starts'], 'ends': shift['ends'],
+                                     'deadline': shift['deadline'], 'reason': reason}
             if v != (row['map_status'] or ''):
                 sets['map_status'] = v
                 before['map_status'], after['map_status'] = row['map_status'] or '', v
@@ -4551,7 +4631,7 @@ def create_app():
         if sets:
             with db.transaction() as tx:
                 tx.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('"%s"=?' % k for k in sets), list(sets.values()) + [tid])
-                if shift and shift['deadline'] != shift['old_deadline']:
+                if shift and shift['stage_extension']:
                     _amap.record_extension(tx, full, shift, reason, (u or {}).get('display_name') or (u or {}).get('username') or '')
             if hasattr(db, '_invalidate_cache'):
                 db._invalidate_cache()
@@ -4567,9 +4647,11 @@ def create_app():
             app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason=reason, task_id=tid)
         cur = db.query_one('SELECT * FROM tasks WHERE id=?', (tid,))
         out = _amap.map_task_public(cur, bool(sets))
-        from db import TASK_STAGE_COLS as DB_STAGE_COLS
+        from db import TASK_STAGE_COLS as DB_STAGE_COLS, TASK_STAGE_END_COLS, _compute_task_stages
         # v1.25: поля проверки после правки — карта обновляет строку без перезагрузки
-        out['task'] = dict({k: cur.get(k) or '' for k in ('deadline', 'map_plan_end', 'completed_at') + tuple(DB_STAGE_COLS)},
+        stages = _compute_task_stages(cur)
+        out['task'] = dict({k: cur.get(k) for k in ('deadline', 'map_plan_end', 'completed_at') + tuple(DB_STAGE_COLS) + tuple(TASK_STAGE_END_COLS)},
+                           stages=stages, ends={st['key']: st['end'] for st in stages},
                            plan=_amap.plan_info(cur), map_end=_amap.map_end(cur),
                            extensions=_amap.extensions_by_task(db, [tid]).get(tid, []))
         if shift:

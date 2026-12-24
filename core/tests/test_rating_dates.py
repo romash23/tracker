@@ -330,12 +330,12 @@ def test_reimport_keeps_unique_identity_and_imported_rows_are_not_auto_deleted(d
     assert db.query_one('SELECT 1 FROM rating_project_cells WHERE row_pos=?', (rp,))
 
 
-def test_fallback_without_stages_uses_existing_plan_dates(db):
+def test_deadline_without_stages_is_not_current_stage_end(db):
     db.exec("INSERT INTO departments(id,name) VALUES ('bb','ББ')")
     task(db, map_scores_json='', start_date='2027-01-01', deadline='2027-01-31',
          stage_подготовка_start='', stage_проверка_нжя_start='', stage_реализация_согласования_start='')
     db.exec("INSERT INTO task_departments(task_id,department_id) VALUES ('t','bb')")
-    assert amap.calc_load(db, '2027-01-01')['total'] == {'ББ':1}
+    assert not amap.calc_load(db, '2027-01-01')['total']
     assert not amap.calc_load(db, '2027-02-01')['total']
 
 

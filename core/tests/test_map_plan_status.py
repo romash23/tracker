@@ -204,8 +204,8 @@ def test_load_stages_from_map_without_plan():
     st = amap.load_stages(dict(t, map_plan_end=ru(20)))
     assert st[0]['end'] == day(20)                    # v1.26: дата без года — ближайший к сегодня год
     assert not any(x['start'] for x in amap.load_stages(dict(t, map_plan_end=day(-1))))   # вариант 2: просрочка — нагрузки нет
-    assert amap.load_stages(dict(t, map_plan_end='tbt'))[0]['end'] == day(60)             # даты в карте нет — до срока
-    assert amap.load_stages(dict(t, map_status='Оценка'))[0]['start'] == ''   # оценка нагрузки не даёт
+    assert all(not st['start'] and not st['end'] for st in amap.load_stages(dict(t, map_plan_end='tbt')))  # не дата: без нагрузки, deadline не fallback
+    assert all(st['weight'] == 0 for st in amap.load_stages(dict(t, map_status='Оценка')))  # видимый этап оценки имеет нулевую нагрузку
 
 
 # ---------- API: ручная смена статуса правит план ----------
@@ -253,7 +253,10 @@ def test_extension_needs_reason_and_is_recorded(env):
     assert st['запас'] == day(11) and row(db, 'x')['map_status'] == 'Реализация'
     e = db.query_one('SELECT * FROM task_extensions WHERE task_id=?', ('x',))
     assert e['comment'] == 'ТБ не прислал возражения' and e['new_deadline'] == dl and e['prev_deadline'] == day(60)
-    assert e['days_added'] == (amap._pdate(dl) - amap._pdate(day(60))).days > 0
+    assert dl == day(60)  # карта не меняет baseline
+    assert e['days_added'] == 21  # конец реализации: day(-11) -> day(10)
+    assert json.loads(e['prev_stages_json'])['реализация_согласования']['end'] == day(-11)
+    assert json.loads(e['new_stages_json'])['реализация_согласования']['end'] == day(10)
     # бэклог п.2: продление приходит в ответе и в state — для значка ↻N и подсказки в столбце «Дедлайн»
     x = r.get_json()['task']['extensions']
     assert len(x) == 1 and x[0]['reason'] == 'ТБ не прислал возражения' and x[0]['new'] == dl and x[0]['prev'] == day(60)

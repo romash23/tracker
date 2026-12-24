@@ -72,7 +72,7 @@ async def parity(pg,tag,expected):
  for tid in ['ui_over','ui_nodate']:
   ck(tag+'_'+tid+'_zero',tid not in items and all(v['load']==0 for v in m['tasks'][tid]['banks'].values()) and (tid not in tasks or not any(s.get('start') for s in tasks[tid]['stages'])))
  ck(tag+'_overdue',m['tasks']['ui_over']['overdue'])
- ck(tag+'_virtual_stage',tasks['ui_parts']['stages'][0]['start']==DAY and tasks['ui_parts']['stages'][0]['end']==END,tasks['ui_parts']['stages'])
+ ck(tag+'_virtual_stage',tasks['ui_parts']['stages'][0]['start']==DAY and tasks['ui_parts']['stages'][0]['week_start']==MON and tasks['ui_parts']['stages'][0]['end']==END,tasks['ui_parts']['stages'])
  raw=db.query_one("SELECT * FROM tasks WHERE id='ui_parts'")
  ck(tag+'_no_autofill',not raw.get('start_date') and not any(raw.get(k) for k in raw if k.startswith('stage_') and k.endswith('_start')))
  return m,g,r

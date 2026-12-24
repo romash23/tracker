@@ -9,6 +9,7 @@
 """
 import copy
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -18,9 +19,8 @@ from datetime import datetime, timedelta
 SCHEMA_PATH = Path(__file__).parent / 'schema.sql'
 
 # === Этапы задачи (фича "этапы") =========================================
-# Фиксированный порядок 8 этапов. Хранится ТОЛЬКО дата начала каждого этапа
-# (колонка stage_<key>_start в tasks). Конец этапа вычисляется на лету:
-# день начала следующего непустого этапа - 1; у последнего этапа конец = deadline.
+# Фиксированный порядок 8 этапов. Начала и явные окончания независимы от deadline.
+# NULL в end — legacy (допустим вычисленный конец), пустая строка — конец снят явно.
 TASK_STAGE_ORDER = [
     'подготовка', 'проверка_нжя', 'проверка_соглЦА', 'ос_проф',
     'реализация_возражения', 'реализация_согласования', 'запас', 'оценка_тб',
@@ -62,78 +62,150 @@ TASK_STAGE_COLORS = {
 TASK_TYPES = ['розничная', 'корпоративная']
 # Имена колонок дат начала этапов в таблице tasks
 TASK_STAGE_COLS = ['stage_%s_start' % k for k in TASK_STAGE_ORDER]
+TASK_STAGE_END_COLS = ['stage_%s_end' % k for k in TASK_STAGE_ORDER]
+
+
+def _legacy_map_stage_key(task, today=None):
+    """Historical map date belongs to stored status, never to a later clock-day stage."""
+    from audit_map_import import canon_status, stage_keys_of, parse_day, guess_day, map_closed
+    date_end = parse_day(task.get('map_plan_end')) or guess_day(task.get('map_plan_end'), today, past=map_closed(task))
+    if date_end:
+        pinned = [key for key in TASK_STAGE_ORDER if task.get('stage_%s_end' % key) == date_end]
+        if pinned:
+            return pinned[-1]
+    keys = stage_keys_of(canon_status(task.get('map_status')))
+    if not keys:
+        return None
+    # A recorded status can cover two stages. Resolve within that group only.
+    started = [k for k in keys if parse_day(task.get('stage_%s_start' % k))
+               and parse_day(task.get('stage_%s_start' % k)) <= (str(today)[:10] if today else datetime.now().strftime('%Y-%m-%d'))]
+    representative = {'Подготовка': 'подготовка', 'Проверка': 'проверка_нжя',
+                      'Реализация': 'реализация_возражения', 'Оценка': 'оценка_тб'}
+    return started[-1] if started else representative.get(canon_status(task.get('map_status')), keys[0])
+
+
+def ensure_stage_end_columns(db):
+    cols = {r['name'] for r in db.query('PRAGMA table_info(tasks)')}
+    for col in TASK_STAGE_END_COLS:
+        if col not in cols:
+            db.exec('ALTER TABLE tasks ADD COLUMN "%s" TEXT DEFAULT NULL' % col)
+    # One-time idempotent legacy data migration before statuses can advance.
+    if {'map_plan_end', 'map_status'} <= cols:
+        from audit_map_import import parse_day, guess_day, map_closed
+        for task in db.query("SELECT * FROM tasks WHERE COALESCE(map_plan_end, '')<>''"):
+            end = parse_day(task.get('map_plan_end')) or guess_day(task.get('map_plan_end'), past=map_closed(task))
+            key = _legacy_map_stage_key(task)
+            if key and end and task.get('stage_%s_end' % key) is None:
+                db.exec('UPDATE tasks SET "stage_%s_end"=? WHERE id=? AND "stage_%s_end" IS NULL' % (key, key), (end, task['id']))
 # =========================================================================
 
 
-def _validate_task_stages(stage_map):
-    """Проверяет, что даты начала этапов не убывают (этапы не пересекаются;
-    v1.25: равные даты — этап длительностью 0 дней). stage_map: {stage_key: 'YYYY-MM-DD'|''}. Пустые этапы
-    пропускаются. Возвращает (ok: bool, error: str|None)."""
-    prev = None
-    prev_key = None
-    for key in TASK_STAGE_ORDER:
-        v = str((stage_map or {}).get(key) or '').strip()
-        if not v:
-            continue
-        # v1.25: этап может длиться 0 дней (начало = начало следующего), день стыка считается по крайнему этапу
-        if prev is not None and v < prev:
-            return (False,
-                    'Этап "%s" (%s) начинается раньше предыдущего "%s" (%s): '
-                    'этапы не могут пересекаться.' % (
-                        TASK_STAGE_LABELS.get(key, key), v,
-                        TASK_STAGE_LABELS.get(prev_key, prev_key), prev))
-        prev = v
-        prev_key = key
-    return (True, None)
+def _validate_task_stages(stage_map, end_map=None):
+    """Validate starts and explicit ends in stage order (NULL ends stay legacy).
 
-
-def _compute_task_stages(task):
-    """Собирает список этапов задачи с вычисленными концами.
-
-    Вход: dict задачи (строка из tasks с колонками stage_<key>_start).
-    Выход: список dict в порядке TASK_STAGE_ORDER:
-        {key, label, weight, color, start, end}
-    start/end — строки 'YYYY-MM-DD' или '' если не определено.
-    Правило конца: начало следующего НЕПУСТОГО этапа - 1 день.
-    Для последнего непустого этапа конец = deadline задачи (если задан).
-    Код не падает при пустых/кривых датах.
+    End-only is valid. A zero-day stage may end at start - 1, including
+    equal adjacent starts. No dependency on today, task start or deadline.
+    Accept the legacy start map and the card's {start, end} stage values.
     """
-    deadline = str(task.get('deadline') or '').strip()
-    # Собираем (индекс, ключ, старт) только по заполненным этапам, в порядке.
-    starts = []
+    starts, ends = {}, {}
+    for key in TASK_STAGE_ORDER:
+        value = (stage_map or {}).get(key)
+        start = value.get('start') if isinstance(value, dict) else value
+        end = (value.get('end') if isinstance(value, dict) and 'end' in value
+               else (end_map or {}).get(key))
+        for raw, dates, what in ((start, starts, 'начала'), (end, ends, 'окончания')):
+            text = '' if raw is None else str(raw).strip()
+            if not text:
+                continue
+            try:
+                if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', text):
+                    raise ValueError
+                dates[key] = datetime.strptime(text, '%Y-%m-%d').date()
+            except ValueError:
+                return False, 'Некорректная дата %s этапа "%s"' % (what, TASK_STAGE_LABELS.get(key, key))
+
+    prev, prev_key = None, None
     for idx, key in enumerate(TASK_STAGE_ORDER):
-        sd = str(task.get('stage_%s_start' % key) or '').strip()
-        starts.append(sd)
+        start, end = starts.get(key), ends.get(key)
+        if start is not None:
+            if prev is not None and start < prev:
+                return False, ('Этап "%s" начинается раньше предыдущего "%s": '
+                               'этапы не могут пересекаться.' %
+                               (TASK_STAGE_LABELS.get(key, key), TASK_STAGE_LABELS.get(prev_key, prev_key)))
+            prev, prev_key = start, key
+        if end is None:
+            continue
+        if start is not None and (end - start).days < -1:
+            return False, 'Окончание этапа "%s" раньше начала более чем на один день' % TASK_STAGE_LABELS.get(key, key)
+        if start is None:
+            # Missing start is supported, but cannot reverse the known stage order.
+            earlier = TASK_STAGE_ORDER[:idx]
+            if any(end < ends[k] for k in earlier if k in ends):
+                return False, 'Окончание этапа "%s" раньше окончания предыдущего этапа' % TASK_STAGE_LABELS.get(key, key)
+            if any((end - starts[k]).days < -1 for k in earlier if k in starts):
+                return False, 'Окончание этапа "%s" раньше начала предыдущего этапа' % TASK_STAGE_LABELS.get(key, key)
+        nxt = next((k for k in TASK_STAGE_ORDER[idx + 1:] if k in starts), None)
+        if nxt is not None and end >= starts[nxt]:
+            return False, ('Окончание этапа "%s" пересекается с началом следующего "%s"' %
+                           (TASK_STAGE_LABELS.get(key, key), TASK_STAGE_LABELS.get(nxt, nxt)))
+    return True, None
 
-    def _minus_one_day(ds):
-        try:
-            d = datetime.strptime(ds, '%Y-%m-%d').date() - timedelta(days=1)
-            return d.strftime('%Y-%m-%d')
-        except Exception:
-            return ''
 
-    # Индексы непустых этапов
+def _validate_task_stage_candidate(task, today=None):
+    """Validate the merged row, not read-model deadline/next-start derived ends.
+
+    A dated historical map end is effective only on its current stage and
+    only when that stage's end is NULL; explicit empty overrides it.
+    """
+    starts = {k: task.get('stage_%s_start' % k) for k in TASK_STAGE_ORDER}
+    ends = {k: task.get('stage_%s_end' % k) for k in TASK_STAGE_ORDER}
+    # Validate raw explicit values first: the read model silently drops malformed dates.
+    ok, err = _validate_task_stages(starts, ends)
+    if not ok:
+        return ok, err
+    if task.get('map_plan_end'):
+        from audit_map_import import parse_day, guess_day, map_closed
+        key = _legacy_map_stage_key(task, today)
+        if key and ends[key] is None:
+            ends[key] = parse_day(task['map_plan_end']) or guess_day(task['map_plan_end'], today, past=map_closed(task))
+    return _validate_task_stages(starts, ends)
+
+
+def _compute_task_stages(task, today=None):
+    """Общая read-only модель карточки/карты/Ганта, без выдуманных starts.
+
+    Явный end (включая '') > дата карты текущего этапа > следующий start - 1.
+    Только legacy NULL последнего реально начатого этапа допускает deadline,
+    если он не раньше start и у карты нет собственной даты/текста окончания.
+    """
+    from audit_map_import import parse_day, guess_day, map_closed
+    starts = [str(task.get('stage_%s_start' % k) or '').strip() for k in TASK_STAGE_ORDER]
     filled = [i for i, sd in enumerate(starts) if sd]
+    current = _legacy_map_stage_key(task, today)
+    raw = task.get('map_plan_end')
+    map_date = parse_day(raw) or guess_day(raw, today, past=map_closed(task))
+    deadline = parse_day(task.get('deadline'))
     out = []
     for idx, key in enumerate(TASK_STAGE_ORDER):
         sd = starts[idx]
+        explicit = task.get('stage_%s_end' % key)
         end = ''
-        if sd:
-            # ищем следующий заполненный этап
+        if explicit is not None:
+            end = parse_day(explicit)
+        elif key == current and map_date:
+            end = map_date
+        elif sd:
             nxt = next((j for j in filled if j > idx), None)
             if nxt is not None:
-                end = _minus_one_day(starts[nxt])
-            else:
-                # последний заполненный — конец = deadline
+                try:
+                    end = (datetime.strptime(starts[nxt], '%Y-%m-%d').date() - timedelta(days=1)).isoformat()
+                except ValueError:
+                    pass
+            elif deadline and deadline >= sd and not str(raw or '').strip():
                 end = deadline
-        out.append({
-            'key': key,
-            'label': TASK_STAGE_LABELS.get(key, key),
-            'weight': TASK_STAGE_WEIGHTS.get(key, 1.0),
-            'color': TASK_STAGE_COLORS.get(key, '#888888'),
-            'start': sd,
-            'end': end,
-        })
+        out.append({'key': key, 'label': TASK_STAGE_LABELS.get(key, key),
+                    'weight': TASK_STAGE_WEIGHTS.get(key, 1.0),
+                    'color': TASK_STAGE_COLORS.get(key, '#888888'), 'start': sd, 'end': end})
     return out
 
 
@@ -154,6 +226,7 @@ class TrackerDB:
         self._cache = None
         self._cache_ts = 0.0
         self._init_schema()
+        ensure_stage_end_columns(self)
 
     # ---------------- соединения ----------------
     def _make_conn(self):
@@ -370,11 +443,10 @@ class TrackerDB:
             except Exception:
                 _em = []
             t['extra_meta'] = _em
-            # Этапы: собираем производный объект stages из колонок stage_*_start.
-            # Конец этапа = начало следующего НЕПУСТОГО этапа - 1 день;
-            # у последнего заполненного этапа конец = deadline задачи (если задан).
+            # Единая модель этапов, включая end-only из исторической карты.
             t['curator'] = t.get('curator') or ''
             t['stages'] = _compute_task_stages(t)
+            t['ends'] = {st['key']: st['end'] for st in t['stages']}
 
         if since:
             logs = self.query(
@@ -527,12 +599,37 @@ class TrackerDB:
 
     # ---------------- tasks ----------------
     def upsert_task(self, task_id, payload):
-        row = self.query_one('SELECT id FROM tasks WHERE id=?', (task_id,))
-        # Этапы задачи: payload['stages'] = {stage_key: 'YYYY-MM-DD'|''}
+        row = self.query_one('SELECT * FROM tasks WHERE id=?', (task_id,))
+        # Совместимость: stages[key] = start или {start, end}; отдельный stage_ends тоже поддержан.
         _stages = payload.get('stages') or {}
         if not isinstance(_stages, dict):
             _stages = {}
-        # Вид задачи: 'audit' (аудиторская проверка) | 'other' (другое)
+        _ends = payload.get('stage_ends') or {}
+        if not isinstance(_ends, dict):
+            raise ValueError('Некорректный формат окончаний этапов')
+        _starts = {}
+        _end_vals = []
+        for key in TASK_STAGE_ORDER:
+            value = _stages.get(key)
+            previous_start = (row or {}).get('stage_%s_start' % key) or ''
+            _starts[key] = (value.get('start', previous_start) if isinstance(value, dict) else
+                            _stages.get(key, previous_start)) or ''
+            if isinstance(value, dict) and 'end' in value:
+                end = value['end']
+            elif key in _ends:
+                end = _ends[key]
+            else:
+                # Старый клиент не должен стирать ни explicit, ни историческую дату карты.
+                end = (row or {}).get('stage_%s_end' % key) if row else ''
+                if row and end is None and row.get('map_plan_end'):
+                    from audit_map_import import current_stage_key
+                    if current_stage_key(row) == key:
+                        end = next(st['end'] for st in _compute_task_stages(row) if st['key'] == key) or None
+            if end is not None:
+                end = str(end).strip()
+            _end_vals.append(end)
+        _stages = _starts
+        # Вид задачи: 'audit'  (аудиторская проверка) | 'other' (другое)
         _task_kind = str(payload.get('task_kind') or 'audit').strip()
         if _task_kind not in ('audit', 'other'):
             _task_kind = 'audit'
@@ -540,6 +637,7 @@ class TrackerDB:
             # «Другое»: этапов/типа/руководителя нет; обязателен коэффициент нагрузки.
             _stages = {}
             _stage_vals = ['' for _ in TASK_STAGE_ORDER]
+            _end_vals = ['' for _ in TASK_STAGE_ORDER]
             _task_type = ''
             try:
                 _load_coef = float(payload.get('load_coef'))
@@ -549,9 +647,6 @@ class TrackerDB:
                 raise ValueError('Коэффициент нагрузки должен быть больше нуля')
         else:
             _stage_vals = [str(_stages.get(_k) or '').strip() for _k in TASK_STAGE_ORDER]
-            _ok, _err = _validate_task_stages(_stages)
-            if not _ok:
-                raise ValueError(_err)
             _task_type = str(payload.get('task_type') or '').strip()
             if _task_type not in TASK_TYPES:
                 raise ValueError(
@@ -563,36 +658,44 @@ class TrackerDB:
         # Руководитель проверки: банк (обязателен на уровне API) + сотрудник (опц.)
         _lead_dep = str(payload.get('lead_department') or '').strip()
         _lead_emp = str(payload.get('lead_employee') or '').strip()
+        deadline = str(payload.get('deadline') or '').strip() if 'deadline' in payload else str((row or {}).get('deadline') or '')
+        if _task_kind != 'other':
+            candidate = dict(row or {}, task_kind=_task_kind, deadline=deadline)
+            candidate.update(zip(TASK_STAGE_COLS, _stage_vals))
+            candidate.update(zip(TASK_STAGE_END_COLS, _end_vals))
+            _ok, _err = _validate_task_stage_candidate(candidate)
+            if not _ok:
+                raise ValueError(_err)
         with self.transaction() as tx:
             if row:
                 _links_json = json.dumps(payload.get('links') or [], ensure_ascii=False)
                 _orders_json = json.dumps(payload.get('orders') or [], ensure_ascii=False)
-                _stage_set = ', '.join('%s=?' % c for c in TASK_STAGE_COLS)
+                _stage_set = ', '.join('%s=?' % c for c in TASK_STAGE_COLS + TASK_STAGE_END_COLS)
                 tx.exec(
                     'UPDATE tasks SET name=?, icon=?, description=?, status=?, start_date=?, '
                     'deadline=?, completed_at=?, folder=?, order_ref=?, is_urgent=?, links_json=?, orders_json=?, '
                     'task_type=?, pocket=?, curator=?, task_kind=?, load_coef=?, lead_department=?, lead_employee=?, ' + _stage_set + ' WHERE id=?',
                     (payload['name'], payload['icon'], payload['description'], payload['status'],
-                     payload['start_date'], payload['deadline'], payload['completed_at'],
+                     payload['start_date'], deadline, payload['completed_at'],
                      payload['folder'], payload['order_ref'],
                      1 if payload.get('is_urgent') else 0, _links_json, _orders_json,
-                     _task_type, _pocket, _curator, _task_kind, _load_coef, _lead_dep, _lead_emp, *_stage_vals, task_id))
+                     _task_type, _pocket, _curator, _task_kind, _load_coef, _lead_dep, _lead_emp, *_stage_vals, *_end_vals, task_id))
                 created = False
             else:
                 _links_json = json.dumps(payload.get('links') or [], ensure_ascii=False)
                 _orders_json = json.dumps(payload.get('orders') or [], ensure_ascii=False)
-                _stage_cols_sql = ','.join(TASK_STAGE_COLS)
-                _stage_ph = ','.join('?' for _ in TASK_STAGE_COLS)
+                _stage_cols_sql = ','.join(TASK_STAGE_COLS + TASK_STAGE_END_COLS)
+                _stage_ph = ','.join('?' for _ in TASK_STAGE_COLS + TASK_STAGE_END_COLS)
                 tx.exec(
                     'INSERT INTO tasks (id,name,icon,description,status,start_date,deadline,'
                     'completed_at,folder,order_ref,is_urgent,links_json,orders_json,'
                     'task_type,pocket,curator,task_kind,load_coef,lead_department,lead_employee,' + _stage_cols_sql + ',created_at) '
                     'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,' + _stage_ph + ',?)',
                     (task_id, payload['name'], payload['icon'], payload['description'],
-                     payload['status'], payload['start_date'], payload['deadline'],
+                     payload['status'], payload['start_date'], deadline,
                      payload['completed_at'], payload['folder'], payload['order_ref'],
                      1 if payload.get('is_urgent') else 0, _links_json, _orders_json,
-                     _task_type, _pocket, _curator, _task_kind, _load_coef, _lead_dep, _lead_emp, *_stage_vals,
+                     _task_type, _pocket, _curator, _task_kind, _load_coef, _lead_dep, _lead_emp, *_stage_vals, *_end_vals,
                      payload['created_at']))
                 created = True
             tx.exec('DELETE FROM task_tags WHERE task_id=?', (task_id,))
