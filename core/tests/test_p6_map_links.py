@@ -77,7 +77,9 @@ def test_undated_map_audit_is_a_row_without_bar(env):
     rows = gantt(c, day(0), day(30))
     assert rows['nd']['no_date'] is True and rows['nd']['overdue'] is False
     assert rows['nd']['stage_end'] == '' and not any(s.get('start') for s in rows['nd']['stages'])
-    assert 'nd_done' not in rows and 'nd_cancel' not in rows
+    # решение 24.12: завершённые не показываем, отменённые без дат — строка с пометкой «отменена»
+    assert 'nd_done' not in rows
+    assert rows['nd_cancel']['no_date'] is True and rows['nd_cancel']['closed'] == 'cancelled'
 
 
 def test_overdue_follows_stage_end_not_baseline_deadline(env):

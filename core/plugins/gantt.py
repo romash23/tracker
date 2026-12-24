@@ -364,6 +364,7 @@ body {
 .ms-dd-group { display: inline-flex; flex-direction: column; gap: 2px; }
 .ms-dd-label { font-size: 0.62rem; letter-spacing: .04em; text-transform: uppercase; color: var(--pg-muted, var(--uix-6e6e6e, #6b7280)); font-weight: 700; padding-left: 2px; display: block; margin-bottom: 2px; }
 .head input[type="date"],
+.head input.gg-date-txt,
 .head select {
     padding: 6px 10px;
     border-radius: 8px;
@@ -374,6 +375,13 @@ body {
     font-size: 0.82rem;
 }
 .head input:focus, .head select:focus { outline: none; border-color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
+/* П.13: поля С/По — текст дд.мм.гггг независимо от языка браузера; календарь — скрытый нативный input[type=date] */
+.gg-date { position: relative; display: inline-flex; align-items: center; }
+.head input.gg-date-txt { width: 118px; padding-right: 28px; font-variant-numeric: tabular-nums; box-sizing: border-box; }
+.head input.gg-date-txt.gg-date-bad { border-color: #ef4444 !important; }
+.head input.gg-date-native { position: absolute !important; left: 0; bottom: 0; width: 1px !important; height: 1px !important; padding: 0 !important; border: 0 !important; opacity: 0 !important; pointer-events: none; }
+.gg-date-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: transparent; border: 0; padding: 2px; cursor: pointer; font-size: .8rem; line-height: 1; opacity: .7; }
+.gg-date-btn:hover, .gg-date-btn:focus-visible { opacity: 1; }
 .head button.apply {
     padding: 6px 16px;
     border-radius: 8px;
@@ -905,7 +913,7 @@ body.gg-show-tasks #banksLegend { display: none !important; }
 .gg-load-tbl .gg-load-cell.gg-sel { outline: 3px solid #ffffff; outline-offset: 1px; z-index: 4; box-shadow: 0 0 0 5px #1e88e5; }
 body.trk-theme-light .gg-load-tbl .gg-load-cell.gg-sel { outline-color: #0d2a5c; box-shadow: 0 0 0 5px #64b5f6; }
 .gg-load-tbl .gg-now-col { position: absolute; top: 0; bottom: 0; background: transparent; border-left: 2px solid var(--uix-4cc46f, #2ecc71); border-right: 2px solid var(--uix-4cc46f, #2ecc71); z-index: 2; pointer-events: none; }
-.gg-wk-week { position: relative; }
+.gg-wk-week { position: relative; flex: 0 0 auto; } /* П.14: ширина = WEEK_W, не сжимается flex-ом на длинных периодах */
 .gg-load-tbl .gg-wk-week.today { justify-content: flex-end; padding-bottom: 3px; }
 .gg-wk-week .gg-now-tag { position: absolute; top: 1px; left: 50%; transform: translateX(-50%); font-size: 0.56rem; font-weight: 800; text-transform: uppercase; letter-spacing: .4px; color: #fff; background: #1e9e55; border-radius: 5px; padding: 0 4px; line-height: 1.25; white-space: nowrap; }
 .gg-wk-week.gg-wk-off { background-image: repeating-linear-gradient(-45deg, rgba(140,140,140,0.22) 0 4px, transparent 4px 9px); }
@@ -1060,6 +1068,22 @@ body.trk-theme-light #ganttBox .gg-sau { background: #8a9096; box-shadow: 0 0 0 
 #ganttBox .gg-nodate.gg-nodate-late { color: #ff8a80; border-color: #ff6b61; }
 body.trk-theme-light #ganttBox .gg-nodate { background: rgba(255,255,255,0.96); color: #56616c; border-color: #8a96a0; }
 body.trk-theme-light #ganttBox .gg-nodate.gg-nodate-late { color: #c62828; border-color: #e53935; }
+/* Тёмная тема: светлая штриховка на светлых этапах (серая там темнее заливки) */
+body:not(.trk-theme-light) #ganttBox .gg-sau-col > i.gg-sau-off.gg-sau-lt::before { background: repeating-linear-gradient(-45deg, rgba(255,255,255,0.78) 0 2px, transparent 2px 6px); }
+/* Тёмная тема: контур и просветы светлее фона строки, иначе на тёмном фоне обводка не видна */
+body:not(.trk-theme-light) #ganttBox .gg-sau { background: #56606b; box-shadow: 0 0 0 1px rgba(214,221,228,0.45), 0 1px 4px rgba(0,0,0,0.35); }
+/* Полоса уходит за край периода: прямой край и стрелка */
+#ganttBox .gg-sau.gg-sau-cutl { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+#ganttBox .gg-sau.gg-sau-cutr { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#ganttBox .gg-sau.gg-sau-cutl::before, #ganttBox .gg-sau.gg-sau-cutr::after { position: absolute; top: 0; bottom: 0; width: 12px; z-index: 3; pointer-events: none;
+    display: flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; font-weight: 700; color: #1f2328; text-shadow: 0 0 2px rgba(255,255,255,0.9); }
+#ganttBox .gg-sau.gg-sau-cutl::before { content: '‹'; left: 0; background: linear-gradient(90deg, rgba(0,0,0,0.28), rgba(0,0,0,0)); }
+#ganttBox .gg-sau.gg-sau-cutr::after { content: '›'; right: 0; background: linear-gradient(270deg, rgba(0,0,0,0.28), rgba(0,0,0,0)); }
+#ganttBox .gg-nodate.gg-nodate-closed { border-style: dotted; font-style: italic; }
+/* Линия «сегодня» полупрозрачная */
+.gantt-inner .gg-today-line { opacity: 0.45; }
+/* Легенда этапов: отступ от последней строки, без второй рамки внутри общей */
+#ganttBox .gg-stage-legend { margin-top: 10px; border: 0; border-top: 1px solid var(--pg-card-border, rgba(128,128,128,0.25)); border-radius: 0; background: transparent; padding: 10px 14px 6px; }
 #ganttBox .gg-sau-col > i.gg-man { box-shadow: inset 0 0 0 2px #3949ab; }
 #ganttBox .gg-sau-col > i.gg-man::after { content: '✎'; position: absolute; right: 1px; top: 50%; transform: translateY(-50%); font-size: 8px; line-height: 1; color: #fff; text-shadow: 0 0 2px #1a237e; }
 
@@ -1152,8 +1176,8 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
                 <div class="ms-dd-panel" id="fDeptPanel"></div>
             </div>
             <select id="fTeam"><option value="">Все команды</option></select>
-            <label>С <input type="date" id="fFrom"></label>
-            <label>По <input type="date" id="fTo"></label>
+            <label>С <span class="gg-date"><input type="text" id="fFromTxt" class="gg-date-txt" placeholder="дд.мм.гггг" inputmode="numeric" maxlength="10" autocomplete="off" aria-label="Начало периода, дд.мм.гггг"><input type="date" id="fFrom" class="gg-date-native" tabindex="-1" aria-hidden="true"><button type="button" class="gg-date-btn" data-for="fFrom" title="Выбрать дату в календаре" aria-label="Календарь">📅</button></span></label>
+            <label>По <span class="gg-date"><input type="text" id="fToTxt" class="gg-date-txt" placeholder="дд.мм.гггг" inputmode="numeric" maxlength="10" autocomplete="off" aria-label="Конец периода, дд.мм.гггг"><input type="date" id="fTo" class="gg-date-native" tabindex="-1" aria-hidden="true"><button type="button" class="gg-date-btn" data-for="fTo" title="Выбрать дату в календаре" aria-label="Календарь">📅</button></span></label>
             <select id="fView" style="display:none;" aria-hidden="true">
                 <option value="week">Недели</option>
                 <option value="day">Дни</option>
@@ -1189,10 +1213,13 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
                 <button type="button" data-v="norm" title="Ёмкость = экспертный коэффициент × нормативная численность"><span class="gg-l">Нормативная</span><span class="gg-s">Норм.</span></button>
                 <button type="button" data-v="fact" title="Ёмкость = экспертный коэффициент × фактическая численность (работающие сотрудники)"><span class="gg-l">Фактическая</span><span class="gg-s">Факт.</span></button>
             </div>
-            <div class="gg-seg gg-seg-multi" id="ggStatusSeg" role="group" aria-label="Статус" title="Можно выбрать несколько статусов">
-                <button type="button" data-v="planning"><span class="gg-l">Планирование</span><span class="gg-s">План.</span></button>
-                <button type="button" data-v="approved"><span class="gg-l">Утверждена</span><span class="gg-s">Утв.</span></button>
-                <button type="button" data-v="active">Активна</button>
+            <div class="gg-seg gg-seg-multi" id="ggStatusSeg" role="group" aria-label="Статус" title="«Статус АП», как в карте проверок. Можно выбрать несколько; «Завершено» в Ганте не показывается">
+                <button type="button" data-v="План">План</button>
+                <button type="button" data-v="Подготовка"><span class="gg-l">Подготовка</span><span class="gg-s">Подгот.</span></button>
+                <button type="button" data-v="Проверка"><span class="gg-l">Проверка</span><span class="gg-s">Провер.</span></button>
+                <button type="button" data-v="Реализация"><span class="gg-l">Реализация</span><span class="gg-s">Реализ.</span></button>
+                <button type="button" data-v="Оценка">Оценка</button>
+                <button type="button" data-v="Отмена" title="Отменённые проверки нагрузки не дают; по умолчанию скрыты">Отмена</button>
             </div>
             <button type="button" class="gg-xls-btn" id="ggXlsBtn" title="Выгрузить таблицу в Excel">⬇ Excel</button>
         </div>
@@ -1238,7 +1265,8 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
 'use strict';
 
 /* Единая палитра карты: дни, недели, месяцы, легенда и Excel. */
-var GG_STAGE_COLORS = {'подготовка':'#dbe7f3','проверка_нжя':'#fde68a','проверка_соглЦА':'#fde68a','ос_проф':'#c6efce','реализация_возражения':'#c6efce','реализация_согласования':'#c6efce','запас':'#22c55e','оценка_тб':'#22c55e'};
+/* Группы как в карте (цвет статуса), внутри группы — свой оттенок у каждого этапа. */
+var GG_STAGE_COLORS = {'подготовка':'#dbe7f3','проверка_нжя':'#fde68a','проверка_соглЦА':'#f6c945','ос_проф':'#c6efce','реализация_возражения':'#a6e1b3','реализация_согласования':'#86d197','запас':'#4ade80','оценка_тб':'#16a34a'};
 
 var DAY_W = 44;
 var ROW_H = 42;
@@ -1249,6 +1277,60 @@ function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
         return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
     });
+}
+/* П.13: дата для показа — дд.мм.гггг; разбор ввода дд.мм.гггг (также д.м.гг) -> ISO или null */
+function ggRuDate(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '';
+    var p = iso.split('-'); return p[2] + '.' + p[1] + '.' + p[0];
+}
+function ggParseRu(s) {
+    var m = String(s || '').trim().match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2}|\d{4})$/);
+    if (!m) return null;
+    var d = +m[1], mo = +m[2], y = +m[3]; if (y < 100) y += 2000;
+    var dt = new Date(y, mo - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+    return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+}
+function ggDateSync() {
+    ['fFrom', 'fTo'].forEach(function(id) {
+        var n = document.getElementById(id), t = document.getElementById(id + 'Txt');
+        if (n && t && document.activeElement !== t) { t.value = ggRuDate(n.value); t.classList.remove('gg-date-bad'); }
+    });
+}
+function ggDateInit() {
+    ['fFrom', 'fTo'].forEach(function(id) {
+        var n = document.getElementById(id), t = document.getElementById(id + 'Txt');
+        var b = document.querySelector('.gg-date-btn[data-for="' + id + '"]');
+        if (!n || !t) return;
+        var fromNative = function() { t.value = ggRuDate(n.value); t.classList.remove('gg-date-bad'); t.title = ''; };
+        n.addEventListener('change', fromNative); n.addEventListener('input', fromNative);
+        t.addEventListener('input', function() {
+            var v = t.value.replace(/[^\d.]/g, '');
+            if (!/^\d{1,2}(\.\d{0,2}(\.\d{0,4})?)?$/.test(v)) {
+                var dg = v.replace(/\D/g, '').slice(0, 8);
+                v = dg.slice(0, 2) + (dg.length > 2 ? '.' + dg.slice(2, 4) : '') + (dg.length > 4 ? '.' + dg.slice(4) : '');
+            }
+            if (v !== t.value) t.value = v;
+            t.classList.remove('gg-date-bad'); t.title = '';
+        });
+        var commit = function() {
+            if (!t.value.trim()) { fromNative(); return true; }
+            var iso = ggParseRu(t.value);
+            if (!iso) { t.classList.add('gg-date-bad'); t.title = 'Введите дату в формате дд.мм.гггг'; return false; }
+            t.value = ggRuDate(iso); t.classList.remove('gg-date-bad'); t.title = '';
+            if (n.value !== iso) { n.value = iso; n.dispatchEvent(new Event('change', { bubbles: true })); }
+            return true;
+        };
+        t.addEventListener('change', commit); t.addEventListener('blur', commit);
+        t.addEventListener('keydown', function(ev) {
+            if (ev.key === 'Enter') { ev.preventDefault(); if (commit()) { var a = document.getElementById('fApply'); if (a) a.click(); } }
+        });
+        if (b) b.addEventListener('click', function() {
+            try { if (typeof n.showPicker === 'function') { n.showPicker(); return; } } catch (e) {}
+            n.style.pointerEvents = 'auto'; n.focus(); n.click(); n.style.pointerEvents = '';
+        });
+    });
+    ggDateSync();
 }
 function fmtD(iso) {
     if (!iso) return '';
@@ -1266,13 +1348,15 @@ function isoAddDays(iso, n) {
     return y + '-' + m + '-' + dd;
 }
 
-/* Инициализация диапазона — полгода от понедельника текущей недели */
+/* Инициализация диапазона (недельный режим по умолчанию): 180 дней от понедельника текущей недели,
+   конец округляется вверх до воскресенья — 26 полных недель */
 function initDates() {
     var t = new Date();
     var wd = t.getDay();
     var diff = (wd === 0) ? -6 : (1 - wd);
     var mon = new Date(t.getTime() + diff * 86400000);
-    var end = new Date(mon.getFullYear(), mon.getMonth() + 6, mon.getDate());
+    var end = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 179);
+    while (end.getDay() !== 0) end.setDate(end.getDate() + 1);
     // PATCH v1.0.5: toISOString даёт UTC-сдвиг; пишем вручную
     var iso = function(d) {
         var y = d.getFullYear();
@@ -1284,7 +1368,8 @@ function initDates() {
     document.getElementById('fTo').value = iso(end);
 }
 
-var WEEK_W = 46;         /* ширина недельной колонки (уже, подпись в 2 строки) */
+var WEEK_W_MIN = 46;     /* минимальная ширина недельной колонки (подпись в 2 строки) */
+var WEEK_W = WEEK_W_MIN; /* П.14: фактическая ширина — растягивается на свободное место, см. ggFitWeekW */
 var MONTH_COLORS = ['#3b5ba5','#2e8b7a','#a5683b','#6a4ba5','#a53b5b','#5b8b2e','#8b7a2e','#2e6aa5','#a53b8b','#4ba58b','#a5a53b','#7a2ea5'];
 var MONTH_NAMES = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 
@@ -1643,6 +1728,7 @@ document.addEventListener('click', function(ev) {
     location.reload();
 });
 function load() {
+    ggDateSync();
     var box = document.getElementById('ganttBox');
     box.innerHTML = ggSkeleton();
     var q = '?from=' + encodeURIComponent(document.getElementById('fFrom').value) +
@@ -1756,7 +1842,7 @@ function renderDay(d) {
         var dt = new Date(dk + 'T00:00:00');
         var wd = dt.getDay();
         var cls = 'gg-day';
-        if (wd === 0 || wd === 6) cls += ' weekend';
+        if (isOffDay(dk)) cls += ' weekend' + (wd === 0 || wd === 6 ? '' : ' holiday');
         if (dk === today) cls += ' today';
         html += '<div class="' + cls + '" style="width:' + DAY_W + 'px">';
         html += '<span class="gg-dow">' + DOW[wd] + '</span>';
@@ -1773,7 +1859,7 @@ function renderDay(d) {
     days.forEach(function(dk, i) {
         var dt = new Date(dk + 'T00:00:00');
         var wd = dt.getDay();
-        if (wd === 0 || wd === 6) {
+        if (isOffDay(dk)) {
             html += '<div class="gg-bg-cell" style="left:' + (i * DAY_W) + 'px;width:' + DAY_W + 'px"></div>';
         }
         if (dk === today) {
@@ -1863,6 +1949,7 @@ function renderWeek(d) {
     var weeks = buildWeeks(days);
     if (!weeks.length) { box.innerHTML = '<div class="empty">Пустой диапазон дат</div>'; return; }
     var todayMon = today ? mondayOf(today) : '';
+    WEEK_W = ggFitWeekW(weeks.length);
     var trackW = weeks.length * WEEK_W;
 
     /* Группировка недель по месяцам (по месяцу понедельника) для верхнего слоя */
@@ -1956,6 +2043,15 @@ function ggFitMonthW(n) {
     var avail = w - nameW - 4;
     return Math.max(64, Math.floor(avail / Math.max(1, n)));
 }
+/* П.14: недели растягиваются на ширину окна (не уже WEEK_W_MIN и не шире недели в режиме «Дни»). */
+function ggFitWeekW(n) {
+    var gb = document.getElementById('ganttBox'), bb = document.getElementById('banksBox');
+    var w = Math.max(gb ? gb.clientWidth : 0, bb ? bb.clientWidth : 0);
+    if (!w) { var par = (gb && gb.parentElement) || document.body; w = par.clientWidth || window.innerWidth; }
+    var nameW = window.innerWidth <= 700 ? 220 : NAME_W;
+    var fit = Math.floor((w - nameW - 4) / Math.max(1, n));
+    return Math.min(7 * DAY_W, Math.max(WEEK_W_MIN, fit));
+}
 /* Колбаска проверки для «Недель» и «Месяцев»: сплошная полоса от первой до последней
    активной недели, внутри — блоки по неделям цвета этапа. Подписей нет.
    groups[i] — список понедельников, попадающих в колонку i (неделя: 1, месяц: 4–5). */
@@ -1977,6 +2073,13 @@ function ggOverdueTitle(t) {
     var e = t.stage_end ? fmtD(t.stage_end) : '';
     return ' title="' + esc(e ? 'Просрочено: этап должен был закончиться ' + e : 'Просрочено') + '"';
 }
+/* Светлая заливка этапа (яркость > 0.7): в тёмной теме штриховка выходных — белая полупрозрачная */
+function ggIsLightColor(c) {
+    var m = /^#?([0-9a-f]{6})$/i.exec(String(c || '').trim());
+    if (!m) return false;
+    var n = parseInt(m[1], 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.7;
+}
 function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
     var first = -1, last = -1;
     groups.forEach(function(mons, i) {
@@ -1984,12 +2087,17 @@ function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
         if (any) { if (first < 0) first = i; last = i; }
     });
     if (first < 0) {
+        if (t.no_date && t.closed === 'cancelled') return '<div class="gg-nodate gg-nodate-closed" title="Проверка отменена, дат этапов нет">отменена</div>';
+        if (t.no_date && t.closed === 'done') return '<div class="gg-nodate gg-nodate-closed" title="Проверка завершена, дат этапов нет">завершена</div>';
         if (t.no_date) return '<div class="gg-nodate" title="В карте нет «Даты планируемого завершения» этапа. Укажите её в карте или в карточке проверки">нет даты</div>';
         if (t.overdue && t.stage_end) return '<div class="gg-nodate gg-nodate-late" title="Этап должен был закончиться ' + esc(fmtD(t.stage_end)) + ', статус не сменён. Просроченный этап нагрузки не даёт">просрочено: этап до ' + esc(fmtD(t.stage_end)) + '</div>';
         return '';
     }
     var left = first * cellW + 1, width = (last - first + 1) * cellW - 2;
-    var h = '<div class="gg-sau' + (isDay ? ' gg-sau-day' : '') + '" style="left:' + left + 'px;width:' + width + 'px">';
+    /* Полоса продолжается за край выбранного периода: прямой край и стрелка */
+    var cutL = first === 0 && !!t.cut_left, cutR = last === groups.length - 1 && !!t.cut_right;
+    var cutT = (cutL ? 'Начинается раньше выбранного периода' + (t.real_start ? ' (с ' + fmtD(t.real_start) + ')' : '') : '') + (cutL && cutR ? '; ' : '') + (cutR ? 'Продолжается после выбранного периода' + (t.real_end ? ' (до ' + fmtD(t.real_end) + ')' : '') : '');
+    var h = '<div class="gg-sau' + (isDay ? ' gg-sau-day' : '') + (cutL ? ' gg-sau-cutl' : '') + (cutR ? ' gg-sau-cutr' : '') + '" style="left:' + left + 'px;width:' + width + 'px"' + (cutT ? ' data-cut="' + esc(cutT) + '"' : '') + '>';
     for (var i = first; i <= last; i++) {
         var mons = groups[i] || [], n = Math.max(1, mons.length);
         h += '<span class="gg-sau-col" style="flex:0 1 ' + (cellW - ((i === first ? 1 : 0) + (i === last ? 1 : 0))) + 'px">';
@@ -1998,8 +2106,8 @@ function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
             var col = st ? (ggStageColor(st) || (window.uiC||String)('#888','#a0a0a0')) : ((t.task_kind === 'other' && ggTaskCalcAt(t, '', mn) > 0) ? '#8FA9C9' : '');
             var man = ggTovAny(t.id, isDay ? mondayOf(mn) : mn);
             var off = isDay && isOffDay(mn);
-            var ttl = perLbl(i) + (isDay ? '' : ' · ' + fmtD(mn)) + ': ' + (st ? (LABELS[st.key] || st.label || st.key) : 'нет активного этапа') + (man ? ' · ✎ нагрузка задана вручную' : '');
-            h += '<i class="' + (col ? '' : 'gg-sau-gap') + (man ? ' gg-man' : '') + (off ? ' gg-sau-off' : '') + '"' + (col ? ' style="background:' + col + '"' : '') + ' title="' + esc(ttl) + '"></i>';
+            var ttl = perLbl(i) + (isDay ? '' : ' · ' + fmtD(mn)) + ': ' + (st ? (LABELS[st.key] || st.label || st.key) : 'нет активного этапа') + (man ? ' · ✎ нагрузка задана вручную' : '') + (cutT && ((cutL && i === first) || (cutR && i === last)) ? ' · ' + cutT : '');
+            h += '<i class="' + (col ? '' : 'gg-sau-gap') + (man ? ' gg-man' : '') + (off ? ' gg-sau-off' + (ggIsLightColor(col) ? ' gg-sau-lt' : '') : '') + '"' + (col ? ' style="background:' + col + '"' : '') + ' title="' + esc(ttl) + '"></i>';
         });
         if (!mons.length) h += '<i class="gg-sau-gap"></i>';
         h += '</span>';
@@ -2093,13 +2201,15 @@ var ggMetric = (function() { try { var v = localStorage.getItem('gg.metric'); re
 var ggHcMode = (function() { try { return localStorage.getItem('gg.hc') === 'fact' ? 'fact' : 'norm'; } catch (e) { return 'norm'; } })();
 /* «с предварительными» убрано: какие статусы учитывать, решает фильтр статусов */
 var ggIncPlan = true;
-var GG_STATUS_ALL = ['planning', 'approved', 'active'];
+/* Фильтр статусов (решение 24.12.2026): «Статус АП», как в карте, все кроме «Завершено»; «Отмена» по умолчанию снята */
+var GG_STATUS_ALL = ['План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка', 'Отмена'];
+var GG_STATUS_DEF = ['План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка'];
 var ggStatusSel = (function() {
     try {
-        var v = JSON.parse(localStorage.getItem('gg.status3') || 'null');
+        var v = JSON.parse(localStorage.getItem('gg.status4') || 'null');
         if (Array.isArray(v)) { v = v.filter(function(x) { return GG_STATUS_ALL.indexOf(x) >= 0; }); if (v.length) return v; }
     } catch (e) {}
-    return GG_STATUS_ALL.slice();
+    return GG_STATUS_DEF.slice();
 })();
 /* Завершённые и отменённые проверки не дают нагрузку: с даты zero_from вес = 0 */
 function ggZeroAt(t, day) { return !!(t && t.zero_from && day >= t.zero_from); }
@@ -2700,7 +2810,7 @@ function ggExportTasksPart() {
         var banks = (t.dept_ids || []).map(function(id) { return (ggDeptNames[id] || id) + (id === t.lead_department ? ' (рук.)' : ''); }).join(', ');
         return { name: t.name || '', info: [stLbl[t.status] || t.status || '', t.task_type || '', t.pocket || '', banks, (t.start_date || '').split('-').reverse().join('.'), (t.deadline || '').split('-').reverse().join('.')], cells: cells };
     });
-    return { title: 'Проверки · шаг: ' + ({ week: 'недели', month: 'месяцы', day: 'дни' })[mode] + ' · ' + document.getElementById('fFrom').value + ' — ' + document.getElementById('fTo').value,
+    return { title: 'Проверки · шаг: ' + ({ week: 'недели', month: 'месяцы', day: 'дни' })[mode] + ' · ' + ggRuDate(document.getElementById('fFrom').value) + ' — ' + ggRuDate(document.getElementById('fTo').value),
              info_cols: ['Статус', 'Направление', 'Карман', 'Банки', 'Начало', 'Дедлайн'],
              periods: periods.map(plabel), rows: rows };
 }
@@ -2714,7 +2824,7 @@ function ggExportXls() {
     var payload = { include_load: !!(wantLoad && m), tasks: tasksPart };
     if (wantLoad && m) {
         payload.title = 'Нагрузка по ТБ · ' + segTxt('ggTypeSeg') + ' · численность: ' + segTxt('ggHcSeg').toLowerCase()
-            + ' · статусы: ' + ggStatusSel.map(function(v) { return (GG_STATUS_LBL[v] || v).toLowerCase(); }).join(', ') + ' · ' + document.getElementById('fFrom').value + ' — ' + document.getElementById('fTo').value;
+            + ' · статусы: ' + ggStatusSel.map(function(v) { return (GG_STATUS_LBL[v] || v).toLowerCase(); }).join(', ') + ' · ' + ggRuDate(document.getElementById('fFrom').value) + ' — ' + ggRuDate(document.getElementById('fTo').value);
         payload.periods = m.pinfo.map(function(p) { return p.short || p.label.replace(/^неделя /, ''); });
         payload.rows = m.rows.map(function(r) {
             return { name: r.name, cap: r.cap, total: r.total,
@@ -2930,6 +3040,7 @@ document.addEventListener('keydown', function(ev) {
 
 /* --- Запуск --- */
 document.getElementById('fApply').addEventListener('click', load);
+ggDateInit();
 document.getElementById('fTeam').addEventListener('change', load);
 document.getElementById('fView').addEventListener('change', function() {
     ggSegMark('ggViewSeg', this.value);
@@ -3019,7 +3130,7 @@ document.getElementById('ggXlsBtn').addEventListener('click', ggExportXls);
             if (Math.abs(window.innerWidth - lastW) < 8) return;
             lastW = window.innerWidth;
             var v = document.getElementById('fView');
-            if (v && v.value === 'month' && window.__ggLastData) ggRerender();
+            if (v && (v.value === 'month' || v.value === 'week') && window.__ggLastData) ggRerender();
         }, 250);
     });
 })();
@@ -3054,7 +3165,7 @@ ggSetShow(ggLsGet('gg.show2') || 'banks');
             ggStatusSel.sort(function(a, c) { return GG_STATUS_ALL.indexOf(a) - GG_STATUS_ALL.indexOf(c); });
         }
         stMark();
-        ggLsSet('gg.status3', JSON.stringify(ggStatusSel));
+        ggLsSet('gg.status4', JSON.stringify(ggStatusSel));
         load();
     });
 })();
@@ -3088,6 +3199,47 @@ document.addEventListener('click', function(ev) {
 # ============================================================
 # Регистрация в приложении
 # ============================================================
+# Фильтр статусов Ганта (решение Романа 24.12.2026): значения «Статуса АП», как в карте проверок, все кроме «Завершено».
+GG_AP_OPEN = ('План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка')
+# старые коды статусов трекера в параметре status= (сохранённые ссылки, прежняя страница) — синонимы
+GG_AP_LEGACY = {'planning': GG_AP_OPEN, 'approved': GG_AP_OPEN, 'active': GG_AP_OPEN, 'paused': GG_AP_OPEN,
+                'done': ('Завершено',), 'archived': ('Завершено',), 'cancelled': ('Отмена',)}
+
+
+def _gg_ap_sel(vals):
+    """Параметр status= -> множество «Статусов АП». Пусто или нераспознано — все, кроме «Завершено» (с «Отменой»)."""
+    import audit_map_import as _amap
+    out = set()
+    for v in vals or []:
+        v = (v or '').strip()
+        if v in GG_AP_LEGACY:
+            out.update(GG_AP_LEGACY[v])
+            continue
+        c = _amap.canon_status(v)
+        if c in _amap.STATUS_LIST:
+            out.add(c)
+        elif _amap._norm(c) in _amap.STATUS_CANCEL:
+            out.add('Отмена')
+        elif _amap._norm(c) in _amap.STATUS_DONE:
+            out.add('Завершено')
+    return out or set(GG_AP_OPEN) | {'Отмена'}
+
+
+def _gg_ap_status(t, today, _amap):
+    """«Статус АП» задачи для фильтра Ганта — как в карте: завершённая/отменённая (в трекере или в карте) ->
+    «Завершено»/«Отмена»; иначе статус этапа плана на сегодня (plan_status), иначе «Статус АП» из карты, иначе «План»."""
+    st = t.get('status') or ''
+    ms = _amap.canon_status(t.get('map_status'))
+    if st in ('done', 'archived') or _amap.tracker_status(ms) == 'done':
+        return 'Завершено'
+    if st == 'cancelled' or _amap.tracker_status(ms) == 'cancelled':
+        return 'Отмена'
+    p = _amap.plan_status(t, today)[0]
+    if p:
+        return p
+    return ms if ms in GG_AP_OPEN else 'План'
+
+
 def _g_periods(t):
     import json as _json
     try:
@@ -3203,7 +3355,7 @@ def register(app, db, hooks):
             return out_v
         dept_sel = _multi('department')      # список выбранных банков (пусто = все)
         team = request.args.get('team', '').strip()
-        status_sel = set(_multi('status'))   # мультивыбор статусов (пусто = все)
+        status_sel = _gg_ap_sel(_multi('status'))   # «Статус АП» (как в карте); пусто = все, кроме «Завершено»
         f_type = request.args.get('task_type', '').strip()
         ov_scope = f_type if f_type in _OV_SCOPES else 'oam'
         # «Розничная без ПВР»: розничные проверки, кроме кармана ПВР
@@ -3265,8 +3417,19 @@ def register(app, db, hooks):
 
         out = []
         for t in data.get('tasks', []):
-            if status_sel and (t.get('status') or 'active') not in status_sel:
+            _st = t.get('status') or 'active'
+            # Решение 24.12 (вечер): фильтр по «Статусу АП», как в карте. «Отмена» — только если выбрана
+            # (нагрузку отменённые не дают: zero_from = '0000-00-00'); «Завершено» в фильтре нет — скрыты.
+            _ap = _gg_ap_status(t, today, _amap)
+            if _ap not in status_sel:
                 continue
+            _closed = ''
+            if (t.get('task_kind') or 'audit') != 'other':
+                if t.get('status') == 'done' or _amap.tracker_status(t.get('map_status')) == 'done':
+                    _closed = 'done'
+                elif t.get('status') == 'cancelled' or _amap.tracker_status(t.get('map_status')) == 'cancelled':
+                    _closed = 'cancelled'
+                # отменённые (если «Отмена» выбрана) без дат — строкой с пометкой «отменена»
             _is_extra = (t.get('task_kind') == 'other' and (t.get('other_subkind') or '') == 'audit_extra')
             if ((t.get('task_kind') or 'audit')) not in kind_set and not (_is_extra and 'audit' in kind_set):
                 continue
@@ -3313,12 +3476,27 @@ def register(app, db, hooks):
                     # П.6: в окне нет полосы, но проверка есть в карте — строка без полосы с пометкой:
                     # «нет даты» (ни этапов, ни «Даты планируемого завершения») или «просрочено» (этап кончился
                     # до начала окна, как красная дата в карте). Закрытые и будущие вне окна — не показываем.
-                    if _amap.map_closed(t) or t.get('status') == 'archived':
+                    if t.get('status') == 'archived':
                         continue
-                    if not any(a and b for a, b in stage_windows) and not map_end:
+                    if _closed:
+                        # закрытая проверка вне окна: строка только если дат нет совсем
+                        if any(a or b for a, b in stage_windows) or map_end or sd or dl:
+                            continue
+                        no_date = True
+                    elif not any(a and b for a, b in stage_windows) and not map_end:
                         no_date = True
                     elif not (map_end and map_end < d1_iso and _amap.stage_overdue(t, today)):
                         continue
+            # Полоса уходит за край окна (стрелка у края): реальное начало — явные даты, не начало окна
+            if (t.get('task_kind') or 'audit') == 'other':
+                real_start, real_end = sd, dl
+            else:
+                _starts = [v for k, v in t.items() if k.startswith('stage_') and k.endswith('_start') and v] + ([sd] if sd else [])
+                real_start = min(_starts) if _starts else ''
+                _ends = [b for a, b in stage_windows if a and b]
+                real_end = max(_ends) if _ends else (map_end or '')
+            cut_left = bool(real_start and real_start < d1_iso and (not real_end or real_end >= d1_iso))
+            cut_right = bool(real_end and real_end > d2_iso and (not real_start or real_start <= d2_iso))
             active_days = []
             for l in logs_by_task.get(t['id'], []):
                 ld = l.get('date') or ''
@@ -3347,11 +3525,17 @@ def register(app, db, hooks):
                 'name': t.get('name', ''),
                 'icon': t.get('icon', '📋'),
                 'status': t.get('status', 'active'),
+                'ap_status': _ap,
                 'zero_from': '0000-00-00' if _amap.map_overdue(t, today) else _g_zero_from(t, today),
                 'start_date': sd or d1_iso,
                 'deadline': dl or d2_iso,
                 'overdue': overdue,
                 'no_date': no_date,
+                'closed': _closed,
+                'cut_left': cut_left,
+                'cut_right': cut_right,
+                'real_start': real_start if cut_left else '',
+                'real_end': real_end if cut_right else '',
                 'stage_end': stage_end,
                 'active_days': active_days,
                 'stages': stages,   # тот же расчёт с началом окна; без fallback из deadline

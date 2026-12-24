@@ -102,7 +102,7 @@ async def main():
     if mode=='day':
      offs=[x for x in data if x.get('off')]
      ck(tag+'_day_offday_hatch',bool(offs) and all(x['off']['bg']==x['color'] and x['off']['opacity']=='1' and 'repeating-linear-gradient' in x['off']['hatch'] and x['off']['inset']==['0px']*4 for x in offs),data)
-    colors={'s_historical':'rgb(253, 230, 138)','s_prep':'rgb(219, 231, 243)','s_real':'rgb(198, 239, 206)','s_eval':'rgb(34, 197, 94)'}
+    colors={'s_historical':'rgb(253, 230, 138)','s_prep':'rgb(219, 231, 243)','s_real':'rgb(198, 239, 206)','s_eval':'rgb(22, 163, 74)'}
     ck(tag+'_'+mode+'_palette',all(x.get('color')==colors[x['id']] for x in data),data)
     if mode in ('week','day'):await shot(gp,'gantt_'+mode+'_'+tag)
    await gp.close()

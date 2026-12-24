@@ -290,7 +290,7 @@ def read_rows(raw):
                 break
         if head is None:
             raise ValueError('На листе «%s» не найдена шапка со столбцом «Наименование АП»' % SHEET)
-        cmap, banks = {}, {}
+        cmap, banks, other = {}, {}, []
         for j, c in enumerate(head):
             h = _norm(c)
             if not h:
@@ -300,9 +300,17 @@ def read_rows(raw):
                 # шапка листа: банки идут дважды (баллы слева, «Нагрузка» справа) — берём первое вхождение
                 banks.setdefault(up, j)
                 continue
-            for pref, key in HEADERS:
-                if h.startswith(pref) and key not in cmap:
+            other.append((j, h))
+        # П.15: префиксы по приоритету HEADERS (сначала точные), а не по порядку столбцов — иначе «Дата начала»
+        # левее «Даты планируемого завершения» захватывала plan_end по общему префиксу «дата».
+        used = set()
+        for pref, key in HEADERS:
+            if key in cmap:
+                continue
+            for j, h in other:
+                if j not in used and h.startswith(pref):
                     cmap[key] = j
+                    used.add(j)
                     break
         rows, warns = [], []
         for n, r in enumerate(it, start=hidx + 2):

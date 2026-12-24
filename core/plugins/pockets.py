@@ -447,6 +447,7 @@ function css() {
     '.pk-edrow .pk-cnt{font-size:.7rem;opacity:.75;min-width:44px;text-align:right;white-space:nowrap}',
     '.pk-shb{font-size:.68rem;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(168,85,247,.18);color:#c084fc;white-space:nowrap}body.trk-theme-light .pk-shb{color:#7e22ce}',
     '.pk-edrow .pk-btn[disabled]{opacity:.35;cursor:not-allowed}',
+    '.pk-dis{display:inline-flex;cursor:help}.pk-dis .pk-btn[disabled]{pointer-events:none}',
     '.pk-edadd{display:flex;gap:6px;margin-top:8px}.pk-edadd input{flex:1;padding:4px 7px;border-radius:6px;border:1px dashed rgba(38,162,105,.7);background:transparent;color:inherit;font:inherit;font-size:.82rem}',
     '.pk-edbar{position:sticky;bottom:-18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:10px 0 4px;background:inherit}',
     '.pk-box .pk-edbar{background:#1d2026}body.trk-theme-light .pk-box .pk-edbar{background:#fff}',
@@ -669,15 +670,17 @@ function edRender() {
     var RO = !ST.d.can_edit, Y = ST.year, sh = edShared();
     var h = '<div id="pkEd"><div class="pk-edhint">' + (RO ? 'Просмотр: менять справочник и планы может администратор. ' : 'Карманы и план задаются на каждый год отдельно. Порядок — перетаскиванием за ⋮⋮ или стрелками; переименование переносится в проверки ' + Y + ' года. ')
         + '<b>План</b> — сколько проверок нужно завести в карман за год, <b>факт</b> — проверки ' + Y + ' года с этим карманом (по дате начала, без отменённых). '
-        + '<span class="pk-shb">⇄ общий</span> — такой же карман есть в другом направлении.</div>';
+        + '<span class="pk-shb">⇄ общий</span> — такой же карман есть в другом направлении.'
+        + (RO ? '' : ' Кнопка <b>⇄ ' + DMETA['корпоративная'].ic + '/' + DMETA['розничная'].ic + '</b> добавляет такой же карман в другое направление. Корзина неактивна, если карман уже указан в проверках года, — его можно только закрыть, сняв «актив.».') + '</div>';
     var pp = ST.d.prev_pockets || [];
     if (!RO && ST.d.prev_year && pp.length) {
         var left = edPrevLeft();
         h += '<div class="pk-prev"><span>📥 В ' + ST.d.prev_year + ' году карманов: <b>' + pp.length + '</b>' + (left ? ', нет в ' + Y + ': <b>' + left + '</b>' : ' — все уже есть в ' + Y) + '</span>'
            + (left ? '<button class="pk-btn mini pri" data-act="edprev">Подтянуть из ' + ST.d.prev_year + '</button><span class="pk-mute">добавятся как новые: до сохранения их можно переименовать или удалить, план не переносится</span>' : '') + '</div>';
     }
-    h += '<div class="pk-ed">';
-    ['корпоративная', 'розничная'].forEach(function(dr) {
+    h += '<div class="pk-ed' + (ST.dir ? ' pk-ed-one' : '') + '">';
+    // Фильтр направления в шапке действует и на справочник; скрытое направление остаётся в модели и не теряется при сохранении
+    ['корпоративная', 'розничная'].filter(function(dr) { return !ST.dir || ST.dir === dr; }).forEach(function(dr) {
         var M = DMETA[dr], list = ST.ed.cols[dr], other = dr === 'корпоративная' ? 'розничная' : 'корпоративная';
         var seen = {}, live = list.filter(function(x) { return !x.del && nkey(x.name); });
         list.forEach(function(it) { var k = nkey(it.name); if (k && !it.del) seen[k] = (seen[k] || 0) + 1; });
@@ -701,7 +704,9 @@ function edRender() {
                + (RO ? '' : '<button class="pk-btn mini" data-act="edup" data-dir="' + e(dr) + '" data-i="' + i + '" title="Выше"' + (i ? '' : ' disabled') + '>↑</button>'
                    + '<button class="pk-btn mini" data-act="eddown" data-dir="' + e(dr) + '" data-i="' + i + '" title="Ниже"' + (i < list.length - 1 ? '' : ' disabled') + '>↓</button>'
                    + (it.del ? '<button class="pk-btn mini" data-act="edundel" data-dir="' + e(dr) + '" data-i="' + i + '" title="Вернуть">↺</button>'
-                             : '<button class="pk-btn mini" data-act="eddel" data-dir="' + e(dr) + '" data-i="' + i + '"' + (canDel ? ' title="Удалить"' : ' disabled title="Карман указан в проверках ' + Y + ' года — его можно только закрыть (снять «актив.»)"') + '>🗑</button>'))
+                             : (canDel ? '<button class="pk-btn mini" data-act="eddel" data-dir="' + e(dr) + '" data-i="' + i + '" title="Удалить карман">🗑</button>'
+                                      /* П.12: у disabled-кнопки браузеры не всегда показывают title — подсказка на обёртке */
+                                      : '<span class="pk-dis" title="Нельзя удалить: карман указан в проверках ' + Y + ' года (' + (it.tasks || 0) + '). Его можно только закрыть — снять «актив.»"><button class="pk-btn mini" data-act="eddel" data-dir="' + e(dr) + '" data-i="' + i + '" disabled aria-label="Удаление недоступно: карман указан в проверках">🗑</button></span>')))
                + '</div>';
         });
         if (!RO) h += '<div class="pk-edadd"><input type="text" maxlength="100" data-edadd="' + e(dr) + '" placeholder="Новый карман (Enter — добавить)"><button class="pk-btn mini" data-act="edadd" data-dir="' + e(dr) + '">+ Добавить</button></div>';
