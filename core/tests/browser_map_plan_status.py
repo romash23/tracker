@@ -3,7 +3,7 @@
 1. «Статус АП» in the audit map follows the plan stages: План / Подготовка / Проверка / Реализация / Оценка ТБ (stages
    «Запас» and «Оценка ТБ»), colours of the status table; a task without stage dates keeps its file status. Users and
    guests do not see «План» tasks.
-2. «Оценка ТБ» stays in the map (rating eval bar, rating_eval notification to admins); the task becomes «Завершено» and
+2. Status «Оценка» (stage «Оценка ТБ») stays in the map (rating eval bar, rating_eval notification to admins); the task becomes «Завершено» and
    leaves the map only when the superadmin approves its row of the rating project table.
 3. The status editor offers every status except «Завершено» («Отмена» from the UI cancels the task). A status change
    edits the plan: forward — the first stage of the chosen status starts today, the skipped stages become 0 days;
@@ -32,8 +32,8 @@ def ck(name,ok,info=None):
  return bool(ok)
 srv=None;H={'X-CSRF-Token':'map-csrf'}
 COLORS={'План':(229,231,235),'Подготовка':(219,231,243),'Проверка':(253,230,138),'Реализация':(198,239,206),
-        'Оценка ТБ':(34,197,94),'Завершено':(21,128,61),'Отмена':(75,85,99)}
-KEYS={'План':'plan','Подготовка':'prep','Проверка':'check','Реализация':'real','Оценка ТБ':'eval','Завершено':'done','Отмена':'cancel'}
+        'Оценка':(34,197,94),'Завершено':(21,128,61),'Отмена':(75,85,99)}
+KEYS={'План':'plan','Подготовка':'prep','Проверка':'check','Реализация':'real','Оценка':'eval','Завершено':'done','Отмена':'cancel'}
 def day(n):
  try:
   from zoneinfo import ZoneInfo;from datetime import datetime;t=datetime.now(ZoneInfo('Europe/Samara')).date()
@@ -47,7 +47,7 @@ PLANS={'plan':{'подготовка':5,'проверка_нжя':20},'prep':{'�
  'cancel':{'подготовка':-3,'проверка_нжя':10},
  'fwd':{'подготовка':-20,'проверка_нжя':-5,'проверка_соглЦА':3,'ос_проф':12,'реализация_возражения':20},  # вперёд
  'ext':{'ос_проф':-5,'реализация_возражения':-1,'реализация_согласования':10}}  # перенос даты -> срок и причина
-EXPECT={'plan':'План','prep':'Подготовка','check':'Проверка','real':'Реализация','eval':'Оценка ТБ','back':'Оценка ТБ',
+EXPECT={'plan':'План','prep':'Подготовка','check':'Проверка','real':'Реализация','eval':'Оценка','back':'Оценка',
         'cancel':'Подготовка','fwd':'Проверка','ext':'Реализация'}
 REASON_EXT='Тест v1.25: перенос по просьбе ТБ';REASON_BACK='Тест v1.25: застряли на реализации'
 T={}
@@ -148,7 +148,7 @@ ED_JS="""(()=>{const e=document.getElementById('kpEdPop');if(!e)return null;cons
  note:(e.querySelector('.kp-ed-plan')||{}).textContent||'',end:en?en.value:null,end_disabled:en?en.disabled:null,reason:rr?!rr.hidden:null,
  prev:(e.querySelector('#kpEdPrev')||{}).textContent||'',msg:(e.querySelector('.kp-ed-msg')||{}).textContent||''}})()"""
 STATE_JS="id=>{const t=window.__trkState.tasks.find(x=>x.id===id);return t&&{status:t.status,map_status:t.map_status,map_end:t.map_end,deadline:t.deadline}}"
-ALL_MANUAL=['План','Подготовка','Проверка','Реализация','Оценка ТБ','Отмена']
+ALL_MANUAL=['План','Подготовка','Проверка','Реализация','Оценка','Отмена']
 def row(tid):
  return db.query_one('SELECT * FROM tasks WHERE id=?',(tid,))
 def exts(tid):
@@ -261,7 +261,7 @@ async def editor_and_bell(br):
   ck('days_left_cell',bool(q) and q['days']=='20 дн.',q)
   # 5. back: Оценка ТБ -> Реализация; the last Реализация stage runs until today, Запас/Оценка ТБ move after it
   tid=T['back']['id'];n0=len(exts(tid));o=await open_ed(tid)
-  ck('back_editor_current',o['on']=='Оценка ТБ',o)
+  ck('back_editor_current',o['on']=='Оценка',o)
   j=await pick('Реализация');p=j.get('preview') or {};o=await pg.evaluate(ED_JS);report['back_preview']=p
   ck('back_preview',changes(p)=={'запас':(day(-4),day(1)),'оценка_тб':(day(-1),day(4))} and p.get('deadline')==day(65)
      and j.get('need_reason') and o['reason'],{'ch':changes(p),'deadline':p.get('deadline'),'need':j.get('need_reason')})
@@ -283,7 +283,7 @@ async def editor_and_bell(br):
   report['bell']=b
   ck('bell_no_reset_all',not b['global'] and b['readall'] and 'Сбросить' not in b['heads'],b['heads'])
   ck('bell_date_format',bool(b['metas']) and all(re.match(r'^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}',m) for m in b['metas']),b['metas'])
-  ck('bell_eval_notification',bool(b['eval']) and 'Оценка ТБ' in b['eval']['text'] and 'Завершено' not in b['eval']['text'] and b['eval']['link'],b['eval'])
+  ck('bell_eval_notification',bool(b['eval']) and '«Оценка»' in b['eval']['text'] and 'Завершено' not in b['eval']['text'] and b['eval']['link'],b['eval'])
   await snap(pg,'bell_classic_light')
   await pg.evaluate('document.body.click()');await pg.wait_for_timeout(200)  # окно колокольчика закрывается кликом вне его
   # 7. rating tab: «Оценка ТБ» waits for the evaluation, the task moved back does not
@@ -294,7 +294,7 @@ async def editor_and_bell(br):
   await pg.wait_for_timeout(2500);await snap(pg,'rating_eval_classic_light')  # тосты «Сохранено» успевают закрыться
   # 8. the superadmin approves the rating row of the task -> «Завершено», the task leaves the map
   tid=T['eval']['id'];r=row(tid)
-  ck('eval_open_before_approval',(r['status'],r['map_status'])==('active','Оценка ТБ'),{'status':r['status'],'map_status':r['map_status']})
+  ck('eval_open_before_approval',(r['status'],r['map_status'])==('active','Оценка'),{'status':r['status'],'map_status':r['map_status']})
   ca=client(users['admin']['id']);cs=client(users['superadmin']['id'])
   D=ca.get('/api/plugins/rating/data').get_json();cols=D['projects']['columns']
   pos=lambda name:str(next(i for i,c in enumerate(cols) if c.strip().lower().startswith(name)))
@@ -302,7 +302,7 @@ async def editor_and_bell(br):
   new={pos('название'):T['eval']['name'].strip(),pos('квартал'):q,pos('направление'):'К',pos('вид проекта'):'Аудиторский',pos('бб'):3,pos('мб'):2}
   r1=ca.post('/api/plugins/rating/edit/projects',json={'version':D['version'],'cells':[],'deleted_rows':[],'new_rows':[new]},headers=H).get_json()
   ck('approval_row_saved',r1.get('success'),r1)
-  r=row(tid);ck('pending_row_keeps_eval',(r['status'],r['map_status'])==('active','Оценка ТБ'),{'status':r['status'],'map_status':r['map_status']})
+  r=row(tid);ck('pending_row_keeps_eval',(r['status'],r['map_status'])==('active','Оценка'),{'status':r['status'],'map_status':r['map_status']})
   D=cs.get('/api/plugins/rating/data').get_json();key=T['eval']['name'].strip()
   aid=[x['id'] for x in (D.get('approvals') or {}).get('pending',[]) if x.get('row_pos') is not None
        and any(str(v).strip()==key for v in (x.get('after') or {}).values())]

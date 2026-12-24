@@ -1250,9 +1250,10 @@ function trkMapTableHtml(tasks) {
     return h + '</tbody></table>';
 }
 /* ---- Нагрузка ТБ по «Карте проверок»: столбцы банков (кнопка «⚖ Нагрузка ТБ») и окно «📊 Текущая нагрузка».
-   Источник — /api/tracker/map/load (audit_map_import.map_load): балл «Загрузки ТБ» (tasks.map_scores_json)
-   × коэффициент «Статуса АП». Ячейка хранит балл; правка пишет map_scores_json через /api/tracker/map/task,
-   после чего итоги перечитываются. Даты этапов и Гант не используются: история нагрузки — на Ганте. ---- */
+   v1.26: источник — /api/tracker/map/load (audit_map_import.map_load) — единый расчёт карточки, как Гант и рейтинг:
+   этап (даты плана или этап из карты) × коэффициент банка (баллы «Загрузки ТБ» из Excel, иначе участники) + ручные
+   правки. Ячейка показывает нагрузку текущей недели; правка (scores/batch) пишет ручную правку ТЕКУЩЕГО этапа в общую
+   с Гантом таблицу правок. Баллы «Загрузки ТБ» меняет только импорт Excel. ---- */
 function kpTaskClosed(t) { return /^(done|cancelled)$/.test(t.status || '') || /^(завершен[оа]?|отмена|отменено|отменена)$/.test(String(t.map_status || '').trim().toLowerCase().replace(/ё/g,'е')); }
 function kpLdDirty() { return kp.ldSession && (Object.keys(kp.ldSession.drafts).length > 0 || !!document.querySelector('.kp-ld-inp')); }
 function kpLdControls() {
@@ -1264,7 +1265,7 @@ function kpLdControls() {
 function kpLdBegin() {
     if (!kp.ld || !kp.ld.can_edit || kp.ldSession) return;
     kp.ldSession={original:{},drafts:{}};
-    (state.tasks||[]).forEach(function(t) { kp.ldSession.original[t.id]=Object.assign({},trkMapScores(t)||{}); });
+    (state.tasks||[]).forEach(function(t) { var row=kp.ld.tasks[t.id], o={}; if(row) (kp.ld.banks||[]).forEach(function(b){ var x=row.banks[b.id]; if(x && Math.round((+x.load||0)*100)) o[b.abbr]=Math.round(x.load*100)/100; }); kp.ldSession.original[t.id]=o; });
     kpRerender();
 }
 function kpLdCancel() { if (kp.ldSaving) return; kp.ldSession=null; kpLdFetch(); }
@@ -1297,10 +1298,11 @@ function kpLdCells(t, banks) {
     banks.forEach(function(b, i) {
         var x = row.banks[b.id], cls = 'kp-ld' + (i ? '' : ' kp-ld-first');
         cls += (x && x.lead ? ' kp-ld-lead' : '') + (x && !x.load ? ' kp-ld-zero' : '') + (x ? '' : ' kp-ld-empty') + (edit ? ' kp-ld-ed' : '');
-        var tip = b.name + (x ? (x.lead ? ' · руководитель' : ' · участник') + '\nБалл: ' + kpLdNum(x.v) + ' × ' + (row.status || 'статус не задан') + ' ' + kpLdNum(row.k) + ' = нагрузка ' + kpLdNum(x.load) : ' · не участвует')
+        cls += (x && x.man ? ' kp-ld-man' : '');
+        var tip = b.name + (x ? (x.lead ? ' · руководитель' : ' · участник') + '\nНагрузка недели: ' + kpLdNum(x.load) + (x.man ? ' — ручная правка (общая с Гантом)' : ' = коэф. банка ' + kpLdNum(x.v) + ' × ' + (row.stage || row.status || 'этап не задан') + ' ' + kpLdNum(row.k)) : ' · не участвует') + (row.overdue ? '\nЭтап из карты просрочен — в нагрузку не входит' : '')
             + (edit ? '\nВвод числа, Enter/F2 или двойной щелчок — правка; Delete — очистить; стрелки — переход' : '');
-        h += '<td class="' + cls + '" data-ld-bank="' + escapeHtml(b.id) + '" data-ld-abbr="' + escapeHtml(b.abbr) + '"' + (edit ? ' tabindex="0" role="gridcell" aria-label="' + escapeHtml(b.abbr) + ': ' + (x ? kpLdNum(x.v) : 'пусто') + '"' : '') + ' title="' + escapeHtml(tip) + '">'
-            + (x && x.lead ? '<i class="kp-ld-crown" aria-label="руководитель">👑</i>' : '') + (x ? kpLdNum(x.v) : '') + '</td>';
+        h += '<td class="' + cls + '" data-ld-bank="' + escapeHtml(b.id) + '" data-ld-abbr="' + escapeHtml(b.abbr) + '"' + (edit ? ' tabindex="0" role="gridcell" aria-label="' + escapeHtml(b.abbr) + ': ' + (x ? kpLdNum(x.load) : 'пусто') + '"' : '') + ' title="' + escapeHtml(tip) + '">'
+            + (x && x.lead ? '<i class="kp-ld-crown" aria-label="руководитель">👑</i>' : '') + (x ? kpLdNum(x.load) : '') + '</td>';
     });
     return h;
 }
@@ -1319,7 +1321,7 @@ function kpLdSave(tid, abbr, v, then) {
     if(v) sc[abbr]=v; else delete sc[abbr];
     function norm(x){var y={};Object.keys(x).sort().forEach(function(k){if(+x[k])y[k]=+x[k];});return JSON.stringify(y);}
     if(norm(sc)===norm(ses.original[tid]||{})) delete ses.drafts[tid]; else ses.drafts[tid]=sc;
-    var row=kp.ld.tasks[tid]; if(row) (kp.ld.banks||[]).forEach(function(bank){var val=sc[bank.abbr];if(val){var old=row.banks[bank.id]||{};row.banks[bank.id]={v:val,load:val*row.k,lead:old.lead || row.lead===bank.id || ((state.tasks||[]).find(function(t){return t.id===tid;})||{}).lead_department===bank.id};}else delete row.banks[bank.id];});
+    var row=kp.ld.tasks[tid]; if(row) (kp.ld.banks||[]).forEach(function(bank){var val=+sc[bank.abbr]||0, old=row.banks[bank.id]; if(!val && !old) return; var o0=(ses.original[tid]||{})[bank.abbr]||0; if(Math.abs(val-o0)<0.005 && old && !old.draft) return; row.banks[bank.id]={v:old?old.v:0,load:val,man:true,draft:true,lead:old?old.lead:(row.lead===bank.id)};});
     kpRerender(); if(then)then();return Promise.resolve();
 }
 function kpLdEdit(td, first) {
@@ -1327,7 +1329,7 @@ function kpLdEdit(td, first) {
     var tr = td.closest('tr'), tid = tr && tr.getAttribute('data-id'), bank = td.getAttribute('data-ld-bank'), abbr = td.getAttribute('data-ld-abbr');
     var x = kp.ld.tasks[tid] && kp.ld.tasks[tid].banks[bank], old = td.innerHTML, done = false;
     td.classList.add('kp-ld-editing');
-    td.innerHTML = '<input type="text" inputmode="decimal" class="kp-ld-inp" value="' + (first != null ? escapeHtml(first) : (x ? kpLdNum(x.v) : '')) + '" aria-label="Балл ' + escapeHtml(abbr) + ' от 0 до 100; пусто — банк не участвует">';
+    td.innerHTML = '<input type="text" inputmode="decimal" class="kp-ld-inp" value="' + (first != null ? escapeHtml(first) : (x ? kpLdNum(x.load) : '')) + '" aria-label="Нагрузка ' + escapeHtml(abbr) + ' на текущий этап, от 0 до 100; пусто — 0">';
     var inp = td.querySelector('input'); inp.focus();
     if (first == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
     inp.addEventListener('click', function(e) { e.stopPropagation(); });
@@ -1340,7 +1342,7 @@ function kpLdEdit(td, first) {
         if (!isFinite(v) || v < 0 || v > 100) { inp.classList.add('bad'); inp.setAttribute('aria-invalid', 'true'); inp.title = 'Введите число от 0 до 100 или очистите'; inp.focus(); return; }
         v = Math.round(v * 100) / 100; done = true;
         var go = function() { var c = kpLdCell(tid, bank); kpLdFocus(c && (dr || dc) ? (kpLdNear(c, dr, dc) || c) : c); };
-        if (Math.abs(v - (x ? x.v : 0)) < 0.005) { restore(); go(); return; }
+        if (Math.abs(v - (x ? x.load : 0)) < 0.005) { restore(); go(); return; }
         inp.disabled = true;
         kpLdSave(tid, abbr, v, go).catch(function(e) { done = false; inp.disabled = false; inp.classList.add('bad'); notify('❌ ' + ((e && e.message) || 'Ошибка'), 'error'); inp.focus(); });
     }
@@ -1428,7 +1430,7 @@ function kpLdOpenSum() {
         m.innerHTML = '<div class="modal-content wide kp-ldsum-box" role="dialog" aria-modal="true" aria-labelledby="kpLdSumTitle">'
             + '<div class="kp-ldsum-head"><h2 id="kpLdSumTitle">📊 Текущая нагрузка ТБ</h2><button type="button" class="kp-ldsum-x" aria-label="Закрыть">✕</button></div>'
             + '<div class="kp-ldsum-meta"></div><div class="kp-ldsum-body" tabindex="0" aria-label="Таблица нагрузки банков, прокрутка стрелками"></div>'
-            + '<div class="kp-ldsum-hint">Нагрузка = балл банка в карте × коэффициент «Статуса АП»: Подготовка 0,7 · Проверка 1 · В работе 1 · Реализация 0,5 · Оценка, План, Завершено, Отмена 0. Счётчики — проверки с ненулевым баллом банка. Сводка обновляется после общего сохранения; локальный черновик не включён.</div></div>';
+            + '<div class="kp-ldsum-hint">Нагрузка недели — как на Ганте и в рейтинге: коэффициент банка (балл «Загрузки ТБ» из Excel, без него — участники карточки × доля × руководитель) × вес текущего этапа (без дат плана — по «Статусу АП»: Подготовка 0,7 · Проверка 1 · Реализация 0,5 · Оценка, План 0) + ручные правки. Просроченный этап карты не учитывается. Счётчики — открытые проверки с ненулевым коэффициентом банка, включая этап «Оценка». Сводка обновляется после общего сохранения; локальный черновик не включён.</div></div>';
         document.body.appendChild(m);
         function close() { m.classList.remove('active'); if (m._returnFocus && m._returnFocus.isConnected) m._returnFocus.focus(); }
         m.addEventListener('click', function(e) { if (e.target === m || (e.target.closest && e.target.closest('.kp-ldsum-x'))) close(); });

@@ -115,6 +115,6 @@ def test_published_view_by_direction(db):
 def test_map_load_direction_whole_task(db, task_type, corp, retail):
     """«Количество текущих проектов ТБ» (карта): проверка без направления — целиком в обоих направлениях."""
     task(db, task_type=task_type)
-    assert amap.calc_load(db, '2027-01-01')['total'].get('ББ', 0) == pytest.approx(2)
-    assert amap.calc_load(db, '2027-01-01', direction='corp')['total'].get('ББ', 0) == pytest.approx(corp)
-    assert amap.calc_load(db, '2027-01-01', direction='retail')['total'].get('ББ', 0) == pytest.approx(retail)
+    assert amap.calc_load(db, '2027-01-04')['total'].get('ББ', 0) == pytest.approx(2)
+    assert amap.calc_load(db, '2027-01-04', direction='corp')['total'].get('ББ', 0) == pytest.approx(corp)
+    assert amap.calc_load(db, '2027-01-04', direction='retail')['total'].get('ББ', 0) == pytest.approx(retail)

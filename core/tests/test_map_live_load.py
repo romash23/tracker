@@ -43,7 +43,8 @@ def task(db):
             'stage_подготовка_start,stage_проверка_нжя_start,map_status,map_scores_json,created_at) '
             'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
             ('reg_live', 'Explicit regression fixture', 'active', 'audit', 'розничная', banks[0],
-             '2026-12-01', '2027-01-31', '2026-12-01', '2026-12-30', 'Завершено', '{"ББ":99}', '2026-12-16 00:00:00'))
+             '2026-12-01', '2027-01-31', '2026-12-01', '2026-12-30', 'Проверка', '', '2026-12-16 00:00:00'))
+    # v1.26: баллов «Загрузки ТБ» нет — банки-участники × доля × коэффициент руководителя; этапы плана важнее «Статуса АП»
     for bank, share in zip(banks, (50, 25)):
         db.exec('INSERT INTO task_departments(task_id,department_id,share) VALUES (?,?,?)', ('reg_live', bank, share))
     return 'reg_live', banks
@@ -364,9 +365,10 @@ def test_api_rollback_mid_batch(db, task, client):
 
 
 # ---- Текущая нагрузка ТБ из «Карты проверок» (map_load): балл × коэффициент «Статуса АП» ----
-def _map_task(db, tid, status, scores, lead=''):
-    db.exec("INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?)", (tid, tid, 'active', status, json.dumps(scores, ensure_ascii=False), '', lead, '2026-12-17'))
+def _map_task(db, tid, status, scores, lead='', deadline='2099-12-31'):
+    # v1.26: этап из карты действует с сегодня до «Окончания этапа» (здесь — срок); без даты окончания нагрузки нет
+    db.exec("INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline) "
+            "VALUES (?,?,?,?,?,?,?,?,?)", (tid, tid, 'active', status, json.dumps(scores, ensure_ascii=False), '', lead, '2026-12-17', deadline))
 
 
 def test_map_load_excel_formula(db):
@@ -384,17 +386,18 @@ def test_map_load_excel_formula(db):
     assert t(pb, 'n_all') == 3 and t(pb, 'n_lead') == 1                               # «Кол-во»: открытые строки с баллом
     assert t(ub, 'total') == 1.75 and t(ub, 'lead') == 0.75                           # 1×1 + 1.5×0.5
     row = d['tasks']['mx1']['banks'][pb]
-    assert row == {'v': 1.5, 'load': 1.5, 'lead': True} and d['tasks']['mx4']['banks'][pb]['load'] == 0
-    assert d['source'] == 'map'
+    assert row == {'v': 1.5, 'load': 1.5, 'lead': True, 'man': False} and d['tasks']['mx4']['banks'][pb]['load'] == 0
+    assert d['source'] == 'card'
 
 
-def test_map_load_follows_score_edit_api(db, client):
+def test_map_load_rejects_legacy_score_edit_api(db, client):
     login(client)
     abbr = {b['abbr']: b['id'] for b in amap.map_load(db)['banks']}
     _map_task(db, 'mx6', 'Проверка', {'ББ': 1.0}, 'ББ')
-    before = client.get('/api/tracker/map/load').json['totals'][abbr['ББ']]['total']
+    before = client.get('/api/tracker/map/load').json
     r = client.post('/api/tracker/map/task', json={'id': 'mx6', 'scores': {'ББ': 0.5}}, headers={'X-CSRF-Token': 'reg-csrf'})
-    assert r.status_code == 200, r.json
+    assert r.status_code == 400, r.json
+    assert 'импорт' in r.json['error']
     after = client.get('/api/tracker/map/load').json
-    assert round(before - after['totals'][abbr['ББ']]['total'], 4) == 0.5
-    assert after['tasks']['mx6']['banks'][abbr['ББ']]['v'] == 0.5
+    assert before == after
+    assert after['tasks']['mx6']['banks'][abbr['ББ']]['v'] == 1.0

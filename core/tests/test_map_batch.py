@@ -3,6 +3,7 @@ os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 import json
 import sqlite3
+from datetime import timedelta
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -16,10 +17,32 @@ URL = '/api/tracker/map/scores/batch'
 HEADERS = {'X-CSRF-Token': 'reg-csrf'}
 
 
+# v1.26: режим «Нагрузка ТБ» карты правит НАГРУЗКУ текущего этапа (общая с Гантом таблица gantt_task_load_overrides,
+# с понедельника текущей недели до конца этапа), баллы «Загрузки ТБ» (map_scores_json) меняет только импорт Excel.
+# scores / expected_scores — нагрузка недели по банкам. Срок близкий: этап карты длится до него (несколько недель).
+def near(days=20):
+    return (amap.samara_today() + timedelta(days=days)).isoformat()
+
+
+def mon():
+    return amap._iso(amap._monday(amap.samara_today()))
+
+
+def bank_ids(db):
+    return {b['abbr']: b['id'] for b in amap.map_load(db)['banks']}
+
+
+def ovr(db, tid):
+    return {(r['bank_id'], r['week']): r['value'] for r in
+            db.query('SELECT * FROM gantt_task_load_overrides WHERE task_id=?', (tid,))}
+
+
 @pytest.fixture
 def tasks(db, client):
-    _map_task(db, 'batch_a', 'Проверка', {'ББ': 1, 'ПБ': 2}, 'ББ')
-    _map_task(db, 'batch_b', 'Подготовка', {'ПБ': 3})
+    # «Проверка» — вес этапа 1: нагрузка недели = балл (ББ 1, ПБ 2; ПБ 3)
+    _map_task(db, 'batch_a', 'Проверка', {'ББ': 1, 'ПБ': 2}, 'ББ', deadline=near())
+    _map_task(db, 'batch_b', 'Проверка', {'ПБ': 3}, deadline=near())
+    db.exec(amap.OVR_DDL)
     login(client)
     return ['batch_a', 'batch_b']
 
@@ -45,7 +68,8 @@ def watch_hooks(db, client, monkeypatch):
             # A separate DB connection must already see the committed batch.
             with sqlite3.connect(db.path, timeout=1) as conn:
                 conn.execute('BEGIN IMMEDIATE')
-                values = conn.execute("SELECT id,map_scores_json FROM tasks WHERE id LIKE 'batch_%' ORDER BY id").fetchall()
+                values = conn.execute("SELECT task_id,bank_id,week,value FROM gantt_task_load_overrides "
+                                      "WHERE task_id LIKE 'batch_%' ORDER BY 1,2,3").fetchall()
                 conn.rollback()
             calls.append(values)
     monkeypatch.setattr(client.application.config['PLUGIN_REGISTRY'], 'emit', emit)
@@ -59,8 +83,9 @@ def test_api_batch_success_public_shape_audit_and_hook_after_commit(db, client, 
     assert response.status_code == 200, response.json
     data = response.json
     assert data['ok'] is True and len(data['tasks']) == 2
+    ids = bank_ids(db)
     assert len(calls) == 1
-    assert json.loads(calls[0][0][1]) == {'ББ': 4}
+    assert ('batch_a', ids['ББ'], mon(), 4.0) in calls[0] and ('batch_b', ids['ПБ'], mon(), 1.25) in calls[0]
     for task in data['tasks']:
         assert task['success'] and task['changed']
         assert set(task) == {'success', 'changed', 'id', 'status', 'map_status', 'map_scores_json',
@@ -71,11 +96,27 @@ def test_api_batch_success_public_shape_audit_and_hook_after_commit(db, client, 
         assert {'deadline', 'map_plan_end', 'map_end', 'completed_at'} <= set(plan)
         assert dict(task, changed=False) == current
     assert data['load'] == amap.map_load(db)
-    logs = db.query("SELECT * FROM audit_log WHERE entity='audit_map' AND entity_id LIKE 'batch_%' ORDER BY entity_id")
+    # баллы «Загрузки ТБ» не тронуты — правка ушла в общую таблицу правок с текущей недели до конца этапа
+    scores = {r['id']: amap.scores_of(r['map_scores_json']) for r in
+              db.query("SELECT id,map_scores_json FROM tasks WHERE id LIKE 'batch_%'")}
+    assert scores == {'batch_a': {'ББ': 1, 'ПБ': 2}, 'batch_b': {'ПБ': 3}}
+    assert not overrides
+    # полная замена строки: ББ 1→4, ПБ не передан — правка «0»; у batch_b ПБ 3→1,25, ББ 0 и так 0
+    a, b = ovr(db, 'batch_a'), ovr(db, 'batch_b')
+    by_bank = lambda o: {bk: {v for (b2, _w), v in o.items() if b2 == bk} for bk, _w in o}
+    assert by_bank(a) == {ids['ББ']: {4.0}, ids['ПБ']: {0.0}}
+    assert by_bank(b) == {ids['ПБ']: {1.25}}
+    weeks = sorted(k[1] for k in a if k[0] == ids['ББ'])
+    assert weeks[0] == mon() and weeks[-1] == amap._iso(amap._monday(amap._pdate(near())))
+    load = amap.map_load(db)['tasks']
+    assert load['batch_a']['banks'][ids['ББ']] == {'v': 1, 'load': 4, 'lead': True, 'man': True}
+    assert load['batch_a']['banks'][ids['ПБ']] == {'v': 2, 'load': 0, 'lead': False, 'man': True}
+    assert load['batch_b']['banks'][ids['ПБ']] == {'v': 3, 'load': 1.25, 'lead': False, 'man': True}
+    logs = db.query("SELECT * FROM audit_log WHERE kind='load_override' AND entity_id LIKE 'batch_%' ORDER BY entity_id")
     assert len(logs) == 2
-    assert json.loads(logs[0]['details'])['before']['scores'] == {'ББ': 1, 'ПБ': 2}
-    assert json.loads(logs[0]['details'])['after']['scores'] == {'ББ': 4}
-    assert db.query('SELECT * FROM gantt_task_load_overrides') == overrides
+    det = json.loads(logs[0]['details'])
+    assert det['source'] == 'map' and det['mode'] == 'absolute'
+    assert {(i['bank'], i['to']) for i in det['items']} == {(ids['ББ'], 4.0), (ids['ПБ'], 0.0)}
 
 
 @pytest.mark.parametrize('bad', [True, False, [], {}, float('nan'), float('inf'), -1, 101, 'NaN', 'Infinity'])
@@ -145,7 +186,7 @@ def test_atomic_audit_failure_rolls_back_prior_updates(db, client, tasks, monkey
 
 
 def test_atomic_update_failure_rolls_back(db, client, tasks):
-    db.exec("CREATE TRIGGER fail_batch_update BEFORE UPDATE ON tasks WHEN NEW.id='batch_b' "
+    db.exec("CREATE TRIGGER fail_batch_update BEFORE INSERT ON gantt_task_load_overrides WHEN NEW.task_id='batch_b' "
             "BEGIN SELECT RAISE(ABORT,'forced batch update'); END")
     before = snapshot(db)
     with pytest.raises(sqlite3.IntegrityError, match='forced batch update'):
@@ -239,9 +280,11 @@ def test_concurrent_api_batches_one_winner_no_lost_update(db, client, tasks):
         futures = [pool.submit(submit, value) for value in (8, 9)]
         statuses = sorted(f.result(timeout=20) for f in futures)
     assert statuses == [200, 409]
-    final = amap.scores_of(db.query_one("SELECT map_scores_json FROM tasks WHERE id='batch_a'")['map_scores_json'])
-    assert final in ({'ББ': 8}, {'ББ': 9})
-    assert len(db.query("SELECT * FROM audit_log WHERE entity='audit_map' AND entity_id='batch_a'")) == 1
+    bb = bank_ids(db)['ББ']
+    final = {k: v for k, v in ovr(db, 'batch_a').items() if k[0] == bb}
+    assert final and set(final.values()) in ({8.0}, {9.0})
+    assert amap.scores_of(db.query_one("SELECT map_scores_json FROM tasks WHERE id='batch_a'")['map_scores_json']) == {'ББ': 1, 'ПБ': 2}
+    assert len(db.query("SELECT * FROM audit_log WHERE kind='load_override' AND entity_id='batch_a'")) == 1
 
 
 @pytest.mark.parametrize('bad_last,expected_code', [
@@ -257,29 +300,39 @@ def test_entire_batch_validated_before_first_write(db, client, tasks, bad_last, 
 
 
 def test_full_replacement_clear_and_numeric_boundaries(db, client, tasks):
+    ids = bank_ids(db)
     response = post(client, [item(scores={'ББ': 100, 'ПБ': 0, 'УБ': None})])
     assert response.status_code == 200, response.json
-    assert json.loads(response.json['tasks'][0]['map_scores_json']) == {'ББ': 100}
+    assert json.loads(response.json['tasks'][0]['map_scores_json']) == {'ББ': 1, 'ПБ': 2}   # баллы не меняются
+    row = response.json['load']['tasks']['batch_a']['banks']
+    assert (row[ids['ББ']]['load'], row[ids['ББ']]['man']) == (100, True)
+    assert (row[ids['ПБ']]['load'], row[ids['ПБ']]['man']) == (0, True)                  # пустая/0 — правка «0»
     response = post(client, [item(scores={}, expected={'ББ': '100,0', 'ПБ': None})])
     assert response.status_code == 200, response.json
-    assert response.json['tasks'][0]['map_scores_json'] == ''
+    assert set(ovr(db, 'batch_a').values()) == {0.0}
+    # значение, равное расчёту (балл 1 × вес 1), снимает ручную правку банка
     assert post(client, [item(scores={'ББ': 1}, expected={})]).status_code == 200
+    left = ovr(db, 'batch_a')
+    assert left and {k[0] for k in left} == {ids['ПБ']}
+    row = amap.map_load(db)['tasks']['batch_a']['banks']
+    assert (row[ids['ББ']]['load'], row[ids['ББ']]['man']) == (1, False)
 
 
 def test_maximum_500_items_accepted(db, client, tasks):
     for i in range(500):
-        _map_task(db, 'limit_%03d' % i, 'Проверка', {})
+        _map_task(db, 'limit_%03d' % i, 'Проверка', {}, deadline=near(3))
     response = post(client, [item('limit_%03d' % i, {'ББ': 1}, {}) for i in range(500)])
     assert response.status_code == 200, response.json
     assert len(response.json['tasks']) == 500
     assert all(t['changed'] for t in response.json['tasks'])
-    assert len(db.query("SELECT id FROM audit_log WHERE entity='audit_map' AND entity_id LIKE 'limit_%'")) == 500
+    assert len(db.query("SELECT id FROM audit_log WHERE kind='load_override' AND entity_id LIKE 'limit_%'")) == 500
+    assert len(db.query("SELECT DISTINCT task_id FROM gantt_task_load_overrides WHERE task_id LIKE 'limit_%'")) == 500
 
 
 def test_response_load_failure_rolls_back_batch(db, client, tasks, monkeypatch):
     before = snapshot(db)
     calls = watch_hooks(db, client, monkeypatch)
-    def fail_load(tx):
+    def fail_load(*args, **kwargs):
         raise RuntimeError('forced load failure')
     monkeypatch.setattr(amap, 'map_load', fail_load)
     with pytest.raises(RuntimeError, match='forced load failure'):

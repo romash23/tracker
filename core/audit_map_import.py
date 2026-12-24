@@ -57,12 +57,12 @@ LOAD_COEF = {'проверка': 1.0, 'подготовка': 0.7, 'реализ
 # «Оценка ТБ» — проверка ждёт оценки банков в «Рейтинг и загрузка ТБ» и остаётся в карте, чтобы её не забыли оценить;
 # «Завершено» ставится только автоматически, когда суперадмин согласует строку проверки в рейтинге
 # (complete_after_approval). «В работе» больше не выбирается; «Оценка» из старых файлов = «Оценка ТБ».
-STATUS_EVAL = 'Оценка ТБ'
+STATUS_EVAL = 'Оценка'   # v1.26: статус проверки — «Оценка» (этап плана — «Оценка ТБ»)
 STATUS_LIST = ('План', 'Подготовка', 'Проверка', 'Реализация', STATUS_EVAL, 'Завершено', 'Отмена')
 MANUAL_STATUSES = tuple(x for x in STATUS_LIST if x != 'Завершено')
-STATUS_ALIAS = {'оценка': STATUS_EVAL, 'оценка тб': STATUS_EVAL}
+STATUS_ALIAS = {'оценка': STATUS_EVAL, 'оценка тб': STATUS_EVAL}  # v1.26: «Оценка ТБ» из v1.25 -> «Оценка»
 # порядок статусов в списке и сортировке; неизвестные — после них по алфавиту
-STATUS_ORDER = tuple(x.lower() for x in STATUS_LIST) + ('в работе', 'оценка')
+STATUS_ORDER = tuple(x.lower() for x in STATUS_LIST) + ('в работе', 'оценка тб')
 # этап плана -> «Статус АП» (таблица связки, 23.12.2026). «Запас» нужен только для планирования и своего статуса
 # не имеет: сразу после «Реализации согласования» начинается «Оценка ТБ», поэтому дни запаса — уже «Оценка ТБ».
 # До начала первого этапа — «План».
@@ -212,67 +212,39 @@ def load_date(as_of=None):
 
 
 def calc_load(db, as_of=None, direction='all'):
-    """Нагрузка на дату по тем же границам и весам этапов, что на Ганте."""
-    from db import _compute_task_stages
-    from plugins.gantt import _g_zero_from
-    day = load_date(as_of).isoformat()
-    today = samara_today().isoformat()
+    """v1.26: нагрузка ТБ на дату = недельная нагрузка (неделя, в которую попадает дата) по единому расчёту карточки
+    (task_week_load: этапы × коэффициент банка + ручные правки) — те же числа, что на Ганте и в карте."""
+    d = load_date(as_of)
+    day, mon = d.isoformat(), _iso(_monday(d))
     dir_filter = str(direction or 'all').lower()
-    deps = {d['id']: tb_banks.dep_abbr(d) for d in db.query('SELECT * FROM departments')}
-    relationships = {}
-    share_col = 'share' in {c['name'] for c in db.query('PRAGMA table_info(task_departments)')}
-    for rel in db.query('SELECT task_id, department_id, ' + ('share' if share_col else '100 AS share') +
-                        ' FROM task_departments'):
-        relationships.setdefault(rel['task_id'], []).append(rel)
+    ctx = load_ctx(db)
+    ab = ctx['abbr']
     lead, total, n, items = {}, {}, 0, []
-    for r in db.query("SELECT * FROM tasks WHERE COALESCE(task_kind,'audit')<>'other'"):
+    for r in db.query('SELECT * FROM tasks'):
+        r = dict(r)
         tt = (r.get('task_type') or '').lower()
         if dir_filter == 'corp' and tt == 'розничная':
             continue
         if dir_filter == 'retail' and tt == 'корпоративная':
             continue
-        zero = _g_zero_from(r, today)
-        if zero and day >= zero:
-            continue
-        stages = [st for st in load_stages(r, today) if st['start'] and
-                  st['start'] <= day <= (st['end'] or r.get('deadline') or st['start'])]
-        stage = max(stages, key=lambda st: float(st.get('weight') or 0), default=None)
-        k = float(stage['weight'] or 0) if stage else 0.0
-        raw_scores = r.get('map_scores_json')
-        sc = scores_of(raw_scores)
-        if not str(raw_scores or '').strip():
-            if stage is None and not any(st['start'] for st in _compute_task_stages(r)):
-                start = r.get('start_date') or ''
-                end = r.get('deadline') or start
-                if start and start <= day <= end:
-                    stage = {'key': 'plan', 'label': 'Проверка', 'start': start, 'end': end, 'weight': 1.0}
-                    k = 1.0
-            # Existing plan: participation share times the lead multiplier, not a synthetic map.
-            for rel in relationships.get(r['id'], []):
-                bank = deps.get(rel['department_id'])
-                if not bank:
-                    continue
-                share = _num(rel['share'])
-                if share is None or not math.isfinite(share) or share <= 0:
-                    share = 100.0
-                multiplier = ({'розничная': 2.0, 'корпоративная': 1.5}.get(r.get('task_type'), 1.0)
-                              if rel['department_id'] == r.get('lead_department') else 1.0)
-                sc[bank] = sc.get(bank, 0.0) + (share or 0.0) / 100.0 * multiplier
-        if not k or not sc:
+        x = task_week_load(r, ctx, mon, day)
+        loads = {ab.get(b, b): v['load'] for b, v in x['banks'].items() if v['load'] > 0}
+        if not loads:
             continue
         n += 1
-        lb = deps.get(r.get('lead_department') or '') or ''
-        if not lb:
-            ab, _rest = split_banks(r.get('map_lead_tb'))
-            lb = ab[0] if ab else ''
-        for bank, x in sc.items():
-            total[bank] = total.get(bank, 0.0) + x * k
+        lb = ab.get(lead_bank(r, ctx), '')
+        for bank, v in loads.items():
+            total[bank] = total.get(bank, 0.0) + v
             if bank == lb:
-                lead[bank] = lead.get(bank, 0.0) + x * k
+                lead[bank] = lead.get(bank, 0.0) + v
+        st = x['stage'] or {}
         items.append({'id': r['id'], 'name': r['name'] or '', 'status': r.get('map_status') or '',
-                      'stage': stage['key'], 'stage_label': stage['label'], 'start': stage['start'],
-                      'end': stage['end'], 'k': k, 'lead': lb, 'scores': sc})
-    return {'lead': lead, 'total': total, 'tasks': n, 'items': items, 'as_of': day, 'direction': dir_filter}
+                      'stage': st.get('key') or ('other' if (r.get('task_kind') or 'audit') == 'other' else ''),
+                      'stage_label': st.get('label') or '', 'start': st.get('start') or '', 'end': st.get('end') or '',
+                      'k': x['w'], 'lead': lb, 'week': mon,
+                      'scores': {ab.get(b, b): v['coef'] for b, v in x['banks'].items() if v['load'] > 0},
+                      'loads': loads, 'manual': sorted(ab.get(b, b) for b, v in x['banks'].items() if v['man'])})
+    return {'lead': lead, 'total': total, 'tasks': n, 'items': items, 'as_of': day, 'week': mon, 'direction': dir_filter}
 
 
 def split_banks(text):
@@ -726,7 +698,11 @@ def _ctx(db):
     deps = [dict(d) for d in db.query('SELECT * FROM departments')]
     valid = {d['id'] for d in deps}
     rel = {}
-    for r in db.query('SELECT task_id, department_id, share FROM task_departments'):
+    try:
+        rows = db.query('SELECT task_id, department_id, share FROM task_departments')
+    except Exception:   # v1.26: старая схема без share — доля 100%
+        rows = db.query('SELECT task_id, department_id, 100 AS share FROM task_departments')
+    for r in rows:
         if r['department_id'] in valid:
             share = 100.0 if r['share'] is None else float(r['share'])
             rel.setdefault(r['task_id'], {})[r['department_id']] = share / 100.0
@@ -741,41 +717,28 @@ def _ctx(db):
 
 
 def live_load(db, today=None):
-    """Срез недели; load — absolute, man — наличие общей с Гантом ручной правки."""
-    from db import _compute_task_stages
-    from plugins.gantt import _g_zero_from
+    """Срез недели по единому расчёту (task_week_load); load — absolute, man — ручная правка из общей таблицы."""
     td = _pdate(today) or samara_today()
     today_s, mon = _iso(td), _iso(_monday(td))
-    deps, rel = _ctx(db)
-    exists = db.query_one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gantt_task_load_overrides'")
-    overrides = {(r['task_id'], r['bank_id']): float(r['value']) for r in
-                 db.query('SELECT task_id, bank_id, value FROM gantt_task_load_overrides WHERE week=?', (mon,))} if exists else {}
+    ctx = load_ctx(db)
+    deps = ctx['deps']
     tasks = {}
     totals = {d['id']: {'lead': 0.0, 'part': 0.0, 'total': 0.0, 'n_lead': 0, 'n_all': 0} for d in deps}
     for task in db.query('SELECT * FROM tasks'):
         t = dict(task)
-        banks = rel.get(t['id'], {})
-        stages = load_stages(t, today_s, start=mon)
-        zero = _g_zero_from(t, today_s)
-        blocked = bool(zero and mon >= zero)
-        weight = _week_weight(t, stages, mon, zero)
-        st = _stage_at(stages, mon)
-        until = '' if blocked else _edit_until(t, stages, today_s)
-        row = {'until': until, 'w': round(weight, 3), 'zero': blocked,
-               'stage': (st or {}).get('label', ''), 'banks': {}}
-        for bank, share in banks.items():
-            coef = 1.0 if t.get('task_kind') == 'other' else lead_coef(t, bank)
-            manual = (t['id'], bank) in overrides
-            load = 0.0 if blocked else overrides[(t['id'], bank)] if manual else weight * coef * share
-            lead = bank == t.get('lead_department')
-            row['banks'][bank] = {'v': round(coef * share, 2), 'load': round(load, 2),
-                                  'man': manual, 'lead': lead, 'can_edit': bool(until)}
-            if load > 0:
-                total = totals[bank]
-                total['total'] += load
-                total['n_all'] += 1
-                total['lead' if lead else 'part'] += load
-                total['n_lead'] += int(lead)
+        x = task_week_load(t, ctx, mon, today_s)
+        until = '' if x['blocked'] else _edit_until(t, x['stages'], today_s)
+        row = {'until': until, 'w': round(x['w'], 3), 'zero': x['blocked'], 'overdue': map_overdue(t, today_s),
+               'stage': (x['stage'] or {}).get('label', ''), 'banks': {}}
+        for bank, v in x['banks'].items():
+            row['banks'][bank] = {'v': round(v['coef'], 2), 'load': round(v['load'], 2), 'man': v['man'],
+                                  'lead': v['lead'], 'can_edit': bool(until)}
+            if v['load'] > 0 and bank in totals:
+                tot = totals[bank]
+                tot['total'] += v['load']
+                tot['n_all'] += 1
+                tot['lead' if v['lead'] else 'part'] += v['load']
+                tot['n_lead'] += int(v['lead'])
         tasks[t['id']] = row
     for total in totals.values():
         for key in ('lead', 'part', 'total'):
@@ -989,10 +952,12 @@ def plan_end_of(task, today=None):
 
 def map_end(task, today=None):
     """Столбец карты «Окончание этапа»: у проверки с планом — конец текущего этапа; без плана — дата из карты
-    (map_plan_end, если это дата), иначе срок проверки. -> ГГГГ-ММ-ДД или ''."""
+    (map_plan_end: ДД.ММ.ГГГГ/ISO; v1.26 — дата без года «30 ноя» получает ближайший к сегодня год, у закрытых —
+    последний прошедший), иначе срок проверки. -> ГГГГ-ММ-ДД или ''."""
     if has_plan(task):
         return plan_end_of(task, today)
-    d = parse_day(task.get('map_plan_end'))
+    raw = task.get('map_plan_end')
+    d = parse_day(raw) or guess_day(raw, today, past=map_closed(task))
     if d:
         return d
     dl = str(task.get('deadline') or '')[:10]
@@ -1000,11 +965,11 @@ def map_end(task, today=None):
 
 
 def load_stages(t, today=None, start=None):
-    """Этапы для расчёта нагрузки. В плане есть даты этапов — этапы плана (_compute_task_stages; этап длительностью
-    0 дней не активен ни в один день, день стыка считается по крайнему этапу). Дат нет — этап «вытягивается» из карты
-    без записи в БД: один этап по «Статусу АП» с коэффициентом LOAD_COEF с сегодняшнего дня (start — начало расчётного
-    периода, например понедельник недели) до даты окончания этапа в карте (иначе срок проверки); просроченный этап, у
-    которого статус ещё не обновили, считается идущим по сегодняшний день."""
+    """Этапы для расчёта нагрузки. В плане есть даты этапов — этапы плана (_compute_task_stages; этап 0 дней не
+    активен, день стыка — по крайнему этапу). Дат нет — этап «вытягивается» из карты без записи в БД: один этап по
+    «Статусу АП» (LOAD_COEF) с сегодняшнего дня (start — начало расчётного периода) до «Окончания этапа» карты.
+    v1.26 (вариант 2): этап карты просрочен (окончание раньше сегодня) или даты окончания нет — нагрузки нет нигде;
+    week_start — понедельник текущей недели: с него этап карты считается в недельной нагрузке (как на Ганте)."""
     from db import _compute_task_stages
     stages = _compute_task_stages(t)
     if any(st['start'] for st in stages) or (t.get('task_kind') or 'audit') == 'other' or map_closed(t):
@@ -1014,9 +979,201 @@ def load_stages(t, today=None, start=None):
     if not k:
         return stages
     day = _day(today)
+    end = map_end(t, day)
+    if not end or end < day:
+        return stages
     s = _day(start) if start else day
-    end = max(map_end(t, day) or day, day)
-    return [{'key': 'map', 'label': ms, 'weight': k, 'color': '', 'start': s, 'end': max(end, s), 'virtual': True}]
+    if s > end:
+        return stages   # расчётный период начинается после «Окончания этапа» карты — этап уже закончится
+    return [{'key': 'map', 'label': ms, 'weight': k, 'color': '', 'start': s, 'end': end, 'virtual': True,
+             'week_start': _iso(_monday(_pdate(day))), 'map_end': end}]
+
+
+
+# ---------------- v1.26: единая нагрузка карточки проверки (Гант = Карта = Рейтинг ТБ) ----------------
+# Нагрузка принадлежит карточке проверки: этапы (даты начала этапов или этап из карты) × коэффициент банка
+# (bank_coefs: баллы «Загрузки ТБ» из Excel, без них — участники × доля × коэффициент руководителя) + ручные правки
+# в ОДНОЙ таблице gantt_task_load_overrides (проверка × банк × неделя). Карта правит текущий этап, Гант — любую неделю.
+_MONTHS_RU = {'янв': 1, 'фев': 2, 'мар': 3, 'апр': 4, 'май': 5, 'мая': 5, 'июн': 6, 'июл': 7, 'авг': 8,
+              'сен': 9, 'окт': 10, 'ноя': 11, 'дек': 12}
+
+
+def guess_day(v, today=None, past=False):
+    """«30 ноя», «30.11» (без года) -> ГГГГ-ММ-ДД: ближайшая к сегодня дата (±6 мес); past — последняя не позже сегодня."""
+    s = _norm(v)
+    m = re.fullmatch(r'(\d{1,2})[ .]+([а-я]{3,})\.?', s)
+    if m:
+        day, mon = int(m.group(1)), _MONTHS_RU.get(m.group(2)[:3])
+    else:
+        m = re.fullmatch(r'(\d{1,2})\.(\d{1,2})\.?', s)
+        day, mon = (int(m.group(1)), int(m.group(2))) if m else (0, None)
+    if not mon:
+        return ''
+    td = _pdate(_day(today))
+    cands = []
+    for y in (td.year - 1, td.year, td.year + 1):
+        try:
+            cands.append(date(y, mon, day))
+        except ValueError:
+            pass
+    if not cands:
+        return ''
+    if past:
+        prev = [c for c in cands if c <= td]
+        if prev:
+            return max(prev).isoformat()
+    return min(cands, key=lambda c: abs((c - td).days)).isoformat()
+
+
+def map_overdue(t, today=None):
+    """Этап из карты просрочен: дат плана нет, проверка не закрыта, «Окончание этапа» прошло — нагрузки нет."""
+    if has_plan(t) or map_closed(t) or (t.get('task_kind') or 'audit') == 'other' or not load_coef(t.get('map_status')):
+        return False
+    end = map_end(t, today)
+    return bool(end) and end < _day(today)
+
+
+def load_ctx(db):
+    deps, rel = _ctx(db)
+    abbr = {d['id']: tb_banks.dep_abbr(d) for d in deps}
+    by_abbr = {}
+    for d in deps:
+        by_abbr.setdefault(str(abbr[d['id']]).strip().upper(), d['id'])
+    ovr = {}
+    if db.query_one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gantt_task_load_overrides'"):
+        for r in db.query('SELECT task_id, bank_id, week, value FROM gantt_task_load_overrides'):
+            try:
+                ovr.setdefault((r['task_id'], r['week']), {})[r['bank_id']] = float(r['value'])
+            except (TypeError, ValueError):
+                pass
+    return {'deps': deps, 'rel': rel, 'abbr': abbr, 'by_abbr': by_abbr, 'ovr': ovr}
+
+
+def bank_coefs(t, ctx):
+    """Коэффициент банка в проверке: баллы «Загрузки ТБ» карточки (map_scores_json из Excel); без них — банки-участники
+    × доля участия × коэффициент руководителя (розница ×2, корпоратив ×1.5; у задач «Другое» — только доля)."""
+    out = {}
+    for ab, x in scores_of(t.get('map_scores_json')).items():
+        key = str(ab).strip().upper()
+        # банк не найден в справочнике departments — ключом остаётся сокращение из карты (как в Excel), нагрузка не теряется
+        b = ctx['by_abbr'].get(key) or (ab if ab in ctx['abbr'] else str(ab).strip())
+        if b and x > 0:
+            out[b] = out.get(b, 0.0) + float(x)
+    if out:
+        return out
+    other = (t.get('task_kind') or 'audit') == 'other'
+    for b, share in ctx['rel'].get(t['id'], {}).items():
+        if share and share > 0:
+            out[b] = share * (1.0 if other else lead_coef(t, b))
+    return out
+
+
+def lead_bank(t, ctx):
+    lid = t.get('lead_department') or ''
+    if lid in ctx['abbr']:
+        return lid
+    ab, _rest = split_banks(t.get('map_lead_tb'))
+    return ctx['by_abbr'].get(str(ab[0]).strip().upper(), '') if ab else ''
+
+
+def task_week_load(t, ctx, mon, today=None):
+    """Нагрузка проверки в неделю mon (понедельник) — то же, что недельный столбец Ганта.
+    -> {'w', 'stage', 'stages', 'blocked', 'banks': {bank_id: {'load', 'coef', 'man', 'lead'}}}"""
+    from plugins.gantt import _g_zero_from
+    day = _day(today)
+    cur_mon = _iso(_monday(_pdate(day)))
+    stages = load_stages(t, day, start=mon if mon >= cur_mon else None)
+    zero = _g_zero_from(t, day)
+    blocked = bool(zero and mon >= zero) or map_overdue(t, day)
+    w = _week_weight(t, stages, mon, zero)
+    st = None if (t.get('task_kind') or 'audit') == 'other' else _stage_at(stages, mon)
+    coefs = bank_coefs(t, ctx)
+    ovs = ctx['ovr'].get((t['id'], mon), {})
+    lead = lead_bank(t, ctx)
+    banks = {}
+    for b in list(coefs) + [x for x in ovs if x not in coefs]:
+        ov = ovs.get(b)
+        c = coefs.get(b, 0.0)
+        load = 0.0 if blocked else (ov if ov is not None else w * c)
+        banks[b] = {'load': load, 'coef': c, 'man': ov is not None and not blocked, 'lead': b == lead}
+    return {'w': w, 'stage': st, 'stages': stages, 'blocked': blocked, 'banks': banks}
+
+
+def _write_week_override(tx, task_id, bank_id, week, value, who, now):
+    prev = tx.query_one('SELECT value FROM gantt_task_load_overrides WHERE task_id=? AND bank_id=? AND week=?',
+                        (task_id, bank_id, week))
+    if value is None:
+        tx.exec('DELETE FROM gantt_task_load_overrides WHERE task_id=? AND bank_id=? AND week=?', (task_id, bank_id, week))
+    else:
+        tx.exec('INSERT OR REPLACE INTO gantt_task_load_overrides (task_id, bank_id, week, value, updated_by, updated_at) '
+                'VALUES (?,?,?,?,?,?)', (task_id, bank_id, week, value, who, now))
+    return {'bank': bank_id, 'week': week, 'from': prev['value'] if prev else None, 'to': value}
+
+
+def _scope_ok(t, scope):
+    if scope in ('', 'oam', None):
+        return True
+    tt = t.get('task_type') or ''
+    if scope == 'розничная_без_пвр':
+        pk = re.sub(r'\s+', '', str(t.get('pocket') or '').lower())
+        return tt == 'розничная' and 'пвр' not in pk and 'pvr' not in pk
+    return tt == scope
+
+
+def set_bank_week_load(db, bank_id, weeks, value, scope='oam', who='', user_id=None, today=None):
+    """v1.26: правка Ганта в режиме «Банки» больше не хранится отдельно (gantt_load_overrides) — итог банка за неделю
+    раскладывается на его проверки пропорционально их текущей нагрузке (поровну, если она нулевая) и пишется в общую
+    таблицу правок проверок. value=None — вернуть расчёт всем проверкам банка в эти недели."""
+    if value is not None:
+        value = round(float(value), 2)
+        if not 0 <= value <= 1000:
+            raise ValueError('bad value')
+    day = _day(today)
+    now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    log = []
+    with db.transaction() as raw_tx:
+        tx = _LoadTx(raw_tx)
+        tx.exec(OVR_DDL)
+        ctx = load_ctx(tx)
+        tasks = [t for t in tx.query('SELECT * FROM tasks') if _scope_ok(t, scope)]
+        for wk in weeks:
+            rows = []
+            for t in tasks:
+                r = task_week_load(t, ctx, wk, day)
+                x = r['banks'].get(bank_id)
+                if r['blocked'] or x is None:
+                    continue
+                if r['w'] <= 0 and not x['man']:
+                    continue   # проверка в эту неделю не идёт — правку банка к ней не привязываем
+                rows.append((t, x, r['w'] * x['coef']))
+            if value is None:
+                for t, x, _calc in rows:
+                    if x['man']:
+                        log.append(dict(_write_week_override(tx, t['id'], bank_id, wk, None, who, now), task=t['id']))
+                continue
+            active = [z for z in rows if z[1]['load'] > 0] or [z for z in rows if z[1]['coef'] > 0]
+            if not active:
+                raise ValueError('На неделе %s у банка нет проверок — правку не к чему привязать' % wk)
+            total = sum(z[1]['load'] for z in active)
+            # Integer-cent allocation with deterministic residual preserves the bank total.
+            import math
+            cents = round(value * 100)
+            exact = [cents * (x['load'] / total if total > 0 else 1.0 / len(active)) for t, x, calc in active]
+            parts = [math.floor(v) for v in exact]
+            order = sorted(range(len(active)), key=lambda i: (-(exact[i] - parts[i]), str(active[i][0]['id'])))
+            for i in order[:cents - sum(parts)]:
+                parts[i] += 1
+            for (t, x, calc), part_cents in zip(active, parts):
+                part = part_cents / 100
+                store = None if abs(part - calc) < 1e-9 else part  # preserve cent allocation against fractional base loads
+                log.append(dict(_write_week_override(tx, t['id'], bank_id, wk, store, who, now), task=t['id']))
+            for t, x, _calc in rows:
+                if (t, x, _calc) not in active and x['load'] > 0:
+                    log.append(dict(_write_week_override(tx, t['id'], bank_id, wk, 0.0, who, now), task=t['id']))
+        tx.exec('INSERT INTO audit_log (ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+                (now, user_id, who, 'load_override', 'bank', bank_id,
+                 json.dumps({'items': log, 'source': 'gantt_bank', 'scope': scope, 'value': value}, ensure_ascii=False)))
+    return log
 
 
 def plan_shift(task, status, end=None, today=None):
@@ -1209,80 +1366,109 @@ class MapScoresConflict(ValueError):
     pass
 
 
-def set_map_scores_batch(db, items, user):
-    if not isinstance(items, list) or not 1 <= len(items) <= 500:
-        raise ValueError('Нужно от 1 до 500 проверок')
-    prepared, ids = [], set()
-    for item in items:
-        if not isinstance(item, dict) or not {'task_id', 'scores', 'expected_scores'} <= item.keys():
+def set_map_scores_batch(db, items, user, today=None):
+    """v1.26: режим «Нагрузка ТБ» карты правит нагрузку ТЕКУЩЕГО этапа проверки (не баллы «Загрузки ТБ» — их меняет
+    только импорт Excel): absolute-значение пишется в общую с Гантом таблицу gantt_task_load_overrides с понедельника
+    текущей недели до конца текущего этапа. items: [{task_id, scores: {ТБ: нагрузка}, expected_scores: {ТБ: нагрузка,
+    которую видел пользователь}}]; пустая ячейка = 0; значение, равное расчёту, снимает ручную правку.
+    Всё или ничего; чужая правка между чтением и записью -> MapScoresConflict (409)."""
+    if not isinstance(items, list) or not items:
+        raise ValueError('Нет изменений для сохранения')
+    if len(items) > 500:
+        raise ValueError('Слишком много строк в одном сохранении (не более 500)')
+    td = _pdate(today) or samara_today()
+    today_s, mon = _iso(td), _iso(_monday(td))
+    who = (user or {}).get('username', '') or str((user or {}).get('name') or '')
+    uid = (user or {}).get('id')
+    seen, result, prepared = set(), [], []
+    for it in items:
+        if not isinstance(it, dict) or not {'task_id', 'scores', 'expected_scores'} <= it.keys():
             raise ValueError('Нужны task_id, scores и expected_scores')
-        tid = item['task_id']
-        if not isinstance(tid, str) or not tid.strip() or tid != tid.strip() or tid in ids:
+        tid = it['task_id']
+        if not isinstance(tid, str) or not tid.strip() or tid != tid.strip() or tid in seen:
             raise ValueError('Некорректный или повторный task_id')
-        ids.add(tid)
-        prepared.append((tid, canonical_scores(item['scores']), canonical_scores(item['expected_scores'])))
-    result = []
+        seen.add(tid)
+        prepared.append((tid, canonical_scores(it['scores']), canonical_scores(it['expected_scores'])))
     with db.transaction() as raw_tx:
         tx = _LoadTx(raw_tx)
-        validated = []
-        for tid, scores, expected in prepared:
+        tx.exec(OVR_DDL)
+        ctx = load_ctx(tx)
+        plan = []
+        for tid, new, exp in prepared:
             row = tx.query_one('SELECT * FROM tasks WHERE id=?', (tid,))
             if not row:
                 raise MapScoresConflict('Проверка не найдена: %s' % tid)
             if map_closed(row):
-                raise MapScoresConflict('Проверка закрыта: %s' % tid)
-            current = canonical_scores(scores_of(row['map_scores_json']))
-            if current != expected:
-                raise MapScoresConflict('Загрузка ТБ уже изменена: %s' % tid)
-            validated.append((row, scores, current))
+                raise MapScoresConflict('Проверка закрыта: %s' % (row.get('name') or tid))
+            x = task_week_load(row, ctx, mon, today_s)
+            cur = {ctx['abbr'][b]: round(v['load'], 2) for b, v in x['banks'].items()
+                   if b in ctx['abbr'] and round(v['load'], 2)}
+            if cur != {k: round(v, 2) for k, v in exp.items()}:
+                raise MapScoresConflict('Нагрузка уже изменена: %s' % (row.get('name') or tid))
+            changes = [(ab, new.get(ab, 0.0)) for ab in sorted(set(cur) | set(new))
+                       if abs(new.get(ab, 0.0) - cur.get(ab, 0.0)) >= 0.005]
+            until = '' if x['blocked'] else _edit_until(row, x['stages'], today_s)
+            if changes and not _pdate(until):
+                raise ValueError('«%s»: нет текущего этапа — правьте нагрузку на Ганте по неделям' % (row.get('name') or tid))
+            plan.append((row, x, changes, until))
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        for row, scores, current in validated:
-            changed = current != scores
-            if changed:
-                row['map_scores_json'] = json.dumps(scores, ensure_ascii=False) if scores else ''
-                tx.exec('UPDATE tasks SET map_scores_json=? WHERE id=?', (row['map_scores_json'], row['id']))
+        for row, x, changes, until in plan:
+            log = []
+            last = _monday(_pdate(until)) if changes else None
+            for ab, value in changes:
+                bank = ctx['by_abbr'].get(ab)
+                if not bank:
+                    raise ValueError('Неизвестный банк «%s»' % ab)
+                week = _monday(td)
+                while week <= last:
+                    wk = _iso(week)
+                    y = task_week_load(row, ctx, wk, today_s)
+                    v = y['banks'].get(bank)
+                    calc = 0.0 if y['blocked'] or not v else y['w'] * v['coef']
+                    store = None if abs(value - calc) < 0.005 else round(value, 2)
+                    log.append(_write_week_override(tx, row['id'], bank, wk, store, who, now))
+                    week += timedelta(days=7)
+            if log:
                 tx.exec('INSERT INTO audit_log (ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
-                        (now, (user or {}).get('id'), (user or {}).get('username', ''), 'edit', 'audit_map', row['id'],
-                         json.dumps({'name': row['name'], 'before': {'scores': current},
-                                     'after': {'scores': scores}}, ensure_ascii=False)))
-            result.append(map_task_public(row, changed))
-        load = map_load(tx)
+                        (now, uid, who, 'load_override', 'task', row['id'],
+                         json.dumps({'items': log, 'source': 'map', 'mode': 'absolute', 'until': until},
+                                    ensure_ascii=False)))
+            result.append(map_task_public(row, bool(log)))
+        load = map_load(tx, today_s)
     return result, load
 
 
-def map_load(db):
-    """Текущая нагрузка ТБ по «Карте проверок» (как правая таблица листа Excel), без дат этапов и Ганта.
-
-    нагрузка ячейки = балл «Загрузки ТБ» (map_scores_json) × коэффициент «Статуса АП» (LOAD_COEF);
-    руководитель — банк из «Рук. ТБ» (lead_department, иначе первый банк из текста map_lead_tb);
-    «Кол-во» — строки с ненулевым баллом банка (как в Excel), «в кот. отв.» — из них, где банк руководит."""
-    deps = [dict(d) for d in db.query('SELECT * FROM departments ORDER BY id')]
-    by_abbr = {}
-    for d in deps:
-        by_abbr.setdefault(tb_banks.dep_abbr(d), d['id'])
+def map_load(db, today=None):
+    """Текущая нагрузка ТБ в «Карте проверок» (v1.26 — единый расчёт карточки, как Гант и рейтинг): неделя сегодняшнего
+    дня, этап (даты плана или этап из карты) × коэффициент банка + ручные правки. Закрытые проверки не показываются.
+    Ячейка: v — коэффициент банка, load — нагрузка недели, man — ручная правка; k — вес этапа."""
+    td = _pdate(today) or samara_today()
+    today_s, mon = _iso(td), _iso(_monday(td))
+    ctx = load_ctx(db)
+    deps = sorted(ctx['deps'], key=lambda d: d['id'])
     totals = {d['id']: {'lead': 0.0, 'part': 0.0, 'total': 0.0, 'n_lead': 0, 'n_all': 0} for d in deps}
     tasks = {}
-    for t in db.query('SELECT id, status, map_status, map_scores_json, map_lead_tb, lead_department FROM tasks'):
+    for t in db.query('SELECT * FROM tasks'):
+        t = dict(t)
         if map_closed(t):
             continue
-        k = load_coef(t['map_status'])
-        lead_id = t['lead_department'] or ''
-        if lead_id not in totals:
-            ab, _rest = split_banks(t['map_lead_tb'])
-            lead_id = by_abbr.get(ab[0], '') if ab else ''
-        row = {'k': k, 'status': canon_status(t['map_status']), 'lead': lead_id, 'banks': {}}
-        for ab, score in scores_of(t['map_scores_json']).items():
-            bank = by_abbr.get(ab)
-            if not bank or score <= 0:
+        x = task_week_load(t, ctx, mon, today_s)
+        until = '' if x['blocked'] else _edit_until(t, x['stages'], today_s)
+        st = x['stage'] or {}
+        row = {'k': round(x['w'], 3), 'status': canon_status(t.get('map_status')), 'lead': lead_bank(t, ctx),
+               'stage': st.get('label', ''), 'virtual': bool(st.get('virtual')), 'until': until,
+               'overdue': map_overdue(t, today_s), 'banks': {}}
+        for bank, v in x['banks'].items():
+            if bank not in totals or (v['coef'] <= 0 and not v['man']):
                 continue
-            load = round(score * k, 4)
-            lead = bank == lead_id
-            row['banks'][bank] = {'v': round(score, 2), 'load': round(load, 2), 'lead': lead}
+            row['banks'][bank] = {'v': round(v['coef'], 2), 'load': round(v['load'], 2), 'lead': v['lead'], 'man': v['man']}
             tot = totals[bank]
-            tot['total'] += load
-            tot['lead' if lead else 'part'] += load
-            tot['n_all'] += 1
-            tot['n_lead'] += int(lead)
+            if v['load'] > 0:
+                tot['total'] += v['load']
+                tot['lead' if v['lead'] else 'part'] += v['load']
+            if v['coef'] > 0 or v['load'] > 0:   # «Кол-во» как в Excel: открытая строка с баллом банка, даже при весе 0
+                tot['n_all'] += 1
+                tot['n_lead'] += int(v['lead'])
         tasks[t['id']] = row
     for tot in totals.values():
         for key in ('lead', 'part', 'total'):
@@ -1296,7 +1482,7 @@ def map_load(db):
         total.update(capacity)
         banks.append(dict(capacity, id=dep['id'], abbr=tb_banks.dep_abbr(dep),
                           name=dep.get('full_name') or dep.get('name') or dep['id']))
-    return {'source': 'map', 'today': samara_today().isoformat(), 'coef': dict(LOAD_COEF),
+    return {'source': 'card', 'today': today_s, 'week': mon, 'coef': dict(LOAD_COEF),
             'tasks': tasks, 'totals': totals, 'banks': banks}
 
 

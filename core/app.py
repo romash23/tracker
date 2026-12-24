@@ -4413,7 +4413,7 @@ def create_app():
     def api_map_task_edit():
         """Правка полей карты у одной проверки:
           map_status — «Статус АП» (только статус, который приходил из файла); статус трекера следует за ним;
-          scores     — «Загрузка ТБ» ({банк: число}, пусто или 0 — банк не участвует);
+          Баллы «Загрузки ТБ» задаёт только импорт Excel; ручная нагрузка — общий редактор Карты/Ганта.
           points     — v1.17: баллы рейтинга банкам проверки ({банк: число}, 0 допустим, пусто — не выставлено);
           project    — v1.17: поля строки «Таблицы текущих проектов» ({заголовок: значение}).
         v1.24: у проверки с датами этапов «Статус АП» считается по плану — вручную только «Отмена» (пусто или статус
@@ -4421,6 +4421,8 @@ def create_app():
         уходит уведомление, оценка — в «Рейтинг и загрузка ТБ».
         Следующая загрузка карты из файла снова заменит «Статус АП» и «Загрузку ТБ» значениями файла."""
         body = request.get_json(silent=True, force=True) or {}
+        if 'scores' in body:
+            return jsonify({'success': False, 'error': 'Баллы «Загрузки ТБ» задаются только импортом Excel. Для ручной нагрузки используйте редактор нагрузки.'}), 400
         tid = str(body.get('id') or '').strip()
         row = db.query_one('SELECT id, name, status, lead_department, map_lead_tb, map_participants, map_status, '
                            'map_scores_json, map_points_json, map_project_json FROM tasks WHERE id=?', (tid,)) if tid else None
@@ -4507,12 +4509,6 @@ def create_app():
             return {b: out[b] for b in _amap.tb_banks.ABBRS if b in out}
 
         try:
-            if 'scores' in body:
-                ordered = _amap.canonical_scores(body.get('scores'))
-                js = json.dumps(ordered, ensure_ascii=False) if ordered else ''
-                if _amap.scores_of(js) != _amap.scores_of(row['map_scores_json']):
-                    sets['map_scores_json'] = js
-                    before['scores'], after['scores'] = _amap.scores_of(row['map_scores_json']), ordered
             if 'points' in body:
                 pts = _nums(body.get('points'), 'балл', -_amap.MAX_POINTS, _amap.MAX_POINTS, True)
                 js = json.dumps(pts, ensure_ascii=False) if pts else ''

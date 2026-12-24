@@ -79,20 +79,22 @@ async def shot(name):
     await page.evaluate("()=>{const n=document.getElementById('trackerNotif'); if(n) n.classList.remove('show');}")
     path = OUT/(name+'.png')
     await page.screenshot(path=str(path), full_page=False)
-    res['screenshots'].append(str(path.relative_to(W)))
+    res['screenshots'].append(os.path.relpath(path, W))
 
 TID = 'browser_batch_active'
+# v1.26: этап из карты идёт с сегодня до срока; без даты окончания нагрузки нет
+NEAR = (amap.samara_today() + timedelta(days=20)).isoformat()
 SECOND = 'browser_batch_second'
 CLOSED = ['browser_batch_done', 'browser_batch_cancelled', 'browser_batch_map_closed']
 for tid, name, status, map_status, scores in [
     (TID, 'ZZ Batch acceptance active audit', 'active', 'Проверка', {'МБ': 1.5}),
-    (SECOND, 'AA Batch acceptance second audit', 'active', 'Подготовка', {'ПБ': 2}),
+    (SECOND, 'AA Batch acceptance second audit', 'active', 'Проверка', {'ПБ': 2}),   # v1.26: вес «Проверки» 1 — нагрузка = балл
     (CLOSED[0], 'Batch acceptance done audit', 'done', 'Завершено', {'МБ': 3}),
     (CLOSED[1], 'Batch acceptance cancelled stale audit', 'cancelled', 'Проверка', {'ББ': 4}),
     (CLOSED[2], 'Batch acceptance map completed audit', 'active', 'Завершено', {'ВВБ': 5}),
 ]:
-    db.exec('INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at) VALUES (?,?,?,?,?,?,?,?)',
-            (tid, name, status, map_status, json.dumps(scores, ensure_ascii=False), '', 'МБ', '2026-12-17'))
+    db.exec('INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline) VALUES (?,?,?,?,?,?,?,?,?)',
+            (tid, name, status, map_status, json.dumps(scores, ensure_ascii=False), '', 'МБ', '2026-12-17', NEAR))
 res['fixtures'] = {'active': [TID, SECOND], 'closed': CLOSED}
 res['requests'] = []
 res['responses'] = []
@@ -100,11 +102,31 @@ res['contrast'] = {}
 res['case_errors'] = {}
 BASE = {TID: {'МБ': 1.5}, SECOND: {'ПБ': 2}}
 
-def scores(tid=TID):
+def raw_scores(tid=TID):
     return amap.scores_of(db.query_one('SELECT map_scores_json FROM tasks WHERE id=?', (tid,))['map_scores_json'])
 
+# v1.26: режим «Нагрузка ТБ» показывает и правит НАГРУЗКУ недели (баллы × вес этапа + ручные правки текущего этапа).
+# Сохранение пишет правку в общую с Гантом таблицу gantt_task_load_overrides; баллы карты меняет только импорт.
+def scores(tid=TID):
+    d = amap.map_load(db)
+    ab = {b['id']: b['abbr'] for b in d['banks']}
+    banks = ((d.get('tasks') or {}).get(tid) or {}).get('banks') or {}
+    return {ab.get(k, k): round(v['load'], 2) for k, v in banks.items() if round(v['load'], 2)}
+
+def overrides():
+    try:
+        return [dict(r) for r in db.query('SELECT task_id,bank_id,week,value FROM gantt_task_load_overrides ORDER BY 1,2,3')]
+    except Exception:
+        return []
+
 def snapshot():
-    return {tid: scores(tid) for tid in (TID, SECOND)}
+    snap = {tid: scores(tid) for tid in (TID, SECOND)}
+    snap['_raw'] = {tid: raw_scores(tid) for tid in (TID, SECOND)}
+    snap['_ovr'] = overrides()
+    return snap
+
+def nz(d):
+    return {k: round(float(v), 2) for k, v in (d or {}).items() if v not in (None, '') and round(float(v), 2)}
 
 def writes():
     return len(res['requests'])
@@ -191,7 +213,8 @@ async def main():
             await pg.locator('#kpMapSearch').fill('Batch acceptance')
             await pg.select_option('#kpMapSort','name_desc')
         await isolated()
-        ck('real_load_matches_backend', api.get('source')=='map' and api['totals']==amap.map_load(db)['totals'])
+        ref_totals=amap.map_load(db)['totals']
+        ck('real_load_matches_backend', api.get('source')=='card' and api['totals']==ref_totals, {'source':api.get('source'),'same':api['totals']==ref_totals})
         ck('eleven_bank_headers', await pg.locator('.kp-th-ld').count()==11)
 
         async def heat_boundaries():
@@ -254,15 +277,18 @@ async def main():
             ck('save_exactly_one_batch_request', len(reqs)==1 and reqs[0]['url']=='/api/tracker/map/scores/batch',reqs)
             body=json.loads(reqs[0]['body']) if reqs else {}
             items=body.get('items',[])
-            ck('save_payload_atomic_two_rows', len(items)==2 and {i['task_id'] for i in items}=={TID,SECOND} and all(i.get('expected_scores')==before.get(i['task_id']) and isinstance(i.get('scores'),dict) for i in items),body)
-            ck('save_db_persisted', scores().get('ББ')==.5 and scores(SECOND).get('ВВБ')==1.25,snapshot())
+            ck('save_payload_atomic_two_rows', len(items)==2 and {i['task_id'] for i in items}=={TID,SECOND} and all(nz(i.get('expected_scores'))==before.get(i['task_id']) and isinstance(i.get('scores'),dict) for i in items),{'body':body,'before':before})
+            after=snapshot()
+            ck('save_db_persisted', after[TID].get('ББ')==.5 and after[SECOND].get('ВВБ')==1.25,after)
+            ck('save_writes_shared_overrides', len(after['_ovr'])>len(before['_ovr']) and {o['task_id'] for o in after['_ovr']}>={TID,SECOND},after['_ovr'])
+            ck('save_keeps_map_scores', after['_raw']==before['_raw'],after['_raw'])
             ck('save_leaves_edit_mode', await pg.locator('#kpLoadEditBtn').is_visible() and not await pg.locator('#kpLoadSaveBtn').is_visible())
         await case('atomic_save', save)
 
         async def stale():
             await begin(); await edit('ББ','2,5'); await edit('ВВБ','2,75','Tab',SECOND)
-            external=dict(scores()); external['ББ']=.85
-            db.exec('UPDATE tasks SET map_scores_json=? WHERE id=?',(json.dumps(external,ensure_ascii=False),TID))
+            # внешняя правка той же нагрузки (например, с Ганта) в общей таблице правок
+            db.exec('UPDATE gantt_task_load_overrides SET value=? WHERE task_id=? AND bank_id=?',(.85,TID,A['ББ']))
             before=snapshot(); n=writes(); nr=len(res['responses'])
             await pg.click('#kpLoadSaveBtn'); await ready(pg); await pg.wait_for_timeout(150)
             responses=res['responses'][nr:]
@@ -288,7 +314,11 @@ async def main():
             await begin(); before=snapshot(); n=writes()
             await edit('МБ','0')
             await pg.locator(cell('ПБ',SECOND)).click(); await pg.keyboard.press('Delete')
-            ck('zero_delete_clear_draft', (await pg.locator(cell('МБ')).inner_text()).strip()=='' and (await pg.locator(cell('ПБ',SECOND)).inner_text()).strip()=='')
+            # v1.26: 0/Delete = ручная правка «нагрузка 0 на текущий этап»; банк остаётся участником,
+            # черновик показывает 0 (kp-ld-zero + kp-ld-man) — так же, как ячейка после сохранения
+            zt = [(await pg.locator(c).inner_text()).replace('👑', '').strip() for c in (cell('МБ'), cell('ПБ', SECOND))]
+            zc = [await pg.locator(c).get_attribute('class') or '' for c in (cell('МБ'), cell('ПБ', SECOND))]
+            ck('zero_delete_draft_zero', zt == ['0', '0'] and all('kp-ld-zero' in c and 'kp-ld-man' in c for c in zc), {'text': zt, 'cls': zc})
             ck('zero_delete_no_writes', writes()==n and snapshot()==before)
             await cancel()
             ck('zero_delete_cancel_restores', (await pg.locator(cell('МБ')).inner_text()).strip().endswith('1,5') and (await pg.locator(cell('ПБ',SECOND)).inner_text()).strip().endswith('2'))
@@ -374,9 +404,9 @@ async def main():
             palette_ids = ['browser_palette_lead', 'browser_palette_part']
             for tid, lead, value in zip(palette_ids, api['banks'][:2], (2, 3)):
                 fixture_scores = {b['abbr']: value for b in api['banks']}
-                db.exec('INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at) VALUES (?,?,?,?,?,?,?,?)',
+                db.exec('INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline) VALUES (?,?,?,?,?,?,?,?,?)',
                         (tid, 'Palette acceptance ' + tid, 'active', 'Проверка',
-                         json.dumps(fixture_scores, ensure_ascii=False), lead['id'], lead['abbr'], '2026-12-17'))
+                         json.dumps(fixture_scores, ensure_ascii=False), lead['id'], lead['abbr'], '2026-12-17', NEAR))
             fixture_totals = amap.map_load(db)['totals']
             palette_expected = {}
             palette_fixture = []

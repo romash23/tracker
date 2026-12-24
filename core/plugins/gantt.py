@@ -1307,11 +1307,12 @@ function buildWeeks(days) {
 /* Этап, активный в понедельник недели: stage.start <= mon <= stage.end */
 function stageAtMonday(stages, mon) {
     if (!stages) return null;
-    for (var i = 0; i < stages.length; i++) {
+    /* v1.26: при пересечении — крайний этап (как на сервере); этап из карты считается с понедельника своей недели */
+    for (var i = stages.length - 1; i >= 0; i--) {
         var st = stages[i];
         if (!st.start) continue;
-        var end = st.end || st.start;
-        if (st.start <= mon && mon <= end) return st;
+        var end = st.end || st.start, beg = st.week_start || st.start;
+        if (beg <= mon && mon <= end) return st;
     }
     return null;
 }
@@ -1321,6 +1322,8 @@ function stageAtMonday(stages, mon) {
    розничная -> x2, корпоративная -> x1.5, иначе (или рядовой банк) -> x1. */
 function leadCoef(task, bankId) {
     if (!task || !bankId) return 1;
+    /* v1.26: коэффициент банка приходит с сервера (audit_map_import.bank_coefs) — тот же, что в карте и рейтинге */
+    if (task.bank_coefs && typeof task.bank_coefs === 'object') return +task.bank_coefs[bankId] || 0;
     if ((task.lead_department || '') !== bankId) return 1;
     var tp = task.task_type || '';
     if (tp === 'розничная') return 2;
@@ -3206,7 +3209,9 @@ def register(app, db, hooks):
             days.append(cur.strftime('%Y-%m-%d'))
             cur += timedelta(days=1)
 
-        today = date.today().strftime('%Y-%m-%d')
+        import audit_map_import as _amap
+        today = _amap.samara_today().isoformat()   # v1.26: «сегодня» как в карте и рейтинге
+        _lctx = _amap.load_ctx(db)   # v1.26: единый расчёт нагрузки карточки
         d1_iso = d1.strftime('%Y-%m-%d')
         d2_iso = d2.strftime('%Y-%m-%d')
 
@@ -3269,17 +3274,23 @@ def register(app, db, hooks):
                 t_dept_ids = sorted(set(_direct))
             else:
                 t_dept_ids = sorted({emp_dept.get(a, '') for a in assigns if emp_dept.get(a, '')})
+            _coefs = _amap.bank_coefs(t, _lctx)
+            _ov_banks = sorted({_b for (_tid, _w), _m in _lctx['ovr'].items() if _tid == t['id'] for _b in _m})
+            if _coefs or _ov_banks:
+                t_dept_ids = sorted(set(_coefs) | set(_ov_banks))
             out.append({
                 'id': t['id'],
                 'name': t.get('name', ''),
                 'icon': t.get('icon', '📋'),
                 'status': t.get('status', 'active'),
-                'zero_from': _g_zero_from(t, today),
+                'zero_from': '0000-00-00' if _amap.map_overdue(t, today) else _g_zero_from(t, today),
                 'start_date': sd or d1_iso,
                 'deadline': dl or d2_iso,
                 'overdue': overdue,
                 'active_days': active_days,
-                'stages': t.get('stages') or [],
+                'stages': _amap.load_stages(t, today) or t.get('stages') or [],   # v1.26: этап из карты без дат
+                'bank_coefs': {_b: round(_c, 4) for _b, _c in _coefs.items()},
+                'map_overdue': _amap.map_overdue(t, today),
                 'task_type': t.get('task_type') or '',
                 'pocket': t.get('pocket') or '',
                 'task_kind': t.get('task_kind') or 'audit',
@@ -3358,17 +3369,8 @@ def register(app, db, hooks):
             return round(sum(cs), 2) if cs else None
         total_capacity = _sum_caps(False)
         total_capacity_fact = _sum_caps(True)
-        # Ручные правки загрузки (неделя × банк × срез направления).
-        overrides = []
-        try:
-            _w1 = (d1 - timedelta(days=d1.weekday())).strftime('%Y-%m-%d')
-            for _r in db.query('SELECT bank_id, week, value FROM gantt_load_overrides '
-                               'WHERE scope = ? AND week >= ? AND week <= ?',
-                               (ov_scope, _w1, d2.strftime('%Y-%m-%d'))):
-                overrides.append({'bank': _r['bank_id'], 'week': _r['week'],
-                                  'value': float(_r['value'] or 0)})
-        except Exception:
-            overrides = []
+        # v1.26: банковские правки разложены по проверкам в общей таблице.
+        overrides = []  # legacy response field; отдельного источника нагрузки нет
         task_overrides = []
         try:
             _tids = {o['id'] for o in out}
@@ -3517,17 +3519,14 @@ def register(app, db, hooks):
                 return jsonify({'success': False, 'error': 'bad value'}), 400
             if val < 0 or val > 1000:
                 return jsonify({'success': False, 'error': 'bad value'}), 400
-        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         who = str(u.get('name') or u.get('login') or u.get('id') or '')
-        for w in clean:
-            if val is None:
-                db.exec('DELETE FROM gantt_load_overrides WHERE bank_id = ? AND week = ? AND scope = ?',
-                        (bank_id, w, scope))
-            else:
-                db.exec('INSERT OR REPLACE INTO gantt_load_overrides '
-                        '(bank_id, week, scope, value, updated_by, updated_at) VALUES (?,?,?,?,?,?)',
-                        (bank_id, w, scope, val, who, now))
-        return jsonify({'success': True, 'count': len(clean)})
+        # v1.26: единое хранилище правок — итог банка за неделю раскладывается на его проверки
+        try:
+            import audit_map_import as _amap
+            log = _amap.set_bank_week_load(db, bank_id, clean, val, scope=scope, who=who, user_id=u.get('id'))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        return jsonify({'success': True, 'count': len(clean), 'items': len(log)})
 
     @app.route('/api/plugins/gantt/task_override', methods=['POST'])
     def _g_task_override():
@@ -3567,26 +3566,28 @@ def register(app, db, hooks):
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         who = str(u.get('username') or u.get('name') or u.get('login') or u.get('id') or '')
         log = []
-        for bank_id, w, val in clean:
-            prev = db.query_one('SELECT value FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
-                                (tid, bank_id, w))
-            if val is None:
-                db.exec('DELETE FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
-                        (tid, bank_id, w))
-            else:
-                db.exec('INSERT OR REPLACE INTO gantt_task_load_overrides '
-                        '(task_id, bank_id, week, value, updated_by, updated_at) VALUES (?,?,?,?,?,?)',
-                        (tid, bank_id, w, val, who, now))
-            _bn = db.query_one('SELECT name FROM departments WHERE id = ?', (bank_id,))
-            log.append({'bank': bank_id, 'bank_name': (_bn['name'] if _bn else bank_id), 'week': w,
-                        'from': (float(prev['value']) if prev else None), 'to': val})
-        try:
+        # A multi-cell edit and its audit entry commit or roll back together.
+        with db.transaction() as raw_tx:
+            import audit_map_import as _amap
+            tx = _amap._LoadTx(raw_tx)
+            tx.exec(_amap.OVR_DDL)
+            for bank_id, w, val in clean:
+                prev = tx.query_one('SELECT value FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
+                                    (tid, bank_id, w))
+                if val is None:
+                    tx.exec('DELETE FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
+                            (tid, bank_id, w))
+                else:
+                    tx.exec('INSERT OR REPLACE INTO gantt_task_load_overrides '
+                            '(task_id, bank_id, week, value, updated_by, updated_at) VALUES (?,?,?,?,?,?)',
+                            (tid, bank_id, w, val, who, now))
+                bn = tx.query_one('SELECT name FROM departments WHERE id = ?', (bank_id,))
+                log.append({'bank': bank_id, 'bank_name': (bn['name'] if bn else bank_id), 'week': w,
+                            'from': (float(prev['value']) if prev else None), 'to': val})
             import json as _json
-            db.exec('INSERT INTO audit_log (ts, user_id, username, kind, entity, entity_id, details) VALUES (?,?,?,?,?,?,?)',
+            tx.exec('INSERT INTO audit_log (ts, user_id, username, kind, entity, entity_id, details) VALUES (?,?,?,?,?,?,?)',
                     (now, u.get('id'), who, 'load_override', 'task', tid,
                      _json.dumps({'items': log}, ensure_ascii=False)))
-        except Exception as _e:
-            print('[gantt] audit load_override:', _e)
         return jsonify({'success': True, 'count': len(clean)})
 
     @app.route('/api/plugins/gantt/export', methods=['POST'])

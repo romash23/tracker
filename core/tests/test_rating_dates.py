@@ -88,10 +88,11 @@ def task(db, tid='t', **values):
             ','.join('?' for k in fields) + ')', tuple(fields.values()))
 
 
-@pytest.mark.parametrize('day,expected', [('2026-11-30', 0), ('2026-12-01', 1.4),
-    ('2026-12-31', 1.4), ('2027-01-01', 2), ('2027-01-31', 2),
-    ('2027-02-01', 1), ('2027-04-30', 1), ('2027-05-01', 0)])
+@pytest.mark.parametrize('day,expected', [('2026-11-30', 0), ('2026-12-01', 0), ('2026-12-07', 1.4),
+    ('2026-12-31', 1.4), ('2027-01-01', 1.4), ('2027-01-04', 2), ('2027-01-31', 2),
+    ('2027-02-01', 1), ('2027-04-30', 1), ('2027-05-01', 1), ('2027-05-03', 0)])
 def test_stage_boundaries(db, day, expected):
+    # v1.26: нагрузка на день = нагрузка его недели (как недельный Гант: этап, идущий в понедельник)
     task(db)
     assert amap.calc_load(db, day)['total'].get('ББ', 0) == pytest.approx(expected)
 
@@ -114,7 +115,8 @@ def test_clamp_and_validation(db):
 def test_completed_and_current_cancelled_excludes_even_historical_dates(db):
     task(db, status='done', completed_at='2027-01-15')
     assert amap.calc_load(db, '2027-01-14')['total']['ББ'] == 2
-    assert not amap.calc_load(db, '2027-01-15')['total']
+    assert amap.calc_load(db, '2027-01-15')['total']['ББ'] == 2   # v1.26: неделя 11.01 началась до завершения
+    assert not amap.calc_load(db, '2027-01-18')['total']
     db.exec("UPDATE tasks SET status='cancelled'")
     assert not amap.calc_load(db, '2027-01-01')['total']
 
@@ -230,8 +232,8 @@ def test_relationship_fallback_and_explicit_map_precedence(db, task_type, multip
     assert result['lead'] == {'ББ': .5 * multiplier}
     db.exec("UPDATE tasks SET map_scores_json=?", ('{"ПБ":3}',))
     assert amap.calc_load(db, '2027-01-10')['total'] == {'ПБ':3}
-    db.exec("UPDATE tasks SET map_scores_json='{}'")
-    assert not amap.calc_load(db, '2027-01-10')['total']
+    db.exec("UPDATE tasks SET map_scores_json='{}'")   # v1.26: баллов нет — банки-участники карточки
+    assert amap.calc_load(db, '2027-01-10')['total'] == {'ББ': .5 * multiplier, 'ПБ': .25}
 
 
 def test_real_user_database_copy(tmp_path, monkeypatch):
@@ -337,11 +339,11 @@ def test_fallback_without_stages_uses_existing_plan_dates(db):
     assert not amap.calc_load(db, '2027-02-01')['total']
 
 
-@pytest.mark.parametrize('day,weight', [('2027-01-01',0),('2027-01-02',1),('2027-01-03',0)])
+@pytest.mark.parametrize('day,weight', [('2027-01-06',0),('2027-01-13',1),('2027-01-20',0)])
 def test_zero_and_realization_objection_stage_weights(db, day, weight):
     task(db, stage_подготовка_start='', stage_проверка_нжя_start='',
-         stage_ос_проф_start='2027-01-01', stage_реализация_возражения_start='2027-01-02',
-         stage_оценка_тб_start='2027-01-03', stage_реализация_согласования_start='')
+         stage_ос_проф_start='2027-01-04', stage_реализация_возражения_start='2027-01-11',
+         stage_оценка_тб_start='2027-01-18', stage_реализация_согласования_start='')
     assert amap.calc_load(db, day)['total'].get('ББ',0) == 2*weight
 
 

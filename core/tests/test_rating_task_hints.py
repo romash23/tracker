@@ -150,7 +150,7 @@ def test_api_gives_hints_to_editors_also_when_unchanged(env, role):
     assert {x['id'] for x in d['task_hints']['done']} == {'t_done_stage', 't_done_old', 't_done_map'}
     for tid in ('t_stage', 't_today'):
         r = db.query_one('SELECT status, map_status FROM tasks WHERE id=?', (tid,))
-        assert (r['status'], r['map_status']) == ('active', 'Оценка ТБ'), (tid, dict(r))
+        assert (r['status'], r['map_status']) == ('active', 'Оценка'), (tid, dict(r))
     assert db.query_one("SELECT map_status FROM tasks WHERE id='t_future'")['map_status'] == 'План'
     d2 = c.get('/api/plugins/rating/data?v=' + str(d.get('version') or '')).get_json()
     assert 'task_hints' in d2

@@ -11,7 +11,7 @@ os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 import json
 import sys
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -97,7 +97,7 @@ def row(db, tid):
 @pytest.mark.parametrize('stage,expected', [
     ('подготовка', 'Подготовка'), ('проверка_нжя', 'Проверка'), ('проверка_соглЦА', 'Проверка'),
     ('ос_проф', 'Реализация'), ('реализация_возражения', 'Реализация'), ('реализация_согласования', 'Реализация'),
-    ('запас', 'Оценка ТБ'), ('оценка_тб', 'Оценка ТБ')])
+    ('запас', 'Оценка'), ('оценка_тб', 'Оценка')])
 def test_stage_to_status(stage, expected):
     t = {'stage_%s_start' % k: day(i - len(TASK_STAGE_ORDER)) for i, k in enumerate(TASK_STAGE_ORDER)}
     i = TASK_STAGE_ORDER.index(stage)
@@ -119,8 +119,8 @@ def test_plan_before_start_and_no_plan():
 
 
 def test_status_list_and_aliases():
-    assert amap.statuses(None) == ['План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка ТБ', 'Завершено', 'Отмена']
-    assert amap.canon_status('оценка') == amap.canon_status('оценка тб') == 'Оценка ТБ'
+    assert amap.statuses(None) == ['План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка', 'Завершено', 'Отмена']
+    assert amap.canon_status('оценка') == amap.canon_status('оценка тб') == 'Оценка'
     assert amap.canon_status(' отмена ') == 'Отмена'
 
 
@@ -128,7 +128,7 @@ def test_migration_estimate_to_eval(env):
     app, db, m = env
     add_task(db, 'a', map_status='Оценка')
     amap.ensure_columns(db)
-    assert (row(db, 'a')['map_status'], row(db, 'a')['status']) == ('Оценка ТБ', 'active')
+    assert (row(db, 'a')['map_status'], row(db, 'a')['status']) == ('Оценка', 'active')
 
 
 # ---------- этапы 0 дней ----------
@@ -137,7 +137,7 @@ def test_zero_day_stage_allowed_and_latest_stage_counts():
     assert _validate_task_stages({'запас': day(0), 'оценка_тб': day(0)}) == (True, None)
     assert _validate_task_stages({'запас': day(1), 'оценка_тб': day(0)})[0] is False
     t = dict(deadline=day(30), **plan(реализация_согласования=-5, запас=0, оценка_тб=0))
-    assert amap.plan_status(t) == ('Оценка ТБ', 'оценка_тб')
+    assert amap.plan_status(t) == ('Оценка', 'оценка_тб')
     st = _compute_task_stages(t)
     assert amap._stage_at(st, day(0))['key'] == 'оценка_тб'      # запас 0 дней не активен
     assert amap._stage_at(st, day(-1))['key'] == 'реализация_согласования'
@@ -163,7 +163,7 @@ def test_eval_by_plan_stays_active_then_dates_moved_back(env):
     app, db, m = env
     add_task(db, 'x', map_status='Реализация', **plan(реализация_согласования=-10, запас=-4, оценка_тб=-1))
     amap.sync_plan_statuses(db)
-    assert (row(db, 'x')['map_status'], row(db, 'x')['status']) == ('Оценка ТБ', 'active')
+    assert (row(db, 'x')['map_status'], row(db, 'x')['status']) == ('Оценка', 'active')
     db.exec('UPDATE tasks SET "stage_запас_start"=?, "stage_оценка_тб_start"=? WHERE id=?', (day(20), day(30), 'x'))
     assert amap.sync_plan_statuses(db)[0]['to'] == 'Реализация'
 
@@ -184,7 +184,7 @@ def test_approval_completes_eval_task(env):
     app, db, m = env
     for pos, n in enumerate(['№', 'Название проекта']):
         db.exec('INSERT INTO rating_project_columns (pos, name) VALUES (?,?)', (pos, n))
-    add_task(db, 'x', map_status='Оценка ТБ')
+    add_task(db, 'x', map_status='Оценка')
     add_task(db, 'y', map_status='Реализация')
     db.exec('INSERT INTO rating_task_links (task_id, row_pos, created) VALUES (?,?,1)', ('y', 7))
     with db.transaction() as tx:
@@ -200,9 +200,12 @@ def test_load_stages_from_map_without_plan():
     t = {'id': 'v', 'deadline': day(60), 'map_status': 'Проверка', 'map_plan_end': day(20), 'task_kind': 'audit', 'status': 'active'}
     st = amap.load_stages(t)
     assert len(st) == 1 and st[0]['start'] == day(0) and st[0]['end'] == day(20) and st[0]['weight'] == 1.0
-    st = amap.load_stages(dict(t, map_plan_end='30 ноя'))
-    assert st[0]['end'] == day(60)                    # даты в карте нет — до срока проверки
-    assert amap.load_stages(dict(t, map_status='Оценка ТБ'))[0]['start'] == ''   # оценка нагрузки не даёт
+    ru = lambda n: '%d %s' % (date.fromisoformat(day(n)).day, list(amap._MONTHS_RU)[date.fromisoformat(day(n)).month - 1 + (date.fromisoformat(day(n)).month > 5)])
+    st = amap.load_stages(dict(t, map_plan_end=ru(20)))
+    assert st[0]['end'] == day(20)                    # v1.26: дата без года — ближайший к сегодня год
+    assert not any(x['start'] for x in amap.load_stages(dict(t, map_plan_end=day(-1))))   # вариант 2: просрочка — нагрузки нет
+    assert amap.load_stages(dict(t, map_plan_end='tbt'))[0]['end'] == day(60)             # даты в карте нет — до срока
+    assert amap.load_stages(dict(t, map_status='Оценка'))[0]['start'] == ''   # оценка нагрузки не даёт
 
 
 # ---------- API: ручная смена статуса правит план ----------
