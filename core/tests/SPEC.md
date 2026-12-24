@@ -66,3 +66,6 @@
 
 ## Окончания этапов после v1.26
 `test_stage_end_sync.py`: migration explicit end columns, historical end-only карты без fake starts, изменение map date -> stages/state, исходный deadline неизменен, card structured ends и валидация интервалов/atomic invalid, импорт, Gantt после baseline, deadline-only пустой конец. `browser_stage_end_sync.py`: live Flask на disposable копии, Chromium1440 classic/light и new/dark, одна дата карты, end-only карточка и editable last end, карта→карточка после reload, Гант week/day/month цвета карты и геометрия ≥90%, baseline/source SHA неизменны; `STAGE_CORE` для негативного контроля.
+
+- `test_p6_map_links.py` (п.6): проверка без дат → no_date в API Ганта, просрочка по окончанию этапа, а не по baseline, закрытые без дат скрыты, task_year/pocket_of для карманов без даты начала.
+- `browser_p6_map_links.py` (п.6): disposable live Flask + Chromium, classic light и new dark, режимы «Дни»/«Недели»: плашка «нет даты» внутри трека, «просрочено: этап до …» с красной точкой, baseline в прошлом при идущем этапе не красный, закрытая скрыта, плашка поверх линии «сегодня»; окно «Карманы» → «📋 Справочник и планы» показывает «факт 2». `STAGE_CORE=<dir>` — негативный контроль на прежнем коммите; noshot без PNG.

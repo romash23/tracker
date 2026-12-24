@@ -107,6 +107,90 @@ def _audits(data):
             if (t.get('task_kind') or 'audit') == 'audit' and t.get('status') != 'cancelled']
 
 
+_PK_YEAR_RE = re.compile(r'^(.*?\S)[\s_\-]*((?:19|20)\d{2})$')
+
+
+def _pk_norm(v):
+    return re.sub(r'\s+', ' ', str(v or '')).strip()
+
+
+def split_pocket_year(name):
+    """П.6: «ПВР_2026» / «ПВР 2026» -> («ПВР», 2026); без года в конце -> (имя, None)."""
+    nm = _pk_norm(name)
+    m = _PK_YEAR_RE.match(nm)
+    return (m.group(1).strip(), int(m.group(2))) if m else (nm, None)
+
+
+def task_year(t, today=None):
+    """П.6: год проверки для карманов. Дата начала -> начало первого этапа -> год в названии кармана
+    («ПВР_2026») -> «Дата планируемого завершения» текущего этапа (как в карте) -> последнее окончание
+    этапа -> deadline. Нет ни одной даты — None (проверка ни в один год не попадает)."""
+    import audit_map_import as _amap
+    from db import TASK_STAGE_END_COLS
+
+    def _y(v):
+        v = str(v or '')[:4]
+        return int(v) if v.isdigit() else None
+    y = _y(t.get('start_date'))
+    if y:
+        return y
+    try:
+        starts = sorted(v for v in _amap._starts(t).values() if v)
+    except Exception:
+        starts = []
+    if starts:
+        return _y(starts[0])
+    y = split_pocket_year(t.get('pocket'))[1]
+    if y:
+        return y
+    try:
+        cur = _amap.map_end(t, today)
+    except Exception:
+        cur = ''
+    ends = sorted(str(t.get(c))[:10] for c in TASK_STAGE_END_COLS if t.get(c))
+    for v in (cur, ends[-1] if ends else '', t.get('deadline')):
+        if _y(v):
+            return _y(v)
+    return None
+
+
+def pocket_of(t, pockets, year):
+    """П.6: карман проверки в справочнике года: точное имя или «имя_год» того же года (ПВР_2026 -> ПВР)."""
+    nm = _pk_norm(t.get('pocket'))
+    if not nm:
+        return ''
+    dr = t.get('task_type') or ''
+    names = [p['name'] for p in pockets if (p.get('direction') or '') == dr]
+    if nm in names:
+        return nm
+    base, y = split_pocket_year(nm)
+    if y is not None and str(y) == str(year):
+        low = base.lower().replace('ё', 'е')
+        for n in names:
+            if _pk_norm(n).lower().replace('ё', 'е') == low:
+                return n
+    return nm
+
+
+def year_audits(data, year, pockets, direction=''):
+    """Проверки года (task_year) с карманом из справочника; исходные словари не меняются."""
+    out = []
+    for t in _audits(data):
+        if task_year(t) != int(year) or (direction and (t.get('task_type') or '') != direction):
+            continue
+        x = dict(t)
+        x['pocket'] = pocket_of(t, pockets, year)
+        out.append(x)
+    return out
+
+
+def renamed_pocket(value, new):
+    """Новое имя кармана в проверке: суффикс года сохраняется («ПВР_2026» -> «Новое_2026»)."""
+    nm = _pk_norm(value)
+    base, y = split_pocket_year(nm)
+    return new + nm[len(base):] if y is not None else new
+
+
 def plan_progress(data, pockets, plans):
     """Сколько проверок уже заведено в каждом плане кармана."""
     by_id = {p['id']: p for p in pockets}
@@ -138,8 +222,7 @@ def pockets_compute(data, pockets, year, direction=''):
     def in_dir(t):
         return not direction or (t.get('task_type') or '') == direction
 
-    ytasks = [t for t in _audits(data)
-              if (t.get('start_date') or '')[:4] == str(year) and in_dir(t)]
+    ytasks = [t for t in year_audits(data, year, pockets) if in_dir(t)]
 
     used = {}
     for t in ytasks:
@@ -687,14 +770,14 @@ function render() {
         d.nodir.forEach(function(t) { h += '<div class="pk-plan" style="margin-left:0">• <a data-act="opentask" data-id="' + e(t.id) + '">' + e(t.name) + '</a><span class="pk-mute">' + e(STL[t.status] || t.status) + ' · ' + fd(t.start) + '–' + fd(t.deadline) + (t.pocket ? ' · карман «' + e(t.pocket) + '»' : '') + '</span></div>'; });
         h += '</div></div>';
     }
-    h += '<div class="pk-mute" style="margin-top:8px">Числа — фактические проверки «Карты проверок» с датой начала в ' + ST.year + ' году (кроме отменённых). Банк-участник — банк, выбранный в банках проверки. ПШЕ — нормативная численность направления из карточки банка. Клик по ячейке — список проверок.</div>';
+    h += '<div class="pk-mute" style="margin-top:8px">Числа — фактические проверки «Карты проверок» ' + ST.year + ' года (кроме отменённых). Год проверки — по дате начала, без неё — по году в названии кармана (ПВР_' + ST.year + ') или по «Дате планируемого завершения» этапа. Банк-участник — банк, выбранный в банках проверки. ПШЕ — нормативная численность направления из карточки банка. Клик по ячейке — список проверок.</div>';
     document.getElementById('pkBody').innerHTML = h;
 }
 function dirTables(m, dir, M) {
     var cols = m.cols, NONE = '__none', pre = M.k + '|';
     var keys = cols.map(function(c) { return c.key; }).concat([NONE]);
     var h = '<div class="pk-dsec ' + M.cl + '"><h4 class="pk-dh">' + M.ic + ' ' + M.t + ' направление · ' + ST.year + ' <span class="pk-mute">· проверок: ' + (m.total_tasks || 0) + '</span></h4>';
-    if (!m.total_tasks) h += '<div class="pk-empty">Нет проверок этого направления с датой начала в ' + ST.year + ' году</div>';
+    if (!m.total_tasks) h += '<div class="pk-empty">Нет проверок этого направления в ' + ST.year + ' году</div>';
     // Таблица 1: банк-руководитель × карман
     h += '<h5>1. Банки-руководители проверок по карманам</h5>';
     h += '<div class="pk-tw"><table class="pk-t"><thead><tr><th>ТБ</th>' + cols.map(function(c) { return '<th' + (shCol(c) ? ' class="pk-thsh"' : '') + '>' + ptagT(c.name, c.direction, c.unknown) + '</th>'; }).join('') + '<th>Вне кармана</th><th>Итого</th></tr></thead><tbody>';
@@ -854,10 +937,15 @@ def register(app, db, hooks):
         except Exception:
             return []
 
+    def _year_rows(name, direction, year):
+        """Проверки года (task_year, как в окне карманов), где указан этот карман (в т.ч. «имя_год»)."""
+        rows = db.query("SELECT * FROM tasks WHERE task_type=? AND trim(coalesce(pocket,''))<>''", (direction,))
+        pk = [{'name': name, 'direction': direction}]
+        return [r for r in rows if task_year(r) == int(year) and pocket_of(r, pk, year) == name]
+
     def _used(name, direction, year):
-        """Сколько проверок года (по дате начала) указывают этот карман."""
-        return db.query_one("SELECT count(*) AS c FROM tasks WHERE trim(pocket)=? AND task_type=? AND substr(start_date,1,4)=?",
-                            (name, direction, str(year)))['c']
+        """Сколько проверок года указывают этот карман."""
+        return len(_year_rows(name, direction, year))
 
     def _year_of(b, old=None):
         try:
@@ -900,9 +988,7 @@ def register(app, db, hooks):
         pockets = _pockets(year)
         plans = []
         cnt = {}
-        for t in _audits(data):
-            if (t.get('start_date') or '')[:4] != str(year):
-                continue
+        for t in year_audits(data, year, pockets):
             k = ((t.get('pocket') or '').strip(), t.get('task_type') or '')
             cnt[k] = cnt.get(k, 0) + 1
         for p in pockets:
@@ -923,8 +1009,8 @@ def register(app, db, hooks):
         nodir = []
         if not direction:
             emp = {e['id']: e for e in data.get('employees') or []}
-            for t in _audits(data):
-                if (t.get('start_date') or '')[:4] == str(year) and (t.get('task_type') or '') not in DIRS:
+            for t in year_audits(data, year, pockets):
+                if (t.get('task_type') or '') not in DIRS:
                     nodir.append({'id': t['id'], 'name': t.get('name') or '', 'status': t.get('status') or '',
                                   'start': t.get('start_date') or '', 'deadline': t.get('deadline') or '',
                                   'pocket': (t.get('pocket') or '').strip(),
@@ -966,13 +1052,13 @@ def register(app, db, hooks):
             if direction != old['direction'] and _used(old['name'], old['direction'], old['year']):
                 return jsonify({'success': False, 'error': 'Карман уже указан в проверках — направление поменять нельзя'}), 400
             renamed = 0
+            moves = [(r['id'], renamed_pocket(r['pocket'], name)) for r in _year_rows(old['name'], old['direction'], old['year'])] \
+                if name != old['name'] else []
             with db.transaction() as tx:
                 tx.exec('UPDATE pockets SET name=?, direction=?, is_active=?, plan_count=?, comment=?, updated_at=? WHERE id=?',
                         (name, direction, active, pc, comment, now, pid))
-                if name != old['name']:
-                    c = tx.exec('UPDATE tasks SET pocket=? WHERE trim(pocket)=? AND task_type=? AND substr(start_date,1,4)=?',
-                                (name, old['name'], old['direction'], str(old['year']))).rowcount
-                    renamed = max(c or 0, 0)
+                for tid, val in moves:
+                    renamed += max(tx.exec('UPDATE tasks SET pocket=? WHERE id=?', (val, tid)).rowcount or 0, 0)
             _audit(u, 'update', pid, {'name': [old['name'], name], 'year': old['year'], 'is_active': [old['is_active'], active],
                                       'plan_count': [old.get('plan_count'), pc], 'renamed_in_tasks': renamed})
             return jsonify({'success': True, 'id': pid, 'renamed_in_tasks': renamed})
@@ -1020,6 +1106,11 @@ def register(app, db, hooks):
             plan[dr] = (items, dels)
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         renamed, log = 0, []
+        moves = {}   # П.6: проверки года для переименования выбираются заранее (task_year), по id
+        for dr, (items, dels) in plan.items():
+            for pid, name, act, pc in items:
+                if pid and name != cur[pid]['name']:
+                    moves[pid] = [(r['id'], renamed_pocket(r['pocket'], name)) for r in _year_rows(cur[pid]['name'], dr, year)]
         with db.transaction() as tx:
             for dr, (items, dels) in plan.items():
                 for pid in dels:
@@ -1030,11 +1121,9 @@ def register(app, db, hooks):
                 for pid, name in ren:
                     tmp = '\u0000tmp%d' % pid
                     tx.exec('UPDATE pockets SET name=? WHERE id=?', (tmp, pid))
-                    tx.exec('UPDATE tasks SET pocket=? WHERE trim(pocket)=? AND task_type=? AND substr(start_date,1,4)=?',
-                            (tmp, cur[pid]['name'], dr, str(year)))
                 for pid, name in ren:
-                    c = tx.exec('UPDATE tasks SET pocket=? WHERE pocket=? AND task_type=?', (name, '\u0000tmp%d' % pid, dr)).rowcount
-                    renamed += max(c or 0, 0)
+                    for tid, val in moves.get(pid, []):
+                        renamed += max(tx.exec('UPDATE tasks SET pocket=? WHERE id=?', (val, tid)).rowcount or 0, 0)
                 for sort, (pid, name, act, pc) in enumerate(items, 1):
                     if pid:
                         old = cur[pid]

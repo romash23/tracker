@@ -1061,6 +1061,16 @@ def map_overdue(t, today=None):
     return bool(end) and end < _day(today)
 
 
+def stage_overdue(t, today=None):
+    """П.6: просрочка как в карте (kpOverdue): «Дата планируемого завершения» текущего этапа раньше сегодня,
+    проверка не закрыта и не отменена. Исходный deadline (baseline) здесь не участвует."""
+    if (t.get('task_kind') or 'audit') == 'other' or map_closed(t) or t.get('status') == 'archived' \
+            or _norm(t.get('map_status')).startswith('отмен'):
+        return False
+    end = map_end(t, today)
+    return bool(end) and end < _day(today)
+
+
 def load_ctx(db):
     deps, rel = _ctx(db)
     abbr = {d['id']: tb_banks.dep_abbr(d) for d in deps}

@@ -1054,6 +1054,12 @@ body.trk-theme-light #ganttBox .gg-sau { background: #8a9096; box-shadow: 0 0 0 
     background: repeating-linear-gradient(-45deg, rgba(176,182,188,0.7) 0 2px, transparent 2px 6px); }
 #ganttBox .gg-sau-col > i.gg-sau-gap { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.35) 0 4px, rgba(160,160,160,0.15) 4px 8px); }
 .gg-sau-gapchip { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.55) 0 3px, rgba(160,160,160,0.2) 3px 6px) !important; }
+#ganttBox .gg-nodate { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); font-size: 11px; line-height: 16px; padding: 0 8px; border: 1px dashed var(--uix-a0a0a0, #95a5a6); border-radius: 9px; color: var(--uix-a0a0a0, #7f8c8d); white-space: nowrap; cursor: help; }
+#ganttBox .gg-nodate.gg-nodate-late { border-color: var(--uix-f0625f, #e53935); color: var(--uix-f0625f, #c62828); }
+#ganttBox .gg-nodate { z-index: 4; background: rgba(22,27,34,0.94); color: #c3cbd3; border-color: #8b96a1; font-weight: 500; }
+#ganttBox .gg-nodate.gg-nodate-late { color: #ff8a80; border-color: #ff6b61; }
+body.trk-theme-light #ganttBox .gg-nodate { background: rgba(255,255,255,0.96); color: #56616c; border-color: #8a96a0; }
+body.trk-theme-light #ganttBox .gg-nodate.gg-nodate-late { color: #c62828; border-color: #e53935; }
 #ganttBox .gg-sau-col > i.gg-man { box-shadow: inset 0 0 0 2px #3949ab; }
 #ganttBox .gg-sau-col > i.gg-man::after { content: '✎'; position: absolute; right: 1px; top: 50%; transform: translateY(-50%); font-size: 8px; line-height: 1; color: #fff; text-shadow: 0 0 2px #1a237e; }
 
@@ -1808,7 +1814,7 @@ function renderDay(d) {
 
         html += '<div class="gg-row gg-task-row" data-tid="' + esc(t.id) + '">';
         html +=   '<div class="gg-name">';
-        html +=     '<span class="gg-dot gg-dot-' + cls + '"></span>';
+        html +=     '<span class="gg-dot gg-dot-' + cls + '"' + ggOverdueTitle(t) + '></span>';
         html +=     '<span class="gg-ico">' + esc(t.icon || '📋') + '</span>';
         html +=     '<span class="gg-task-name gg-expandable" data-exp-tid="' + esc(t.id) + '" title="Показать банки-участники">' +
                       '<span class="gg-caret">' + (ggExpanded[t.id] ? '\u25be' : '\u25b8') + '</span>' + esc(t.name) + '</span>';
@@ -1908,7 +1914,7 @@ function renderWeek(d) {
     tasks.forEach(function(t) {
         html += '<div class="gg-row gg-task-row" data-tid="' + esc(t.id) + '">';
         html +=   '<div class="gg-name">';
-        html +=     '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status||'active')) + '"></span>';
+        html +=     '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status||'active')) + '"' + ggOverdueTitle(t) + '></span>';
         html +=     '<span class="gg-ico">' + esc(t.icon || '📋') + '</span>';
         html +=     '<span class="gg-task-name gg-expandable" data-exp-tid="' + esc(t.id) + '" title="Показать банки-участники">' +
                       '<span class="gg-caret">' + (ggExpanded[t.id] ? '\u25be' : '\u25b8') + '</span>' + esc(t.name) + '</span>';
@@ -1965,13 +1971,23 @@ function ggStageColor(st) {
     }
     return '';
 }
+/* П.6: подсказка к красной точке — просрочка по окончанию этапа, как в карте */
+function ggOverdueTitle(t) {
+    if (!t.overdue) return '';
+    var e = t.stage_end ? fmtD(t.stage_end) : '';
+    return ' title="' + esc(e ? 'Просрочено: этап должен был закончиться ' + e : 'Просрочено') + '"';
+}
 function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
     var first = -1, last = -1;
     groups.forEach(function(mons, i) {
         var any = mons.some(function(mn) { return !!stageAtMonday(t.stages, mn) || ggTaskCalcAt(t, '', mn) > 0; });
         if (any) { if (first < 0) first = i; last = i; }
     });
-    if (first < 0) return '';
+    if (first < 0) {
+        if (t.no_date) return '<div class="gg-nodate" title="В карте нет «Даты планируемого завершения» этапа. Укажите её в карте или в карточке проверки">нет даты</div>';
+        if (t.overdue && t.stage_end) return '<div class="gg-nodate gg-nodate-late" title="Этап должен был закончиться ' + esc(fmtD(t.stage_end)) + ', статус не сменён. Просроченный этап нагрузки не даёт">просрочено: этап до ' + esc(fmtD(t.stage_end)) + '</div>';
+        return '';
+    }
     var left = first * cellW + 1, width = (last - first + 1) * cellW - 2;
     var h = '<div class="gg-sau' + (isDay ? ' gg-sau-day' : '') + '" style="left:' + left + 'px;width:' + width + 'px">';
     for (var i = first; i <= last; i++) {
@@ -2037,7 +2053,7 @@ function renderMonth(d) {
     html += '</div>';
     tasks.forEach(function(t) {
         html += '<div class="gg-row gg-task-row" data-tid="' + esc(t.id) + '"><div class="gg-name">';
-        html += '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status || 'active')) + '"></span>';
+        html += '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status || 'active')) + '"' + ggOverdueTitle(t) + '></span>';
         html += '<span class="gg-ico">' + esc(t.icon || '📋') + '</span>';
         html += '<span class="gg-task-name gg-expandable" data-exp-tid="' + esc(t.id) + '" title="Показать банки-участники"><span class="gg-caret">' + (ggExpanded[t.id] ? '\u25be' : '\u25b8') + '</span>' + esc(t.name) + '</span>';
         html += '<button type="button" class="gg-edit" data-edit-tid="' + esc(t.id) + '" title="Редактировать" aria-label="Редактировать">✏️</button>';
@@ -3276,6 +3292,7 @@ def register(app, db, hooks):
             sd = t.get('start_date') or ''
             dl = t.get('deadline') or ''
             stages = _amap.load_stages(t, today, start=d1_iso) or []
+            no_date, stage_end = False, ''
             if (t.get('task_kind') or 'audit') == 'other':
                 # Для «Другого» сохраняем прежний фильтр дат задачи.
                 if not sd and not dl:
@@ -3288,12 +3305,20 @@ def register(app, db, hooks):
                 # Проверки отбираем по этапам, а не по старому deadline.
                 stage_windows = [(s.get('start'), s.get('map_end') or s.get('end'))
                                  for s in stages if s.get('start')]
-                map_end = _amap.map_end(t, today)
+                map_end = stage_end = _amap.map_end(t, today)
                 if not stage_windows and map_end:
                     stage_windows = [(d1_iso, map_end)]
                 if not any(a and b and a <= b and a <= d2_iso and b >= d1_iso
                            for a, b in stage_windows):
-                    continue
+                    # П.6: в окне нет полосы, но проверка есть в карте — строка без полосы с пометкой:
+                    # «нет даты» (ни этапов, ни «Даты планируемого завершения») или «просрочено» (этап кончился
+                    # до начала окна, как красная дата в карте). Закрытые и будущие вне окна — не показываем.
+                    if _amap.map_closed(t) or t.get('status') == 'archived':
+                        continue
+                    if not any(a and b for a, b in stage_windows) and not map_end:
+                        no_date = True
+                    elif not (map_end and map_end < d1_iso and _amap.stage_overdue(t, today)):
+                        continue
             active_days = []
             for l in logs_by_task.get(t['id'], []):
                 ld = l.get('date') or ''
@@ -3303,7 +3328,10 @@ def register(app, db, hooks):
                             active_days.append(ld)
                     except Exception:
                         pass
-            overdue = bool(dl and dl < today and t.get('status') not in ('done', 'archived'))
+            if (t.get('task_kind') or 'audit') == 'other':
+                overdue = bool(dl and dl < today and t.get('status') not in ('done', 'archived'))
+            else:
+                overdue = _amap.stage_overdue(t, today)   # П.6: как в карте; deadline — только baseline
             # Тер банки (отделы) задачи — по отделам её исполнителей.
             _direct = [d for d in (t.get('department_ids') or []) if d]
             if _direct:
@@ -3323,6 +3351,8 @@ def register(app, db, hooks):
                 'start_date': sd or d1_iso,
                 'deadline': dl or d2_iso,
                 'overdue': overdue,
+                'no_date': no_date,
+                'stage_end': stage_end,
                 'active_days': active_days,
                 'stages': stages,   # тот же расчёт с началом окна; без fallback из deadline
                 'bank_coefs': {_b: round(_c, 4) for _b, _c in _coefs.items()},
