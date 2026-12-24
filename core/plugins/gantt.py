@@ -1038,17 +1038,20 @@ body.gg-filling, body.gg-filling * { cursor: crosshair !important; user-select: 
 #ganttBox .gg-mode-day .gg-task-name { font-size: 0.76rem; }
 #tasksTitle { margin-top: 10px; }
 /* Колбаски проверок в «Неделях» и «Месяцах»: без цифр, блоки по неделям */
-#ganttBox .gg-sau { position: absolute; top: 50%; transform: translateY(-50%); height: 32px; border-radius: 7px; overflow: hidden; display: flex; z-index: 2; cursor: default;
+#ganttBox .gg-sau { position: absolute; top: 50%; transform: translateY(-50%); height: 80%; border-radius: 7px; overflow: hidden; display: flex; z-index: 2; cursor: default;
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 1px 4px rgba(0,0,0,0.3); }
 body.gg-can-ov #ganttBox .gg-sau { cursor: cell; }
-/* Цвет занимает >=90% высоты строки; без внутренних просветов и усадки колонок. */
-#ganttBox .gg-sau { background: #15181a; gap: 0; padding: 0; box-sizing: border-box; }
+/* Полоса — 80% высоты строки. Тёмная подложка видна по краю (контур) и в просветах:
+   2 px между днями/неделями/месяцами, 1 px между неделями внутри месяца. */
+#ganttBox .gg-sau { background: #15181a; gap: 2px; padding: 1px; box-sizing: border-box; }
 body.trk-theme-light #ganttBox .gg-sau { background: #8a9096; box-shadow: 0 0 0 1px rgba(0,0,0,0.12), 0 1px 3px rgba(0,0,0,0.18); }
-#ganttBox .gg-sau-col { display: flex; height: 100%; gap: 0; min-width: 0; min-height: 0; }
+#ganttBox .gg-sau-col { display: flex; height: 100%; gap: 1px; min-width: 0; min-height: 0; }
 #ganttBox .gg-sau-col > i { flex: 1 1 0; min-width: 0; min-height: 0; height: 100%; display: block; position: relative; }
 #ganttBox .gg-sau-col > i:first-child { border-top-left-radius: 0; }
-#ganttBox .gg-sau.gg-sau-day { height: 20px; border-radius: 5px; }
-#ganttBox .gg-sau-col > i.gg-sau-off { opacity: 0.45; }
+#ganttBox .gg-sau.gg-sau-day { height: 80%; border-radius: 5px; }
+/* Выходные и праздники (режим «Дни»): фон остаётся цветом этапа, сверху светло-серая штриховка. */
+#ganttBox .gg-sau-col > i.gg-sau-off::before { content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(-45deg, rgba(176,182,188,0.7) 0 2px, transparent 2px 6px); }
 #ganttBox .gg-sau-col > i.gg-sau-gap { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.35) 0 4px, rgba(160,160,160,0.15) 4px 8px); }
 .gg-sau-gapchip { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.55) 0 3px, rgba(160,160,160,0.2) 3px 6px) !important; }
 #ganttBox .gg-sau-col > i.gg-man { box-shadow: inset 0 0 0 2px #3949ab; }
@@ -1111,10 +1114,6 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
 .gg-mode-week .gg-mo-cell { position: absolute; top: 4px; bottom: 4px; border-radius: 4px; overflow: hidden; display: flex; }
 .gg-mo-cell > i { flex: 1 1 0; height: 100%; display: block; }
 .gg-mo-cell > i[style] + i[style] { border-left: 1px solid rgba(0,0,0,0.35); }
-/* Stage occupies the cell, regardless of later row-height/zoom rules. */
-.gg-sau,.gg-sau.gg-sau-day{height:94%;top:3%;padding:0;gap:0;box-sizing:border-box}
-.gg-sau-col{height:100%;gap:0;padding:0;box-sizing:border-box;min-width:0}
-.gg-sau-col>i{min-height:0;height:100%;margin:0;padding:0;box-sizing:border-box}
 </style>
 </head>
 <body>
@@ -1977,7 +1976,7 @@ function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
     var h = '<div class="gg-sau' + (isDay ? ' gg-sau-day' : '') + '" style="left:' + left + 'px;width:' + width + 'px">';
     for (var i = first; i <= last; i++) {
         var mons = groups[i] || [], n = Math.max(1, mons.length);
-        h += '<span class="gg-sau-col" style="flex:0 0 ' + (cellW - ((i === first ? 1 : 0) + (i === last ? 1 : 0))) + 'px">';
+        h += '<span class="gg-sau-col" style="flex:0 1 ' + (cellW - ((i === first ? 1 : 0) + (i === last ? 1 : 0))) + 'px">';
         mons.forEach(function(mn) {
             var st = stageAtMonday(t.stages, mn);
             var col = st ? (ggStageColor(st) || (window.uiC||String)('#888','#a0a0a0')) : ((t.task_kind === 'other' && ggTaskCalcAt(t, '', mn) > 0) ? '#8FA9C9' : '');
