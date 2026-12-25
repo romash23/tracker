@@ -92,8 +92,8 @@ async def main():
    # Reset fixtures via shared table (only disposable DB) before second matrix case.
    await parity(pg,tag+'_base',{'ui_scores':[2,1],'ui_parts':[1.05,.35]})
    ck(tag+'_overdue_UI',await pg.locator('.kp-row[data-id="ui_over"] .kp-overdue').count()>0)
-   await pg.click('#kpLoadEditBtn');cell=pg.locator('.kp-row[data-id="ui_parts"] td.kp-ld[data-ld-bank="'+b0+'"]');await cell.dblclick();inp=cell.locator('input.kp-ld-inp');await inp.fill('3');await inp.press('Enter')
-   await pg.click('#kpLoadSaveBtn');await pg.wait_for_function("!document.querySelector('#kpLoadSaveBtn') || getComputedStyle(document.querySelector('#kpLoadSaveBtn')).display==='none'")
+   await pg.click('#kpFeEditBtn');cell=pg.locator('.kp-row[data-id="ui_parts"] td.kp-ld[data-ld-bank="'+b0+'"]');await cell.dblclick();inp=cell.locator('input.kp-ld-inp');await inp.fill('3');await inp.press('Enter')
+   await pg.click('#kpFeSaveBtn');await pg.wait_for_function("document.getElementById('kpFeSaveBtn').hidden && !document.querySelector('.kp-table.kp-fe-on')")
    await parity(pg,tag+'_map_edit',{'ui_scores':[2,1],'ui_parts':[3,.35]})
    ck(tag+'_scores_unchanged',not amap.scores_of(db.query_one("SELECT map_scores_json FROM tasks WHERE id='ui_parts'")['map_scores_json']))
    await shot(pg,'map_shared_'+tag)

@@ -279,6 +279,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
             <div class="kp-tools" id="kpTools" aria-label="Таблица карты проверок"></div>
             <span class="kp-tools-gap"></span>
             {% if current_user and current_user.role in ('admin', 'superadmin') %}
+            <button class="dict-add-btn kp-export-btn" id="mapExportBtn" type="button" title="Скачать карту проверок в Excel: сохранённая в БД версия, без фильтров, все столбцы. Несохранённые правки в файл не попадают">📤 Экспорт в xlsx</button>
             <button class="dict-add-btn" id="mapImportBtn" type="button" title="Загрузить лист «Карта проверок» из banks_by_season.xlsx">📥 Загрузить из таблицы</button>
             {% endif %}
             {% if P.get('action.task.create') %}

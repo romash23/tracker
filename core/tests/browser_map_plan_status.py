@@ -277,11 +277,11 @@ async def editor_and_bell(br):
   # One stage-date column, no baseline deadline column. Extension history remains in the API.
   q=await pg.evaluate("""id=>{const tr=document.querySelector('.kp-row[data-id="'+id+'"]');if(!tr)return null;
    const table=tr.closest('table'),dd=tr.querySelector('td.kp-days');
-   return {headers:[...table.querySelectorAll('thead th')].map(h=>h.textContent.trim()),
+   return {headers:[...table.querySelectorAll('thead th')].map(h=>h.textContent.split(String.fromCharCode(173)).join('').trim()),
     dates:tr.querySelectorAll('td.kp-planend').length,deadline:!!tr.querySelector('td.kp-term'),days:dd?dd.textContent.trim():''}}""",tid)
   headers=(q or {}).get('headers',[])
   ck('map_one_date_header_no_deadline',bool(q) and q['dates']==1 and not q['deadline']
-     and sum('Дата планируемого завершения' in h for h in headers)==1 and not any('Дедлайн' in h or 'Срок проверки' in h for h in headers),q)
+     and sum('план. заверш.' in h.replace('\xa0',' ') for h in headers)==1 and not any('Дедлайн' in h or 'Срок проверки' in h for h in headers),q)
   ck('days_left_cell',bool(q) and q['days']=='20 дн.',q)
   api_response=await pg.request.get(BASE+'/api/tracker/state')
   state_data=await api_response.json()

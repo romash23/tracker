@@ -197,18 +197,18 @@ async def main():
             inp=loc.locator('input.kp-ld-inp')
             await inp.fill(value)
             if key=='blur':
-                await pg.locator('#kpLoadDraftCount').click()
+                await inp.evaluate('e=>e.blur()')  # п.14: отдельного счётчика черновика нагрузки нет
             elif key:
                 await inp.press(key)
             await pg.wait_for_timeout(80)
         async def cancel():
             if await pg.locator('.kp-ld-inp').count():
                 await pg.locator('.kp-ld-inp').press('Escape')
-            if await pg.locator('#kpLoadCancelBtn').is_visible():
-                await pg.click('#kpLoadCancelBtn'); await ready(pg)
+            if await pg.locator('#kpFeCancelBtn').is_visible():
+                await pg.click('#kpFeCancelBtn'); await ready(pg)
         async def begin():
             await cancel()
-            await pg.click('#kpLoadEditBtn')
+            await pg.click('#kpFeEditBtn')
         async def isolated():
             await pg.locator('#kpMapSearch').fill('Batch acceptance')
             await pg.select_option('#kpMapSort','name_desc')
@@ -271,18 +271,19 @@ async def main():
             await edit('ББ','0,5')
             await edit('ВВБ','1,25','Tab',SECOND)
             ck('reedit_db_unchanged', snapshot()==before and writes()==n)
-            await pg.click('#kpLoadSaveBtn'); await ready(pg)
+            await pg.click('#kpFeSaveBtn'); await ready(pg)
             await pg.wait_for_timeout(200)
             reqs=res['requests'][n:]
-            ck('save_exactly_one_batch_request', len(reqs)==1 and reqs[0]['url']=='/api/tracker/map/scores/batch',reqs)
+            ck('save_exactly_one_batch_request', len(reqs)==1 and reqs[0]['url']=='/api/tracker/map/edit/batch',reqs)
             body=json.loads(reqs[0]['body']) if reqs else {}
-            items=body.get('items',[])
+            items=body.get('loads',[])  # п.14: общий «Сохранить» режима «Редактировать»
+            ck('save_payload_no_field_edits', body.get('fields')==[], body)
             ck('save_payload_atomic_two_rows', len(items)==2 and {i['task_id'] for i in items}=={TID,SECOND} and all(nz(i.get('expected_scores'))==before.get(i['task_id']) and isinstance(i.get('scores'),dict) for i in items),{'body':body,'before':before})
             after=snapshot()
             ck('save_db_persisted', after[TID].get('ББ')==.5 and after[SECOND].get('ВВБ')==1.25,after)
             ck('save_writes_shared_overrides', len(after['_ovr'])>len(before['_ovr']) and {o['task_id'] for o in after['_ovr']}>={TID,SECOND},after['_ovr'])
             ck('save_keeps_map_scores', after['_raw']==before['_raw'],after['_raw'])
-            ck('save_leaves_edit_mode', await pg.locator('#kpLoadEditBtn').is_visible() and not await pg.locator('#kpLoadSaveBtn').is_visible())
+            ck('save_leaves_edit_mode', await pg.locator('#kpFeEditBtn').is_visible() and not await pg.locator('#kpFeSaveBtn').is_visible())
         await case('atomic_save', save)
 
         async def stale():
@@ -290,11 +291,11 @@ async def main():
             # внешняя правка той же нагрузки (например, с Ганта) в общей таблице правок
             db.exec('UPDATE gantt_task_load_overrides SET value=? WHERE task_id=? AND bank_id=?',(.85,TID,A['ББ']))
             before=snapshot(); n=writes(); nr=len(res['responses'])
-            await pg.click('#kpLoadSaveBtn'); await ready(pg); await pg.wait_for_timeout(150)
+            await pg.click('#kpFeSaveBtn'); await ready(pg); await pg.wait_for_timeout(150)
             responses=res['responses'][nr:]
             ck('stale_real_409', any(r['status']==409 for r in responses),responses)
             ck('stale_no_partial_db_changes', snapshot()==before, snapshot())
-            ck('stale_retains_two_drafts', await pg.locator('#kpLoadSaveBtn').is_visible() and (await pg.locator(cell('ББ')).inner_text()).strip()=='2,5' and (await pg.locator(cell('ВВБ',SECOND)).inner_text()).strip()=='2,75')
+            ck('stale_retains_two_drafts', await pg.locator('#kpFeSaveBtn').is_visible() and (await pg.locator(cell('ББ')).inner_text()).strip()=='2,5' and (await pg.locator(cell('ВВБ',SECOND)).inner_text()).strip()=='2,75')
             ck('stale_single_request', writes()==n+1)
             await cancel()
             ck('stale_cancel_refetches_server', (await pg.locator(cell('ББ')).inner_text()).strip()=='0,85')
@@ -304,7 +305,7 @@ async def main():
             await begin(); before=snapshot(); n=writes()
             for i,value in enumerate(('abc','-1','101','NaN')):
                 await edit('ББ',value)
-                await pg.click('#kpLoadSaveBtn'); await pg.wait_for_timeout(120)
+                await pg.click('#kpFeSaveBtn'); await pg.wait_for_timeout(120)
                 ck('invalid_blocks_'+str(i), await pg.locator('.kp-ld-inp.bad').count()==1 and writes()==n and snapshot()==before,value)
                 await pg.locator('.kp-ld-inp').press('Escape')
             await cancel()
@@ -334,7 +335,7 @@ async def main():
             await pg.select_option('#kpMapSort','name_desc')
             desc=await pg.locator('.kp-row').evaluate_all('(es)=>es.map(e=>e.dataset.id)')
             ck('toolbar_sort_functional', asc==[SECOND,TID] and desc==[TID,SECOND],{'asc':asc,'desc':desc})
-            headers=await pg.locator('.kp-hbtn').evaluate_all('(es)=>es.map(e=>({id:e.dataset.kpCol,text:e.textContent}))')
+            headers=await pg.locator('.kp-hbtn').evaluate_all('(es)=>es.map(e=>({id:e.dataset.kpCol,text:e.textContent.replace(/\u00ad/g,\'\')}))')
             res['headers']=headers
             header=pg.locator('.kp-hbtn[data-kp-col="name"]')
             await header.click(); await pg.wait_for_selector('#kpPop:not([hidden])')
@@ -347,7 +348,7 @@ async def main():
             ck('header_filter_specific_value', await pg.locator('.kp-row').count()==1 and await pg.locator(f'.kp-row[data-id="{TID}"]').count()==1)
             await pg.click('#kpResetBtn'); await isolated()
             # бэклог п.2: поиск в фильтре столбца как в Excel — «Готово» оставляет только найденное, без ручного «Снять все»
-            ck('header_planend_label', any(h['id']=='planend' and 'Дата планируемого завершения' in h['text'] for h in headers), headers)
+            ck('header_planend_label', any(h['id']=='planend' and 'план. заверш.' in h['text'].replace('\xa0',' ') for h in headers), headers)
             ck('header_deadline_absent', not any(h['id']=='term' or 'Дедлайн' in h['text'] for h in headers), headers)
             ck('header_days_left_label', any(h['id']=='days' and 'До конца этапа' in h['text'] for h in headers)
                and not any('Длит' in h['text'] for h in headers), headers)

@@ -322,3 +322,13 @@ Startup backfill закрепляет valid map_plan_end за этапом со�
 - Ручная смена статуса без даты не копирует окончание предыдущего этапа; существующий конец нового этапа сохраняется, map_plan_end синхронизируется с ним.
 
 audit_map_import.stage_overdue(task, today): просрочка по окончанию текущего этапа, как в карте; baseline deadline не учитывается. Используется Гантом (п.6).
+
+## Карта проверок: правка ячеек как в Excel (п.1 бэклога, 25.12.2026)
+
+- `POST /api/tracker/map/fields/batch`, login + CSRF + `action.task.edit`, роль только admin/superadmin (иначе 403), как правка карточки.
+- Тело: `{items: [{task_id, fields: {поле: значение}, expected: {поле: значение до правки}}]}`, не более 500 строк, task_id без повторов.
+- Поля (`MAP_INLINE_FIELDS` в `app.py`): `name`, `folder` (столбец «Комментарий»), `km`, `final_doc_no`, `pocket`, `curator`. Остальные поля → 400 «изменить в карточке». Руководитель, участники и тип в карте не правятся: от них зависят нагрузка и вид задачи (`audit_type` вычисляется из `task_kind`/`other_subkind`).
+- Проверки те же, что в `/api/tracker/task/save`: название не пустое; куратор не пустой; КМ `XX-XXXXX`; КМ и итоговый документ только у аудиторских проверок; карман — из открытых карманов направления на год даты начала (неизменённый старый карман сохраняется); у доп. активности карман не правится. Новые строки «Комментария» без даты получают префикс «ДД.ММ.ГГГГ — ».
+- Одна транзакция `BEGIN IMMEDIATE`, всё или ничего. Если значение в БД отличается от `expected` или проверка удалена → 409, ничего не записано. Ошибка проверки → 400, ничего не записано.
+- Каждая изменённая проверка пишет `audit_log` `update/task` с `source: map_inline` и `changes` (`_task_diff`), событие `on_task_save`; один `on_map_change` на сохранение. Ответ: `{ok, saved, tasks: [{id, name, folder, km, final_doc_no, pocket, curator}]}`.
+- `POST /api/tracker/map/edit/batch` (п.14), login + CSRF + `action.task.edit`: общее «Сохранить» режима «Редактировать» карты. Тело `{fields: [...как items /map/fields/batch], loads: [...как items /map/scores/batch]}`, хотя бы один список не пуст; `fields` — только admin/superadmin (иначе 403). Обе части в одной транзакции (`map_fields_batch(..., raw_tx)` и `set_map_scores_batch(..., raw_tx)`): 409/400 в любой части — ничего не записано. Аудит и `on_task_save` как у `/map/fields/batch`, журнал `load_override` как у `/map/scores/batch`, один `on_map_change`. Ответ `{ok, saved, tasks, load_tasks, load}` (`load` — `map_load`, если были `loads`, иначе null). Старые `/map/fields/batch` и `/map/scores/batch` сохранены.

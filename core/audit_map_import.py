@@ -24,6 +24,7 @@
 from rating_values import normalize_project_value, project_choices, project_field, validate_project_choice
 
 import os
+import contextlib
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 import io
@@ -1443,7 +1444,7 @@ class MapScoresConflict(ValueError):
     pass
 
 
-def set_map_scores_batch(db, items, user, today=None):
+def set_map_scores_batch(db, items, user, today=None, raw_tx=None):
     """v1.26: режим «Нагрузка ТБ» карты правит нагрузку ТЕКУЩЕГО этапа проверки (не баллы «Загрузки ТБ» — их меняет
     только импорт Excel): absolute-значение пишется в общую с Гантом таблицу gantt_task_load_overrides с понедельника
     текущей недели до конца текущего этапа. items: [{task_id, scores: {ТБ: нагрузка}, expected_scores: {ТБ: нагрузка,
@@ -1466,7 +1467,8 @@ def set_map_scores_batch(db, items, user, today=None):
             raise ValueError('Некорректный или повторный task_id')
         seen.add(tid)
         prepared.append((tid, canonical_scores(it['scores']), canonical_scores(it['expected_scores'])))
-    with db.transaction() as raw_tx:
+    # п.14: raw_tx — внешняя транзакция общего «Сохранить» карты (правки ячеек + нагрузка ТБ одним коммитом)
+    with (contextlib.nullcontext(raw_tx) if raw_tx is not None else db.transaction()) as raw_tx:
         tx = _LoadTx(raw_tx)
         tx.exec(OVR_DDL)
         ctx = load_ctx(tx)

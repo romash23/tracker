@@ -1,5 +1,6 @@
 """Standalone-приложение трекера задач. Flask + SQLite + пользователи + аудит + плагины."""
 import os
+import contextlib
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
 
 import json
@@ -672,6 +673,137 @@ def _task_diff(old, new):
         if (sa.get(k) or '') != (sb.get(k) or ''):
             ch.append({'field': 'stage', 'stage': k, 'from': sa.get(k) or '', 'to': sb.get(k) or ''})
     return ch
+
+
+# П.1 бэклога: правка ячеек «Карты проверок» как в Excel (черновик в браузере, одно сохранение).
+# Руководитель, участники и тип меняются только в карточке: от них зависят нагрузка и вид задачи.
+MAP_INLINE_FIELDS = ('name', 'folder', 'km', 'final_doc_no', 'pocket', 'curator')
+
+
+class MapFieldsConflict(Exception):
+    """Поле изменили между чтением карты и сохранением (409)."""
+
+
+def _map_inline_value(field, value):
+    if value is None:
+        value = ''
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError('Некорректное значение поля «%s»' % field)
+    v = str(value)
+    if field == 'name':
+        v = v.strip()[:200]
+        if not v:
+            raise ValueError('Название проверки не может быть пустым')
+    elif field == 'folder':
+        v = '\n'.join(l.strip() for l in v.replace('\r', '').split('\n') if l.strip())[:2000]
+    elif field == 'km':
+        v = v.strip()
+        if v and not _KM_RE.match(v):
+            raise ValueError('КМ должен быть в формате XX-XXXXX, где X — цифра')
+    elif field == 'final_doc_no':
+        v = ' '.join(v.split())[:FINAL_DOC_NO_MAX]
+    elif field == 'pocket':
+        v = v.strip()[:200]
+    elif field == 'curator':
+        v = v.strip()[:100]
+        if not v:
+            raise ValueError('Укажите куратора ЦА')
+    return v
+
+
+def _folder_dated(old, new):
+    """Как в карточке: новые строки «Комментария» без даты получают префикс «ДД.ММ.ГГГГ — »."""
+    old_lines = set(l.strip() for l in str(old or '').splitlines() if l.strip())
+    today_ru = datetime.now().strftime('%d.%m.%Y')
+    out = []
+    for ln in str(new or '').splitlines():
+        st = ln.strip()
+        if st and st not in old_lines and not _re_km.match(r'^\d{2}\.\d{2}\.\d{4}', st):
+            st = '%s — %s' % (today_ru, st)
+        if st:
+            out.append(st)
+    return '\n'.join(out)[:2000]
+
+
+class _TxQ:
+    def __init__(self, tx):
+        self.exec = tx.exec
+
+    def query(self, sql, params=()):
+        return [dict(r) for r in self.exec(sql, params).fetchall()]
+
+    def query_one(self, sql, params=()):
+        row = self.exec(sql, params).fetchone()
+        return dict(row) if row is not None else None
+
+
+def map_fields_batch(db, items, raw_tx=None):
+    """items: [{task_id, fields: {поле: значение}, expected: {поле: значение, которое видел пользователь}}].
+    Всё или ничего: ошибка проверки -> ValueError (400), чужая правка -> MapFieldsConflict (409).
+    Возвращает [(task_id, название, список изменений для хронологии, новые значения полей)]."""
+    if not isinstance(items, list) or not items:
+        raise ValueError('Нет изменений для сохранения')
+    if len(items) > 500:
+        raise ValueError('Слишком много строк в одном сохранении (не более 500)')
+    prepared, seen = [], set()
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it.get('fields'), dict) or not isinstance(it.get('expected'), dict):
+            raise ValueError('Нужны task_id, fields и expected')
+        tid = it.get('task_id')
+        if not isinstance(tid, str) or not tid.strip() or tid != tid.strip() or tid in seen:
+            raise ValueError('Некорректный или повторный task_id')
+        seen.add(tid)
+        fields, exp = it['fields'], it['expected']
+        if not fields:
+            raise ValueError('Нет изменений для сохранения')
+        bad = [k for k in fields if k not in MAP_INLINE_FIELDS]
+        if bad:
+            raise ValueError('Поле «%s» в карте не редактируется — измените его в карточке проверки' % str(bad[0])[:40])
+        if set(fields) - set(exp):
+            raise ValueError('Для каждого поля нужно значение до правки (expected)')
+        prepared.append((tid, {k: _map_inline_value(k, v) for k, v in fields.items()},
+                         {k: '' if exp[k] is None else str(exp[k]) for k in fields}))
+    done = []
+    # п.14: raw_tx — внешняя транзакция общего «Сохранить» карты (правки ячеек + нагрузка ТБ одним коммитом)
+    with (contextlib.nullcontext(raw_tx) if raw_tx is not None else db.transaction()) as raw:
+        tx = _TxQ(raw)
+        for tid, new, exp in prepared:
+            row = tx.query_one('SELECT * FROM tasks WHERE id=?', (tid,))
+            if not row:
+                raise MapFieldsConflict('Проверка не найдена (возможно, удалена) — обновите карту')
+            title = row.get('name') or tid
+            for k, v in exp.items():
+                if str(row.get(k) or '') != v:
+                    raise MapFieldsConflict('«%s»: поле уже изменено другим пользователем — обновите карту' % title)
+            is_audit = (row.get('task_kind') or 'audit') != 'other'
+            if not is_audit and any(new.get(k) for k in ('km', 'final_doc_no')):
+                raise ValueError('«%s»: КМ и итоговый документ есть только у аудиторских проверок' % title)
+            if 'folder' in new:
+                new['folder'] = _folder_dated(row.get('folder'), new['folder'])
+            pk = new.get('pocket')
+            if pk is not None and pk != str(row.get('pocket') or '').strip():
+                if row.get('task_kind') == 'other' and row.get('other_subkind') == 'audit_extra':
+                    raise ValueError('«%s»: карман доп. активности берётся из родительской проверки' % title)
+                if pk:
+                    tt = row.get('task_type') or ''
+                    if not tt:
+                        raise ValueError('«%s»: сначала укажите направление в карточке, затем карман' % title)
+                    y = str(row.get('start_date') or '')[:4]
+                    y = int(y) if y.isdigit() else datetime.now().year
+                    if not tx.query_one('SELECT id FROM pockets WHERE name=? AND direction=? AND is_active=1 AND year=?',
+                                        (pk, tt, y)):
+                        raise ValueError('«%s»: карман «%s» не найден среди открытых карманов направления «%s» на %d год'
+                                         % (title, pk[:60], tt, y))
+            sets = {k: v for k, v in new.items() if str(row.get(k) or '') != v}
+            if not sets:
+                continue
+            old = _task_snapshot(tx, tid)
+            tx.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets),
+                    tuple(sets.values()) + (tid,))
+            fresh = tx.query_one('SELECT * FROM tasks WHERE id=?', (tid,))
+            done.append((tid, fresh.get('name') or title, _task_diff(old, _task_snapshot(tx, tid)),
+                         {k: fresh.get(k) or '' for k in MAP_INLINE_FIELDS}))
+    return done
 
 
 def _audit(db, user, kind, entity='', entity_id='', details=None):
@@ -4417,6 +4549,34 @@ def create_app():
                         'new_banks': res.get('new_banks') or [],
                         'warnings': plan['warnings'][:200]})
 
+    @app.route('/api/tracker/map/export.xlsx', methods=['GET'])
+    @login_required
+    def api_map_export():
+        """П.15: «Экспорт в xlsx» карты — сохранённая в БД версия без фильтров экрана, все столбцы
+        (включая скрытые/свёрнутые и нагрузку ТБ по банкам). Только admin/superadmin, как «Загрузить из таблицы»."""
+        from io import BytesIO
+        from flask import send_file
+        import map_export as _mexp
+        u = current_user(db)
+        if (u or {}).get('role') not in ('admin', 'superadmin'):
+            return jsonify({'success': False, 'error': 'Выгружать карту может только администратор'}), 403
+        today = _amap.samara_today()
+        try:
+            raw, n = _mexp.build(db, _data(db)['tasks'], today,
+                                 who=str(u.get('display_name') or u.get('username') or ''),
+                                 status_labels=TASK_STATUS_LABELS)
+        except Exception as e:
+            print('[map export] %s: %s' % (type(e).__name__, e))
+            return jsonify({'success': False, 'error': 'Не удалось собрать файл: %s' % e}), 500
+        try:
+            _audit(db, u, 'export', 'audit_map', 'xlsx', {'rows': n, 'date': today.isoformat()})
+        except Exception as e:
+            print('[map export] audit: %s' % e)
+        resp = send_file(BytesIO(raw), as_attachment=True, download_name=_mexp.filename(today),
+                         mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        resp.headers['Cache-Control'] = 'no-store'
+        return resp
+
     @app.route('/api/tracker/map/scores/batch', methods=['POST'])
     @login_required
     @permission_required('action.task.edit')
@@ -4433,6 +4593,74 @@ def create_app():
             return jsonify({'ok': False, 'error': str(e)}), 400
         app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason='Карта проверок: пакетная правка «Загрузки ТБ»')
         return jsonify({'ok': True, 'tasks': tasks, 'load': load})
+
+    @app.route('/api/tracker/map/fields/batch', methods=['POST'])
+    @login_required
+    @permission_required('action.task.edit')
+    def api_map_fields_batch():
+        """П.1 бэклога: пакетное сохранение правок ячеек карты (Проверка, Карман, Куратор ЦА, Комментарий, КМ,
+        Итог. док.). Только admin/superadmin, как правка карточки. Всё или ничего; 409 — поле изменили другие."""
+        u = current_user(db) or {}
+        if u.get('role') not in ('admin', 'superadmin'):
+            return jsonify({'ok': False, 'error': 'Редактирование доступно только администратору'}), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or 'items' not in body:
+            return jsonify({'ok': False, 'error': 'Нужен объект с полем items'}), 400
+        try:
+            done = map_fields_batch(db, body['items'])
+        except MapFieldsConflict as e:
+            return jsonify({'ok': False, 'error': str(e)}), 409
+        except ValueError as e:
+            return jsonify({'ok': False, 'error': str(e)}), 400
+        for tid, name, changes, _vals in done:
+            _audit(db, u, 'update', 'task', tid, {'name': name, 'source': 'map_inline', 'changes': changes})
+            try:
+                app.config['PLUGIN_REGISTRY'].emit('on_task_save', user=u, task_id=tid, created=False)
+            except Exception as _e:
+                print(f'[map_fields] on_task_save: {_e}')
+        if done:
+            app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason='Карта проверок: правка ячеек')
+        return jsonify({'ok': True, 'saved': len(done), 'tasks': [dict(v, id=tid) for tid, _n, _c, v in done]})
+
+    @app.route('/api/tracker/map/edit/batch', methods=['POST'])
+    @login_required
+    @permission_required('action.task.edit')
+    def api_map_edit_batch():
+        """П.14: общее «Сохранить» режима «Редактировать» карты. fields — правки ячеек (как /map/fields/batch,
+        только admin/superadmin), loads — нагрузка ТБ текущего этапа (как /map/scores/batch). Одна транзакция:
+        ошибка или чужая правка в любой части -> ничего не записано (400/409)."""
+        u = current_user(db) or {}
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({'ok': False, 'error': 'Нужен объект с полями fields и loads'}), 400
+        fields, loads = body.get('fields') or [], body.get('loads') or []
+        if not isinstance(fields, list) or not isinstance(loads, list):
+            return jsonify({'ok': False, 'error': 'fields и loads должны быть списками'}), 400
+        if not fields and not loads:
+            return jsonify({'ok': False, 'error': 'Нет изменений для сохранения'}), 400
+        if fields and u.get('role') not in ('admin', 'superadmin'):
+            return jsonify({'ok': False, 'error': 'Редактирование доступно только администратору'}), 403
+        done, ld_tasks, load = [], [], None
+        try:
+            with db.transaction() as raw:
+                if fields:
+                    done = map_fields_batch(db, fields, raw_tx=raw)
+                if loads:
+                    ld_tasks, load = _amap.set_map_scores_batch(db, loads, u, raw_tx=raw)
+        except (MapFieldsConflict, _amap.MapScoresConflict) as e:
+            return jsonify({'ok': False, 'error': str(e)}), 409
+        except ValueError as e:
+            return jsonify({'ok': False, 'error': str(e)}), 400
+        for tid, name, changes, _vals in done:
+            _audit(db, u, 'update', 'task', tid, {'name': name, 'source': 'map_inline', 'changes': changes})
+            try:
+                app.config['PLUGIN_REGISTRY'].emit('on_task_save', user=u, task_id=tid, created=False)
+            except Exception as _e:
+                print(f'[map_edit] on_task_save: {_e}')
+        if done or loads:
+            app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u, reason='Карта проверок: правка в режиме «Редактировать»')
+        return jsonify({'ok': True, 'saved': len(done), 'tasks': [dict(v, id=tid) for tid, _n, _c, v in done],
+                        'load_tasks': ld_tasks, 'load': load})
 
     @app.route('/api/tracker/map/task', methods=['POST'])
     @login_required
