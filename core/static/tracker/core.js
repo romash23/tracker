@@ -981,7 +981,7 @@ var KP_LS = 'tracker_kp_prefs';
 var KP_PREFS_V = 2;  // v2: КМ перед «Итоговым документом», Руководитель/Участники перед «Баллами ТБ»
 var KP_ST = { planning: 'Планирование', approved: 'Утверждена', active: 'Активна', done: 'Завершена', cancelled: 'Отменена' };
 var KP_ST_RANK = { active: 1, approved: 2, planning: 3, done: 4, cancelled: 5 };
-var kp = { order: null, hidden: {}, zoom: 100, compact: false, load: false, ld: null, filters: {}, sort: { id: '', dir: 0 }, open: {}, menu: null, base: [], direction: 'all', selectedStatuses: [] };
+var kp = { order: null, hidden: {}, zoom: 100, compact: false, load: false, ld: null, filters: {}, sort: { id: '', dir: 0 }, open: {}, menu: null, base: [], direction: 'all' };
 (function() {
     try {
         var p = JSON.parse(localStorage.getItem(KP_LS) || '{}');
@@ -1825,18 +1825,13 @@ function kpRenderTools(isList) {
             + '<button type="button" class="kp-tbtn kp-chip kp-chip-save" id="kpFeSaveBtn" hidden title="Записать все правки одним сохранением">✓ Сохранить</button><button type="button" class="kp-tbtn kp-chip kp-chip-ghost" id="kpFeCancelBtn" hidden title="Отменить все несохранённые правки">✕ Отмена</button>'
             + '<span class="kp-tsep kp-list-only" aria-hidden="true"></span>'
             + '<button type="button" class="kp-tbtn kp-chip kp-list-only" id="kpLoadBtn" aria-pressed="false" title="Показать столбцы банков с нагрузкой ТБ текущего этапа. В режиме «Редактировать» нагрузку правят прямо в ячейках"><span class="kp-chip-ic" aria-hidden="true">▥</span> Банки</button>'
-            + '<span class="kp-stdd" style="position:relative;display:inline-block">'
-            + '<button type="button" class="kp-tbtn" id="kpStatusBtn" aria-haspopup="true" aria-expanded="false" title="Фильтр по статусам АП (множественный выбор)">Статусы АП <b id="kpStatusN"></b> ▾</button>'
-            + '<div id="kpStatusPanel" class="kp-stdd-panel" hidden style="position:absolute;z-index:60;top:100%;left:0;margin-top:4px;min-width:220px;max-height:300px;overflow:auto;background:#fff;border:1px solid #d0d7e2;border-radius:8px;padding:4px 0;box-shadow:0 6px 18px rgba(15,23,42,.15)"></div>'
-            + '</span>'
-            + '<button type="button" class="kp-tbtn" id="kpLoadSumBtn" aria-haspopup="dialog" title="Нагрузка ТБ по всем ТБ">⚖ Нагрузка ТБ</button>'
-            + '<span class="kp-tbreak" aria-hidden="true"></span>'
             + '<span class="btn-seg kp-dir-seg" id="kpDirSeg" role="group" aria-label="Направление проверок">'
             + '<button type="button" class="btn-seg-btn" data-dir="all">Всего ОАМ</button>'
             + '<button type="button" class="btn-seg-btn" data-dir="corp">Корпоративное</button>'
             + '<button type="button" class="btn-seg-btn" data-dir="retail_pvr">Розничное с ПВР</button>'
             + '<button type="button" class="btn-seg-btn" data-dir="retail_no_pvr">Розничное без ПВР</button>'
             + '</span>'
+            + '<button type="button" class="kp-tbtn" id="kpLoadSumBtn" aria-haspopup="dialog" title="Нагрузка ТБ по всем ТБ">⚖ Нагрузка ТБ</button>'
             + '<button type="button" class="kp-tbtn kp-reset" id="kpResetBtn" hidden title="Снять все фильтры и сортировку столбцов">✕ Сбросить фильтры <b id="kpResetN"></b></button>';
         $('kpColsBtn').addEventListener('click', function(e) { e.stopPropagation(); kpOpenColsPop(this); });
         $('kpResetBtn').addEventListener('click', kpResetFilters);
@@ -1850,28 +1845,6 @@ function kpRenderTools(isList) {
             kp.direction = b.getAttribute('data-dir') || 'all';
             renderTasksFull();
         });
-        var sbtn = $('kpStatusBtn'), spanel = $('kpStatusPanel');
-        if (sbtn && spanel) {
-            sbtn.addEventListener('click', function(e) {
-                e.stopPropagation();
-                spanel.hidden = !spanel.hidden;
-                sbtn.setAttribute('aria-expanded', spanel.hidden ? 'false' : 'true');
-                if (!spanel.hidden) kpRenderStatusPanel();
-            });
-            spanel.addEventListener('change', function(e) {
-                var cb = e.target;
-                if (!cb || cb.type !== 'checkbox') return;
-                var st = cb.getAttribute('data-st'); if (st === null) return;
-                var i = kp.selectedStatuses.indexOf(st);
-                if (cb.checked) { if (i < 0) kp.selectedStatuses.push(st); } else if (i >= 0) { kp.selectedStatuses.splice(i, 1); }
-                renderTasksFull();
-            });
-            document.addEventListener('click', function(e) {
-                if (spanel.hidden) return;
-                if (e.target === sbtn || sbtn.contains(e.target) || spanel.contains(e.target)) return;
-                spanel.hidden = true; sbtn.setAttribute('aria-expanded', 'false');
-            });
-        }
         document.addEventListener('keydown', kpLdKey);
         document.addEventListener('keydown', kpFeKey);
         $('kpLoadBtn').addEventListener('click', function() {
@@ -1898,29 +1871,6 @@ function kpRenderTools(isList) {
             btn.classList.toggle('active', isActive);
         });
     }
-    // Обновление badge счётчика статусов
-    var statusBadge = $('kpStatusN');
-    if (statusBadge) {
-        var count = kp.selectedStatuses ? kp.selectedStatuses.length : 0;
-        statusBadge.textContent = count > 0 ? count : '';
-    }
-}
-function kpRenderStatusPanel() {
-    var panel = $('kpStatusPanel'); if (!panel) return;
-    var statuses = kpMapStatuses().filter(function(m) { return kpPlanVisible({ map_status: m }); });
-    if (!statuses || !statuses.length) {
-        panel.innerHTML = '<div style="padding:8px;color:var(--trk-meta)">Нет доступных статусов</div>';
-        return;
-    }
-    var html = '';
-    statuses.forEach(function(st) {
-        var checked = kp.selectedStatuses.indexOf(st) >= 0;
-        var id = 'kpSt_' + st.replace(/[^\w]/g, '_');
-        html += '<label style="display:block;padding:4px 8px;cursor:pointer">'
-              + '<input type="checkbox" data-st="' + escapeHtml(st) + '" id="' + id + '"'
-              + (checked ? ' checked' : '') + '> ' + escapeHtml(st) + '</label>';
-    });
-    panel.innerHTML = html;
 }
 function kpMapStatuses() {
     var seen = {};
@@ -3085,12 +3035,6 @@ function renderTasksFull() {
                 return !kpIsPvrPocket(t.pocket);
             }
             return true;
-        });
-    }
-    // Фильтр по статусам АП
-    if (kp.selectedStatuses && kp.selectedStatuses.length > 0) {
-        tasks = tasks.filter(function(t) {
-            return kp.selectedStatuses.indexOf(t.map_status) >= 0;
         });
     }
     sort=kp.toolbarSort||sort;

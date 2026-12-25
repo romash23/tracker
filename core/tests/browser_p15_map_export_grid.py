@@ -63,8 +63,9 @@ HDR_JS="""()=>{const th=document.querySelector('#tasksFullList thead th.kp-th-pl
  const lh=parseFloat(getComputedStyle(b).lineHeight)||16;const tr=document.querySelector('#tasksFullList thead tr').getBoundingClientRect();
  return {text:th.textContent.split(String.fromCharCode(173)).join('').replace(/\\u00a0/g,' ').replace(/[▲▼]/g,'').trim(),h:Math.round(r.height),theadH:Math.round(tr.height),
   lines:Math.round(b.getBoundingClientRect().height/lh),opt:[...document.querySelectorAll('#kpColsMenu label,#kpColsPanel label,.kp-cols-menu label')].map(l=>l.textContent.trim()).filter(x=>/заверш/.test(x))}}"""
-BTN_JS="""()=>{const q=id=>{const e=document.getElementById(id);if(!e)return null;const r=e.getBoundingClientRect();return {vis:r.width>0&&!e.hidden,l:Math.round(r.left),r:Math.round(r.right),t:Math.round(r.top),w:Math.round(r.width),text:e.textContent.trim()}};
- return {exp:q('mapExportBtn'),imp:q('mapImportBtn')}}"""
+BTN_JS="""()=>{const q=id=>{const e=document.getElementById(id);if(!e)return null;const r=e.getBoundingClientRect();return {vis:r.width>0&&!e.hidden,l:Math.round(r.left),r:Math.round(r.right),t:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height),fs:getComputedStyle(e).fontSize,pad:getComputedStyle(e).paddingTop+' '+getComputedStyle(e).paddingLeft,text:e.textContent.trim()}};
+ const e=document.getElementById('mapExportBtn');let grow=null;if(e){const t0=e.textContent,w0=e.getBoundingClientRect().width;e.textContent=t0+' (тест ширины)';const w1=e.getBoundingClientRect().width;e.textContent=t0;grow=Math.round(w1-w0);}
+ return {exp:q('mapExportBtn'),imp:q('mapImportBtn'),grow:grow}}"""
 def read_xlsx(p):
  wb=openpyxl.load_workbook(p,read_only=True);ws=wb['Карта проверок'];vals=[list(r) for r in ws.iter_rows(values_only=True)]
  return wb.sheetnames,vals[0],vals[1:]
@@ -92,6 +93,8 @@ async def main():
    b=await pg.evaluate(BTN_JS);M['buttons']=b
    ck(tag+'_export_btn_left_of_import',b['exp'] and b['imp'] and b['exp']['vis'] and b['exp']['r']<=b['imp']['l'] and abs(b['exp']['t']-b['imp']['t'])<=8,b)
    ck(tag+'_export_btn_narrower',b['exp'] and b['exp']['w']<b['imp']['w'] and 'Экспорт в xlsx' in b['exp']['text'],b)
+   ck(tag+'_export_btn_same_height',b['exp'] and abs(b['exp']['h']-b['imp']['h'])<=1 and abs(b['exp']['t']-b['imp']['t'])<=1 and b['exp']['fs']==b['imp']['fs'] and b['exp']['pad']==b['imp']['pad'],b)
+   ck(tag+'_export_btn_width_by_text',(b['grow'] or 0)>=40,b['grow'])
    await eshot(pg,'buttons_'+tag,'#mapExportBtn')
    # 2) сетка: в просмотре и в режиме «Редактировать» (с раскрытыми «Банками» — столбцы банков тоже)
    async with pg.expect_response(lambda r:'/api/tracker/map/load' in r.url):

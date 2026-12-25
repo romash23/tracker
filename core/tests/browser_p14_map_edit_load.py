@@ -60,7 +60,7 @@ R='.kp-row[data-id="'+TID+'"]'
 KM=R+' td[data-fe="km"]';LD=R+' td.kp-ld[data-ld-bank="'+str(bank)+'"]'
 TB_JS="""()=>{const q=id=>{const e=document.getElementById(id);if(!e)return null;const r=e.getBoundingClientRect();return {vis:!e.hidden&&r.width>0,top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),text:e.textContent.trim()}};
  const tools=document.getElementById('kpTools'),list=document.getElementById('tasksFullList');
- return {cols:q('kpColsBtn'),search:q('kpMapSearch'),sort:q('kpMapSort'),edit:q('kpFeEditBtn'),banks:q('kpLoadBtn'),status:q('kpStatusBtn'),sum:q('kpLoadSumBtn'),dir:q('kpDirSeg'),
+ return {cols:q('kpColsBtn'),search:q('kpMapSearch'),sort:q('kpMapSort'),edit:q('kpFeEditBtn'),banks:q('kpLoadBtn'),status:q('kpStatusBtn'),stxt:/Статусы АП/.test(tools.textContent),tbreak:!!tools.querySelector('.kp-tbreak'),sum:q('kpLoadSumBtn'),dir:q('kpDirSeg'),
   gone:['kpCompactBtn','kpZoom','kpZoomNum','kpLoadEditBtn','kpLoadSaveBtn','kpLoadCancelBtn'].filter(id=>document.getElementById(id)),
   loadTexts:[...tools.querySelectorAll('button')].filter(b=>/Нагрузка ТБ/.test(b.textContent)).map(b=>b.id),
   korr:/Корректировать/.test(tools.textContent),compact:list.classList.contains('kp-compact'),z:list.style.getPropertyValue('--kp-z'),
@@ -88,10 +88,12 @@ async def main():
    ck(tag+'_no_compact_zoom',not tb['gone'] and not tb['compact'] and tb['z'] in ('1',''),tb)
    ck(tag+'_banks_label',tb['banks'] and 'Банки' in tb['banks']['text'] and 'Нагрузка' not in tb['banks']['text'],tb['banks'])
    ck(tag+'_one_load_button',tb['loadTexts']==['kpLoadSumBtn'] and not tb['korr'],tb['loadTexts'])
-   one=[tb[k] for k in ('cols','search','edit','banks','status','sum')]
-   ck(tag+'_row_one',all(x and x['vis'] for x in one) and max(x['top'] for x in one)-min(x['top'] for x in one)<=6,[(x or {}).get('top') for x in one])
-   ck(tag+'_order',tb['search']['left']<tb['edit']['left']<tb['banks']['left']<tb['status']['left']<tb['sum']['left'],[tb[k]['left'] for k in ('search','edit','banks','status','sum')])
-   ck(tag+'_dir_next_row',tb['dir'] and tb['dir']['top']>=max(x['bottom'] for x in one)-2,tb['dir'])
+   one=[tb[k] for k in ('cols','search','edit','banks','dir','sum')]
+   ck(tag+'_no_status_filter',tb['status'] is None and not tb['stxt'] and not tb['tbreak'],{k:tb[k] for k in ('status','stxt','tbreak')})
+   mid=lambda x:(x['top']+x['bottom'])/2
+   ck(tag+'_row_one',all(x and x['vis'] for x in one) and max(mid(x) for x in one)-min(mid(x) for x in one)<=6,[(x or {}).get('top') for x in one])
+   ck(tag+'_order',tb['search']['left']<tb['edit']['left']<tb['banks']['left']<tb['dir']['left']<tb['sum']['left'],[tb[k]['left'] for k in ('search','edit','banks','dir','sum')])
+   ck(tag+'_dir_same_row',tb['dir'] and abs(mid(tb['dir'])-mid(tb['banks']))<=6,tb['dir'])
    ck(tag+'_toolbar_fits',not tb['toolsOverflow'])
    await eshot(pg,'toolbar_view_'+tag,'#kpTools')
    # 2) «Банки» -> «Редактировать»: ячейки карты и нагрузки в одной сессии; одно «Сохранить»
@@ -103,6 +105,8 @@ async def main():
    ck(tag+'_one_session',ex['fe']>0 and ex['ld']>0 and not ex['edit'] and ex['banksOn'],ex)
    await edit_cell(pg,KM,'12-34567');await edit_cell(pg,LD,'3')
    sv=(await pg.locator('#kpFeSaveBtn').inner_text()).strip();ck(tag+'_save_count_2',sv.endswith('2'),sv)
+   er=await pg.evaluate("()=>['kpColsBtn','kpMapSearch','kpFeSaveBtn','kpFeCancelBtn','kpLoadBtn','kpDirSeg','kpLoadSumBtn'].map(i=>{const e=document.getElementById(i);if(!e||e.hidden)return null;const r=e.getBoundingClientRect();return r.width>0?Math.round((r.top+r.bottom)/2):null})")
+   ck(tag+'_edit_row_one',all(x is not None for x in er) and max(er)-min(er)<=6,er)
    ck(tag+'_db_untouched_before_save',row()['km']=='' and not ovr())
    await pg.locator(R).scroll_into_view_if_needed();await shot(pg,'edit_both_'+tag);await eshot(pg,'toolbar_edit_'+tag,'#kpTools')
    async with pg.expect_response(lambda r:'/api/tracker/map/edit/batch' in r.url) as resp:
