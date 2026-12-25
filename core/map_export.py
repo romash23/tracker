@@ -17,7 +17,7 @@ _BAD = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 SHEET = 'Карта проверок'
 COLUMNS = [  # (заголовок, ширина)
     ('№', 6), ('Проверка', 48), ('Напр.', 8), ('Карман', 22), ('Тип', 10), ('Активность (из таблицы)', 24),
-    ('Куратор ЦА', 18), ('Статус АП', 14), ('Дата план. заверш.', 13), ('До конца этапа, дн.', 11),
+    ('Куратор ЦА', 18), ('Статус АП', 14), ('Дата план. заверш.', 13),
     ('Руководитель', 12), ('Участники', 22), ('Комментарий', 60), ('КМ', 11), ('Итоговый документ', 20),
 ]
 
@@ -53,10 +53,6 @@ def rows(db, tasks, today, status_labels=None):
             continue
         tt = t.get('task_type') or ''
         end = amap.map_end(t, today_s) or ''
-        days = None
-        if re.match(r'^\d{4}-\d{2}-\d{2}$', end):
-            y, m, d = map(int, end.split('-'))
-            days = (date(y, m, d) - today).days
         ms = _s(t.get('map_status'))
         st = ms or (status_labels.get(t.get('status') or 'active', t.get('status') or '') + ' (без статуса АП)')
         lead = t.get('lead_department') or ''
@@ -67,7 +63,7 @@ def rows(db, tasks, today, status_labels=None):
             _s(t.get('map_no')), _s(t.get('name')),
             'К' if tt == 'корпоративная' else ('Р' if tt == 'розничная' else ''),
             _s(t.get('pocket')), _s(t.get('audit_type')), act if act != _s(t.get('audit_type')) else '',
-            cur if cur and cur != 'нет' else '', st, _fmt_day(end), days,
+            cur if cur and cur != 'нет' else '', st, _fmt_day(end),
             abbr(lead) if lead else _s(t.get('map_lead_tb')),
             ', '.join(abbr(d) for d in parts) if parts else _s(t.get('map_participants')),
             _s(t.get('folder')), _s(t.get('km')), _s(t.get('final_doc_no')),

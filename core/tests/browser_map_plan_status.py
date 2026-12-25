@@ -154,7 +154,7 @@ async def show_row(pg,tid):
  if await loc.count():await loc.first.scroll_into_view_if_needed();await pg.wait_for_timeout(150)
 END_JS="""(ids)=>{const out={};for(const id of ids){const tr=document.querySelector('.kp-row[data-id="'+CSS.escape(id)+'"]');
  const td=tr&&tr.querySelector('td.kp-planend');out[id]=td?{text:td.textContent.trim(),od:td.classList.contains('kp-planend-od'),
- color:getComputedStyle(td.querySelector('.kp-end')||td).color,red:!!td.querySelector('.kp-end.kp-overdue'),btn:!!td.querySelector('[data-kp-edit="mapst"]')}:null}return out}"""
+ color:getComputedStyle(td.querySelector('.kp-end')||td).color,red:!!td.querySelector('.kp-end.kp-overdue'),soon:!!td.querySelector('.kp-end.kp-soon'),bg:getComputedStyle(td.querySelector('.kp-end')||td).backgroundColor,btn:!!td.querySelector('[data-kp-edit="mapst"]')}:null}return out}"""
 ED_JS="""(()=>{const e=document.getElementById('kpEdPop');if(!e)return null;const en=e.querySelector('#kpEdEnd'),rr=e.querySelector('#kpEdReasonRow'),
  on=e.querySelector('.kp-ed-opt.on');return {v:[...e.querySelectorAll('.kp-ed-opt')].map(o=>o.getAttribute('data-v')),on:on?on.getAttribute('data-v'):null,
  note:(e.querySelector('.kp-ed-plan')||{}).textContent||'',end:en?en.value:null,end_disabled:en?en.disabled:null,reason:rr?!rr.hidden:null,
@@ -188,8 +188,12 @@ async def map_admin(br,skin,theme):
     s=await pg.evaluate(SWATCH_JS,k);ck(tag+'_colour_'+k+'_css',near(_rgb(s['bg']),COLORS[st]) and s['contrast']>=4.5,s)
   ids=await map_ids(pg)
   ck(tag+'_eval_stays_in_map',T['eval']['id'] in ids and T['back']['id'] in ids,{'n':len(ids)})
-  e=await pg.evaluate(END_JS,[T['noplan']['id'],T['prep']['id'],T['ext']['id']]);report.setdefault('ends',{})[tag]=e
+  e=await pg.evaluate(END_JS,[T['noplan']['id'],T['prep']['id'],T['ext']['id'],T['fwd']['id']]);report.setdefault('ends',{})[tag]=e
   n,pr,x=e.get(T['noplan']['id']),e.get(T['prep']['id']),e.get(T['ext']['id'])
+  fw=e.get(T['fwd']['id'])
+  # бэклог п.3: 0–7 дн. до «Дата план. заверш.» — жёлто-бежевый; просрочка только красная; >7 дн. без подсветки
+  ck(tag+'_end_soon_yellow',bool(fw) and fw['soon'] and not fw['red'] and fw['text']==fmt(day(2)) and fw['bg'] not in ('rgba(0, 0, 0, 0)','transparent'),fw)
+  ck(tag+'_end_soon_only_0_7',bool(n) and not n['soon'] and bool(pr) and not pr['soon'] and not pr['red'],{'noplan':n,'prep':pr})
   ck(tag+'_end_overdue_red',bool(n) and n['od'] and n['red'] and n['text']==fmt(day(-3)) and _rgb(n['color'])[0]-max(_rgb(n['color'])[1:])>=60,n)
   ck(tag+'_end_is_stage_end',bool(pr) and pr['text']==fmt(day(9)) and not pr['od'] and pr['btn'] and bool(x) and x['text']==fmt(day(9)),{'prep':pr,'ext':x})
   await show_row(pg,T['check']['id']);await snap(pg,'map_'+tag)
@@ -282,7 +286,7 @@ async def editor_and_bell(br):
   headers=(q or {}).get('headers',[])
   ck('map_one_date_header_no_deadline',bool(q) and q['dates']==1 and not q['deadline']
      and sum('план. заверш.' in h.replace('\xa0',' ') for h in headers)==1 and not any('Дедлайн' in h or 'Срок проверки' in h for h in headers),q)
-  ck('days_left_cell',bool(q) and q['days']=='20 дн.',q)
+  ck('days_left_column_removed',bool(q) and q['days']=='' and not any('До конца этапа' in h for h in q['headers']),q)
   api_response=await pg.request.get(BASE+'/api/tracker/state')
   state_data=await api_response.json()
   api_task=next((t for t in state_data.get('tasks',[]) if t['id']==tid),{})

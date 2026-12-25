@@ -116,14 +116,14 @@ async def main():
    fn=d.suggested_filename;M['filename']=fn
    ck(tag+'_filename_date',fn=='Карта проверок %s.xlsx'%TODAY.strftime('%d.%m.%Y'),fn)
    sheets,hd,rows=read_xlsx(p);M['xlsx']={'sheets':sheets,'head':hd,'rows':len(rows)}
-   base=['№','Проверка','Напр.','Карман','Тип','Активность (из таблицы)','Куратор ЦА','Статус АП','Дата план. заверш.','До конца этапа, дн.','Руководитель','Участники','Комментарий','КМ','Итоговый документ']
-   ck(tag+'_all_columns',list(hd[:15])==base and sum(1 for x in hd if str(x).startswith('Нагрузка ТБ: '))>=1,hd)
+   base=['№','Проверка','Напр.','Карман','Тип','Активность (из таблицы)','Куратор ЦА','Статус АП','Дата план. заверш.','Руководитель','Участники','Комментарий','КМ','Итоговый документ']
+   ck(tag+'_all_columns',list(hd[:14])==base and sum(1 for x in hd if str(x).startswith('Нагрузка ТБ: '))>=1,hd)
    byname={r[1]:r for r in rows}
    ck(tag+'_no_screen_filters',NAME in byname and NAME2 in byname and len(rows)>vis,{'rows':len(rows),'visible':vis})
    r1=byname.get(NAME) or []
-   ck(tag+'_hidden_comment_exported',len(r1)>12 and r1[12]=='P15 скрытый комментарий '+TID,r1[:15])
-   ck(tag+'_unsaved_not_exported',len(r1)>13 and (r1[13] in (None,'')),r1[13:14])
-   ld=[v for v in r1[15:] if v not in (None,'')];ck(tag+'_bank_load_exported',bool(ld),r1[15:])
+   ck(tag+'_hidden_comment_exported',len(r1)>11 and r1[11]=='P15 скрытый комментарий '+TID,r1[:15])
+   ck(tag+'_unsaved_not_exported',len(r1)>12 and (r1[12] in (None,'')),r1[12:13])
+   ld=[v for v in r1[14:] if v not in (None,'')];ck(tag+'_bank_load_exported',bool(ld),r1[15:])
    ck(tag+'_draft_kept_after_export',(await pg.locator(KM).inner_text()).strip()=='98-76543')
    await pg.locator('#kpFeCancelBtn').click();await pg.wait_for_timeout(300)
    ck(tag+'_db_unchanged',(db.query_one('SELECT km FROM tasks WHERE id=?',(TID,))['km'] or '')=='')

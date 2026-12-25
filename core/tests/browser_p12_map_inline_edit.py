@@ -102,7 +102,7 @@ async def main():
      return {planend:pe&&Math.round(pe.getBoundingClientRect().width),days:dy&&Math.round(dy.getBoundingClientRect().width),shy:pe?pe.innerHTML.includes('\u00ad'):null,
        hy:pe?getComputedStyle(pe.querySelector('.kp-hbtn')).hyphens:null,attr:document.getElementById('tasksFullList').getAttribute('data-kp-cmt-w')}}""")
    M['date_cols']=dc
-   ck(tag+'_date_cols_narrow',bool(dc['planend'] and dc['planend']<=112 and dc['days'] and dc['days']<=112 and dc['hy']=='manual'),dc)  # п.15: подпись «Дата план. заверш.» без мягких переносов
+   ck(tag+'_date_cols_narrow',bool(dc['planend'] and dc['planend']<=112 and dc['days'] is None and dc['hy']=='manual'),dc)  # п.15: подпись «Дата план. заверш.» без мягких переносов
    CW="s=>{const td=document.querySelector(s+' td.kp-comment');const b=document.getElementById('tasksFullList');return {w:Math.round(td.getBoundingClientRect().width),overflow:b.scrollWidth>b.clientWidth+1}}"
    await pg.set_viewport_size({'width':1920,'height':900});await pg.wait_for_timeout(600)
    wd=await pg.evaluate(CW,R);M['comment_1920']=wd

@@ -11925,6 +11925,9 @@ html body .task-card-badge.kp-mapst.kp-ms-cancel { background:#4b5563 !important
 .kp-planend .kp-edit:hover .kp-end, .kp-planend .kp-edit:focus-visible .kp-end { text-decoration:underline dotted; }
 html body .kp-end.kp-overdue { color:#b91c1c !important; font-weight:700; background:rgba(239,68,68,.12); border-radius:4px; padding:0 4px; }
 html body:not(.trk-theme-light) .kp-end.kp-overdue { color:#fca5a5 !important; background:rgba(239,68,68,.22); }
+/* бэклог п.3: до окончания этапа 0–7 дн. — жёлто-бежевый */
+html body .kp-end.kp-soon { color:#7c5a10 !important; font-weight:600; background:#f8e7b0; border-radius:4px; padding:0 4px; }
+html body:not(.trk-theme-light) .kp-end.kp-soon { color:#f5d98a !important; background:rgba(234,196,110,.22); }
 /* бэклог п.2: «До конца этапа» (просрочено — красным, как «Оконч. этапа») и значок продлений в «Дедлайн» */
 html body .kp-left.kp-overdue { color:#b91c1c !important; font-weight:700; background:rgba(239,68,68,.12); border-radius:4px; padding:0 4px; }
 html body:not(.trk-theme-light) .kp-left.kp-overdue { color:#fca5a5 !important; background:rgba(239,68,68,.22); }

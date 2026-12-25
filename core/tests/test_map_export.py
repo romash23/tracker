@@ -56,7 +56,7 @@ def test_admin_export_all_columns_and_saved_values(db, client, tasks):
     assert a['Активность (из таблицы)'] == 'Доп. активность' and a['Тип'] == 'АП' and a['Карман'] == 'ПВР 2026'
     assert a['Итоговый документ'] == '=SUM(A1)'   # текст, не формула
     assert a['Нагрузка ТБ: ББ'] == 1 and a['Нагрузка ТБ: ПБ'] == 2
-    assert a['Статус АП'] == 'Проверка' and a['Дата план. заверш.'] and isinstance(a['До конца этапа, дн.'], int)
+    assert a['Статус АП'] == 'Проверка' and a['Дата план. заверш.'] and 'До конца этапа, дн.' not in a
 
 
 def test_no_screen_filters_closed_excluded(db, client, tasks):

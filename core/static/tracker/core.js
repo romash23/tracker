@@ -1115,17 +1115,10 @@ var KP_COLS = [
       sort: function(t) { return kpStrKey(kpMapEnd(t)); },
       cell: function(t) {
           var e = kpMapEnd(t), txt = e ? kpFmtD(e) : '', od = kpOverdue(t), ed = hasPerm('action.task.edit');
-          var inner = txt ? '<span class="kp-end' + (od ? ' kp-overdue' : '') + '" title="' + escapeHtml(od ? 'Этап должен был закончиться ' + txt + ', а статус не обновлён' : 'Окончание текущего этапа') + '">' + escapeHtml(txt) + '</span>' : kpMuted();
+          /* бэклог п.3: срок 0–7 дн. — жёлто-бежевая подсветка (дни = «Дата план. заверш.» − сегодня) */
+          var dl = kpDaysLeft(t), soon = !od && dl !== null && dl >= 0 && dl <= 7;
+          var inner = txt ? '<span class="kp-end' + (od ? ' kp-overdue' : (soon ? ' kp-soon' : '')) + '" title="' + escapeHtml(od ? 'Просрочено ' + (dl !== null ? (-dl) + ' дн.: ' : '') + 'этап должен был закончиться ' + txt + ', а статус не обновлён' : 'Окончание текущего этапа' + (dl !== null ? ' · ' + kpDaysLeftTxt(dl) : '')) + '">' + escapeHtml(txt) + '</span>' : kpMuted();
           return '<td class="kp-planend' + (od ? ' kp-planend-od' : '') + '">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП» и дату окончания этапа">' + inner + '</button>' : inner) + '</td>';
-      } },
-    /* бэклог п.2: «Длит. этапа» -> «До конца этапа»: дни до «Оконч. этапа», после неё — «просрочено N дн.» */
-    { id: 'days', label: 'До конца этапа', wrap: true,
-      vals: function(t) { var d = kpDaysLeft(t); return d === null ? [] : [kpDaysLeftTxt(d)]; },
-      sort: function(t) { var d = kpDaysLeft(t); return d === null ? [2, 0] : [0, d]; },
-      cell: function(t) {
-          var d = kpDaysLeft(t);
-          return '<td class="kp-days">' + (d === null ? kpMuted() : '<span class="kp-left' + (d < 0 ? ' kp-overdue' : '') + '" title="'
-              + escapeHtml('Окончание текущего этапа: ' + kpFmtD(kpMapEnd(t))) + '">' + (d < 0 ? 'просрочено <span class="kp-nw">' + (-d) + ' дн.</span>' : escapeHtml(kpDaysLeftTxt(d))) + '</span>') + '</td>';
       } },
     { id: 'lead', label: 'Руководитель',
       vals: function(t, c) { return t.lead_department ? [c.abbr(t.lead_department)] : (t.map_lead_tb ? [kpFlat(t.map_lead_tb)] : []); },
@@ -1158,7 +1151,7 @@ var KP_COLS = [
       cell: function(t) { var f = String(t.final_doc_no || '').trim(); return '<td class="kp-fdoc">' + (f ? kpCut(t, 'fdoc', f, { chars: 24 }) : kpMuted()) + '</td>'; } }
 ];
 /* короткие подписи в шапке (в «☰ Колонки» и меню столбца — полные): узкий столбец без переносов посреди слова */
-var KP_HYPH = { lead: 'Рук. ТБ', days: 'До конца этапа', planend: 'Дата&nbsp;план. заверш.', comment: 'Коммент.', fdoc: 'Итог. док.' };
+var KP_HYPH = { lead: 'Рук. ТБ', planend: 'Дата&nbsp;план. заверш.', comment: 'Коммент.', fdoc: 'Итог. док.' };
 function kpAllCols() {
     var isAdm = !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
     return KP_COLS.filter(function(c) { return !c.admin || isAdm; });

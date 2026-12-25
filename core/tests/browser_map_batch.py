@@ -350,7 +350,7 @@ async def main():
             # бэклог п.2: поиск в фильтре столбца как в Excel — «Готово» оставляет только найденное, без ручного «Снять все»
             ck('header_planend_label', any(h['id']=='planend' and 'план. заверш.' in h['text'].replace('\xa0',' ') for h in headers), headers)
             ck('header_deadline_absent', not any(h['id']=='term' or 'Дедлайн' in h['text'] for h in headers), headers)
-            ck('header_days_left_label', any(h['id']=='days' and 'До конца этапа' in h['text'] for h in headers)
+            ck('header_days_left_removed', not any(h['id']=='days' or 'До конца этапа' in h['text'] for h in headers)
                and not any('Длит' in h['text'] for h in headers), headers)
             srt=await pg.locator('#kpMapSort option[value="deadline_asc"]').text_content()
             ck('sort_stage_end_label', 'Окончание этапа' in (srt or '') and 'Дедлайн' not in (srt or ''), srt)
