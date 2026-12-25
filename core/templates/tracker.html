@@ -929,7 +929,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
 {% block scripts %}
 <script>window.REESTR_PERMS = {{ perms|tojson }}; window.TRK_ACTIVE_TAB = {{ (active_tab or 'calendar')|tojson }};</script>
 {# Трекер: static/tracker/*.js, порядок загрузки важен (патчи оборачивают функции предыдущих файлов). #}
-{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
+{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs', 'date_ru'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
 {% endfor %}
 {% set LP = loaded_plugins or [] %}
 <script>window.REESTR_PLUGINS = {{ LP|tojson }};</script>

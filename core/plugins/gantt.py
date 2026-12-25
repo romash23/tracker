@@ -1763,6 +1763,7 @@ function load() {
 
 function render(d) {
     window.__ggLastData = d;
+    ggFitColsReset();
     ggDeptNames = d.dept_names || {};
     ggHolidays = d.holidays || {};
     ggTaskOv = {}; ggTaskOvAny = {}; ggTasksById = {};
@@ -1781,7 +1782,49 @@ function render(d) {
         if (_bb) _bb.scrollLeft = ggKeepScroll.b;
         ggKeepScroll = null;
     }
+    ggFitCols();
     setupSlider();
+}
+
+/* 25.12.2026: на краю области прокрутки шкала не обрезает колонку. Если шкала не влезает, ширина Ганта
+   и таблицы банков подрезается до целого числа колонок, а после прокрутки позиция выравнивается по
+   границе колонки (в начале и в конце прокрутки — без сдвига). */
+function ggColW() {
+    var v = (document.getElementById('fView') || {}).value;
+    return v === 'week' ? WEEK_W : (v === 'month' ? MONTH_W : DAY_W);
+}
+function ggFitColsReset() {
+    ['ganttBox', 'banksBox'].forEach(function(id) { var b = document.getElementById(id); if (b) b.style.width = ''; });
+}
+function ggFitCols() {
+    ggFitColsReset();
+    var cw = ggColW(); if (!(cw > 0)) return;
+    var nameW = window.innerWidth <= 700 ? 220 : NAME_W;
+    ['ganttBox', 'banksBox'].forEach(function(id) {
+        var b = document.getElementById(id);
+        if (!b || b.offsetParent === null || b.scrollWidth <= b.clientWidth + 2) return;
+        var c = b.querySelector('.gg-corner'), nw = c ? c.offsetWidth : nameW;
+        for (var k = 0; k < 2; k++) {
+            var rem = (b.clientWidth - nw) % cw;
+            if (rem < 0.5 || cw - rem < 0.5) break;
+            b.style.width = (b.getBoundingClientRect().width / ggZoomOf(b) - rem) + 'px';
+        }
+    });
+}
+function ggZoomOf(el) {
+    var z = 1;
+    for (var e = el; e && e.nodeType === 1; e = e.parentElement) { var v = parseFloat(getComputedStyle(e).zoom); if (v > 0) z *= v; }
+    return z;
+}
+var ggQuantT = null;
+function ggQuantize(el) {
+    if (ggQuantT) clearTimeout(ggQuantT);
+    ggQuantT = setTimeout(function() {
+        var cw = ggColW(), max = el.scrollWidth - el.clientWidth, x = el.scrollLeft;
+        if (!(cw > 0) || x <= 0.5 || x >= max - 0.5) return;
+        var t = Math.round(x / cw) * cw; if (t > max) t = Math.floor(max / cw) * cw;
+        if (Math.abs(t - x) > 0.5) el.scrollLeft = t;
+    }, 160);
 }
 
 function setupSlider() {
@@ -1804,12 +1847,12 @@ function setupSlider() {
         if (master === box) { if (banks) banks.scrollLeft = v; } else { box.scrollLeft = v; }
     };
     box.onscroll = function() {
-        if (master === box) syncSl();
+        if (master === box) { syncSl(); ggQuantize(box); }
         if (banks && banks.style.display !== 'none') banks.scrollLeft = box.scrollLeft;
     };
     if (banks) {
         banks.onscroll = function() {
-            if (master === banks) syncSl();
+            if (master === banks) { syncSl(); ggQuantize(banks); }
             box.scrollLeft = banks.scrollLeft;
         };
     }
@@ -3102,6 +3145,9 @@ function ggSetShow(v) {
     /* скрытая таблица теряет прокрутку, возвращаем ту же позицию обеим */
     if (box) box.scrollLeft = pos;
     if (banks) banks.scrollLeft = pos;
+    /* скрытая при рендере таблица не мерилась: недели/месяцы подгоняем заново, иначе — только край по колонке */
+    var _gv = (document.getElementById('fView') || {}).value;
+    if (window.__ggLastData && (_gv === 'week' || _gv === 'month')) ggRerender(); else ggFitCols();
     setupSlider();
 }
 document.getElementById('ggTypeSeg').addEventListener('click', function(ev) {
@@ -3131,6 +3177,7 @@ document.getElementById('ggXlsBtn').addEventListener('click', ggExportXls);
             lastW = window.innerWidth;
             var v = document.getElementById('fView');
             if (v && (v.value === 'month' || v.value === 'week') && window.__ggLastData) ggRerender();
+            else if (window.__ggLastData) { ggFitCols(); setupSlider(); }
         }, 250);
     });
 })();

@@ -11935,3 +11935,22 @@ html body:not(.trk-theme-light) .kp-table .kp-ext { color:#fcd34d; background:rg
 .kp-ed-prev .kp-ed-dl { font-weight:600; }
 .kp-ed-err { color:#dc2626; }
 .task-stage-zero { font-size:11px; opacity:.75; margin-left:4px; white-space:nowrap; }
+
+/* 25.12.2026: даты карточки задачи дд.мм.гггг независимо от языка браузера (static/tracker/date_ru.js).
+   Нативный input[type=date] скрыт и остаётся источником значения; видно текстовое поле + кнопка 📅. */
+#taskModal .trk-dmy { position: relative; display: inline-flex; align-items: center; vertical-align: middle; min-width: 0; }
+#taskModal .form-group > .trk-dmy { display: flex; width: 100%; }
+#taskModal .trk-dmy > input.trk-dmy-txt { padding-right: 28px !important; font-variant-numeric: tabular-nums; box-sizing: border-box; min-width: 0; }
+#taskModal .form-group > .trk-dmy > input.trk-dmy-txt { width: 100%; }
+#taskModal .task-stage-f input.trk-dmy-txt { font-size: .8rem; padding: 2px 22px 2px 4px !important; width: 108px; }
+#taskModal .task-stage-row.task-stage-conflict input.trk-dmy-txt { border-color: var(--uix-f0625f, #e74c3c); }
+#taskModal .task-stage-disabled input.trk-dmy-txt { border-color: transparent; background: transparent; }
+#taskModal .tk-period-row > .trk-dmy { flex: 1 1 0; }
+#taskModal .tk-period-row > .trk-dmy > input.trk-dmy-txt { width: 100%; }
+#taskModal.tk-kind-other input.trk-dmy-txt { height: 32px !important; }
+#taskModal input.trk-dmy-txt.trk-dmy-bad { border-color: #ef4444 !important; }
+#taskModal .trk-dmy > input.trk-dmy-native.trk-dmy-native { position: absolute !important; left: 0; bottom: 0; width: 1px !important; height: 1px !important; min-width: 0 !important; min-height: 0 !important; padding: 0 !important; border: 0 !important; margin: 0 !important; opacity: 0 !important; pointer-events: none; }
+#taskModal .trk-dmy-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: transparent; border: 0; padding: 2px; margin: 0; cursor: pointer; font-size: .8rem; line-height: 1; opacity: .7; width: auto; height: auto; min-width: 0; box-shadow: none; }
+#taskModal .task-stage-f .trk-dmy-btn { right: 2px; font-size: .72rem; }
+#taskModal .trk-dmy-btn:hover, #taskModal .trk-dmy-btn:focus-visible { opacity: 1; }
+#taskModal .trk-dmy-disabled .trk-dmy-btn { opacity: .3; cursor: default; }
