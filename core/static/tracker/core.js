@@ -1079,9 +1079,9 @@ var KP_COLS = [
           return '<td class="kp-name"><span class="dict-item-name">' + kpCut(t, 'name', t.name || '', { words: 8 }) + '</span>' + sub + '</td>';
       } },
     { id: 'dir', label: 'Напр.',
-      vals: function(t) { return t.task_type === 'корпоративная' ? ['К — корпоративное'] : (t.task_type === 'розничная' ? ['Р — розничное'] : []); },
+      vals: function(t) { var s = trkDirShort(t.task_type); return s ? [s + ' — ' + trkDirLabel(t.task_type).toLowerCase()] : []; },
       sort: function(t) { return kpStrKey(t.task_type); },
-      cell: function(t) { return '<td class="kp-dir" title="' + escapeHtml(t.task_type || 'не указано') + '">' + (t.task_type === 'корпоративная' ? 'К' : (t.task_type === 'розничная' ? 'Р' : kpMuted())) + '</td>'; } },
+      cell: function(t) { return '<td class="kp-dir" title="' + escapeHtml(t.task_type || 'не указано') + '">' + (trkDirShort(t.task_type) || kpMuted()) + '</td>'; } },
     { id: 'pocket', label: 'Карман',
       vals: function(t) { var p = kpFlat(t.pocket); return p ? [p] : []; },
       sort: function(t) { return kpStrKey(t.pocket); },
@@ -3020,10 +3020,10 @@ function renderTasksFull() {
     // Фильтр по направлениям
     if (kp.direction && kp.direction !== 'all') {
         tasks = tasks.filter(function(t) {
-            if (kp.direction === 'corp') return t.task_type === 'корпоративная';
-            if (kp.direction === 'retail_pvr') return t.task_type === 'розничная';
+            if (kp.direction === 'corp') return trkDirsOf(t.task_type).indexOf('корпоративная') > -1;
+            if (kp.direction === 'retail_pvr') return trkDirsOf(t.task_type).indexOf('розничная') > -1;
             if (kp.direction === 'retail_no_pvr') {
-                if (t.task_type !== 'розничная') return false;
+                if (trkDirsOf(t.task_type).indexOf('розничная') < 0) return false;
                 // Проверить: карман не ПВР
                 return !kpIsPvrPocket(t.pocket);
             }
@@ -3063,8 +3063,7 @@ function renderTasksFull() {
                 return (a.deadline || '').localeCompare(b.deadline || '');
             case 'direction_asc':
             case 'direction_desc': {
-                var da = a.task_type === 'корпоративная' ? 'корпоративная' : 'розничная';
-                var db = b.task_type === 'корпоративная' ? 'корпоративная' : 'розничная';
+                var da = trkDirShort(a.task_type) || 'я', db = trkDirShort(b.task_type) || 'я';
                 var c = da.localeCompare(db, 'ru');
                 return sort === 'direction_desc' ? -c : c;
             }
@@ -4718,9 +4717,96 @@ function _fillPocketOptions(){
     h+='<option value="__manual__">✎ Ввести название вручную ⚠</option>';sel.innerHTML=h;
     sel.value=found?cur:'__manual__';
     var inp=$('task_pocket_manual');if(inp)inp.value=found?'':cur;
-    sel.removeAttribute('data-cur');sel.disabled=!!($('task_type') && $('task_type').disabled);_pocketManualToggle();
+    sel.removeAttribute('data-cur');sel.disabled=!!($('task_type') && $('task_type').disabled);_pocketManualToggle();if(window.trkSyncDirBtn)trkSyncDirBtn();
 }
 window.trkFillPocketOptions=_fillPocketOptions;
+
+/* p59: направления задач К, Р, КР, РК (первая буква — лидер) или пусто */
+var TRK_DIR_SHORT = { 'корпоративная': 'К', 'розничная': 'Р', 'КР': 'КР', 'РК': 'РК' };
+function trkDirShort(tt) { return TRK_DIR_SHORT[tt || ''] || ''; }
+function trkDirsOf(tt) {
+    if (tt === 'КР') return ['корпоративная', 'розничная'];
+    if (tt === 'РК') return ['розничная', 'корпоративная'];
+    return (tt === 'корпоративная' || tt === 'розничная') ? [tt] : [];
+}
+function trkDirLabel(tt) {
+    return { 'корпоративная': 'Корпоративное', 'розничная': 'Розничное', 'КР': 'КР · лидер корпоративное', 'РК': 'РК · лидер розничное' }[tt || ''] || '— не указано —';
+}
+window.trkDirShort = trkDirShort; window.trkDirsOf = trkDirsOf; window.trkDirLabel = trkDirLabel;
+function _trkDirModal(html, onReady) {
+    var ov = document.createElement('div');
+    ov.className = 'trk-dir-ov'; ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
+    ov.innerHTML = '<div class="trk-dir-box">' + html + '</div>';
+    document.body.appendChild(ov);
+    onReady(ov, function() { ov.remove(); });
+    var f = ov.querySelector('input,button'); if (f) f.focus();
+    return ov;
+}
+function _trkDirConfirm(text) {
+    return new Promise(function(res) {
+        _trkDirModal('<div class="trk-dir-t">Подтверждение</div><div class="trk-dir-msg">' + escapeHtml(text) + '</div>'
+            + '<div class="trk-dir-bar"><button type="button" class="btn btn-primary" data-v="1">Да</button><button type="button" class="btn" data-v="0">Отмена</button></div>',
+            function(ov, close) {
+                ov.addEventListener('click', function(e) { var b = e.target.closest('[data-v]'); if (b) { close(); res(b.getAttribute('data-v') === '1'); } });
+                ov.addEventListener('keydown', function(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); res(false); } });
+            });
+    });
+}
+function _trkDirLeader(cur) {
+    return new Promise(function(res) {
+        _trkDirModal('<div class="trk-dir-t">Лидирующее направление</div><div class="trk-dir-msg">Выбраны оба направления. Укажите лидирующее (ровно одно):</div>'
+            + '<div class="trk-dir-bar trk-dir-lead"><button type="button" class="btn' + (cur === 'КР' ? ' btn-primary' : '') + '" data-v="КР">🏢 Корпоративное → КР</button>'
+            + '<button type="button" class="btn' + (cur === 'РК' ? ' btn-primary' : '') + '" data-v="РК">👥 Розничное → РК</button></div>'
+            + '<div class="trk-dir-bar"><button type="button" class="btn trk-dir-cancel" data-v="">Отмена</button></div>',
+            function(ov, close) {
+                ov.addEventListener('click', function(e) { var b = e.target.closest('[data-v]'); if (b) { close(); res(b.getAttribute('data-v') || null); } });
+                ov.addEventListener('keydown', function(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); res(null); } });
+            });
+    });
+}
+/* Выбор направления как фильтр Excel: чекбоксы «Корпоративное / Розничное»; 0 или 2 — подтверждение, 2 — выбор лидера.
+   Promise -> новое значение task_type ('' | 'корпоративная' | 'розничная' | 'КР' | 'РК') или null (отмена). */
+function trkPickDirection(cur, anchor) {
+    var ds = trkDirsOf(cur);
+    return new Promise(function(res) {
+        _trkDirModal('<div class="trk-dir-t">🧭 Направление</div>'
+            + '<label class="trk-dir-opt"><input type="checkbox" data-d="корпоративная"' + (ds.indexOf('корпоративная') > -1 ? ' checked' : '') + '> 🏢 Корпоративное</label>'
+            + '<label class="trk-dir-opt"><input type="checkbox" data-d="розничная"' + (ds.indexOf('розничная') > -1 ? ' checked' : '') + '> 👥 Розничное</label>'
+            + '<div class="trk-dir-bar"><button type="button" class="btn btn-primary" data-ok="1">Готово</button><button type="button" class="btn" data-ok="0">Отмена</button></div>',
+            function(ov, close) {
+                function done(v) { close(); res(v); }
+                ov.addEventListener('keydown', function(e) { if (e.key === 'Escape') { e.stopPropagation(); done(null); } });
+                ov.addEventListener('click', function(e) {
+                    var b = e.target.closest('[data-ok]'); if (!b) return;
+                    if (b.getAttribute('data-ok') !== '1') return done(null);
+                    var sel = [].slice.call(ov.querySelectorAll('input[data-d]:checked')).map(function(i) { return i.getAttribute('data-d'); });
+                    if (sel.length === 1) return done(sel[0]);
+                    close();
+                    if (!sel.length) { _trkDirConfirm('Вы уверены, что не хотите выбирать ни одного направления? Задача без направления не даёт нагрузки ТБ.').then(function(ok) { res(ok ? '' : null); }); return; }
+                    _trkDirConfirm('Вы уверены, что хотите выбрать оба направления?').then(function(ok) {
+                        if (!ok) return res(null);
+                        _trkDirLeader(cur).then(res);
+                    });
+                });
+            });
+    });
+}
+window.trkPickDirection = trkPickDirection; window.trkDirConfirm = _trkDirConfirm;
+function trkSyncDirBtn() {
+    var s = $('task_type'), b = $('task_type_btn'); if (!s || !b) return;
+    b.textContent = trkDirLabel(s.value); b.disabled = !!s.disabled;
+    b.classList.toggle('trk-dir-empty', !s.value);
+}
+window.trkSyncDirBtn = trkSyncDirBtn;
+document.addEventListener('click', function(e) {
+    var b = e.target.closest && e.target.closest('#task_type_btn'); if (!b || b.disabled) return;
+    var s = $('task_type'); if (!s) return;
+    trkPickDirection(s.value, b).then(function(v) {
+        if (v === null || v === undefined || v === s.value) { b.focus(); return; }
+        s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })); trkSyncDirBtn(); b.focus();
+    });
+});
+
 document.addEventListener('change',function(e){
  if(!e.target)return;
  if(e.target.id==='task_pocket'){_pocketManualToggle();return;}
@@ -5027,6 +5113,7 @@ function openTaskModal(task, forceKind) {
     renderTaskOrdersDraft();
     // PATCH tasks-stages: тип задачи, карман, этапы
     g('task_type', (task && task.task_type) || '');
+    if (window.trkSyncDirBtn) trkSyncDirBtn();
     var _pkSel = $('task_pocket'); if (_pkSel) _pkSel.setAttribute('data-cur', (task && task.pocket) || '');
     _fillPocketOptions();
     _taskStagesDraft = {};

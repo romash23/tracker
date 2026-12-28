@@ -473,7 +473,7 @@ def svod_compute(data, d1, d2, scope, overrides=None, extensions=None, today=Non
     def in_scope(t):
         if (t.get('task_kind') or 'audit') != 'audit':
             return False
-        if f_type and (t.get('task_type') or '') != f_type:
+        if f_type and f_type not in __import__('directions').dirs_of(t.get('task_type')):
             return False
         if no_pvr and _is_pvr(t.get('pocket')):
             return False
@@ -544,7 +544,8 @@ def svod_compute(data, d1, d2, scope, overrides=None, extensions=None, today=Non
     def lead_coef(t, b):
         if (t.get('lead_department') or '') != b:
             return 1.0
-        return 2.0 if t.get('task_type') == 'розничная' else 1.5 if t.get('task_type') == 'корпоративная' else 1.0
+        ld = __import__('directions').lead_dir(t.get('task_type'))
+        return 2.0 if ld == 'розничная' else 1.5 if ld == 'корпоративная' else 1.0
 
     def weight_at(t, mon):
         iso = mon.strftime('%Y-%m-%d')

@@ -1888,7 +1888,7 @@ def _task_hints(db):
                 rp = by_name.get(amap.norm_name(name))
             tt = t['task_type'] or ''
             item = {'id': t['id'], 'name': name, 'kind': 'other' if (t['task_kind'] or '') == 'other' else 'audit',
-                    'direction': 'К' if tt == 'корпоративная' else ('Р' if tt == 'розничная' else ''),
+                    'direction': __import__('directions').short(tt),
                     # карман — в написании справочника таблицы (синонимы rating_values); без нечёткого сопоставления
                     'pocket': normalize_project_value('Карман', str(t['pocket'] or '').strip())}
             done = status == 'done' or ms in amap.STATUS_DONE

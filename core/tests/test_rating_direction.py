@@ -111,10 +111,10 @@ def test_published_view_by_direction(db):
         assert corp['dir_rows'][0]['values'][qi] + retail['dir_rows'][0]['values'][qi] == pytest.approx(total)
 
 
-@pytest.mark.parametrize('task_type,corp,retail', [('корпоративная', 2, 0), ('розничная', 0, 2), ('', 2, 2), (None, 2, 2)])
+@pytest.mark.parametrize('task_type,corp,retail', [('корпоративная', 2, 0), ('розничная', 0, 2), ('КР', 1, 1), ('РК', 1, 1), ('', 0, 0), (None, 0, 0)])
 def test_map_load_direction_whole_task(db, task_type, corp, retail):
-    """«Количество текущих проектов ТБ» (карта): проверка без направления — целиком в обоих направлениях."""
+    """p59: КР/РК — по 1/2 в К и Р; пустое направление (руководитель ЦА) нагрузки не даёт."""
     task(db, task_type=task_type)
-    assert amap.calc_load(db, '2027-01-04')['total'].get('ББ', 0) == pytest.approx(2)
+    assert amap.calc_load(db, '2027-01-04')['total'].get('ББ', 0) == pytest.approx(corp + retail)
     assert amap.calc_load(db, '2027-01-04', direction='corp')['total'].get('ББ', 0) == pytest.approx(corp)
     assert amap.calc_load(db, '2027-01-04', direction='retail')['total'].get('ББ', 0) == pytest.approx(retail)

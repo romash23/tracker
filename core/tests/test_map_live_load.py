@@ -123,7 +123,7 @@ def test_real_database_explains_empty_nonzero(private_db):
         amap.set_live_load(db, 'map_21', 'tb_cchb', 1, 'reg', TODAY.isoformat())
 
 
-@pytest.mark.parametrize('kind,multiplier', [('розничная', 2), ('корпоративная', 1.5), ('', 1)])
+@pytest.mark.parametrize('kind,multiplier', [('розничная', 2), ('корпоративная', 1.5), ('РК', 2), ('КР', 1.5)])
 def test_formula_roles_share_not_excel_status(db, task, kind, multiplier):
     tid, banks = task
     db.exec('UPDATE tasks SET task_type=? WHERE id=?', (kind, tid))
@@ -134,6 +134,14 @@ def test_formula_roles_share_not_excel_status(db, task, kind, multiplier):
     assert row['banks'][banks[1]]['load'] == .17
     assert row['banks'][banks[0]]['lead']
     assert not row['banks'][banks[1]]['lead']
+
+
+def test_empty_direction_gives_no_load(db, task):
+    # p59: пустое направление (задачи руководителя ЦА) нагрузки не даёт
+    tid, banks = task
+    db.exec("UPDATE tasks SET task_type='' WHERE id=?", (tid,))
+    row = amap.live_load(db, TODAY.isoformat())['tasks'].get(tid) or {}
+    assert all(not (b or {}).get('load') for b in (row.get('banks') or {}).values())
 
 
 def test_absolute_inclusive_boundaries_reset_and_other_banks(db, task):
@@ -367,8 +375,8 @@ def test_api_rollback_mid_batch(db, task, client):
 # ---- Текущая нагрузка ТБ из «Карты проверок» (map_load): балл × коэффициент «Статуса АП» ----
 def _map_task(db, tid, status, scores, lead='', deadline='2099-12-31'):
     # v1.26: этап из карты действует с сегодня до «Окончания этапа» (здесь — срок); без даты окончания нагрузки нет
-    db.exec("INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline,map_plan_end) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)", (tid, tid, 'active', status, json.dumps(scores, ensure_ascii=False), '', lead, '2026-12-17', deadline, deadline))
+    db.exec("INSERT INTO tasks(id,name,status,map_status,map_scores_json,lead_department,map_lead_tb,created_at,deadline,map_plan_end,task_type) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,'корпоративная')", (tid, tid, 'active', status, json.dumps(scores, ensure_ascii=False), '', lead, '2026-12-17', deadline, deadline))
 
 
 def test_map_load_excel_formula(db):

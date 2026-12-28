@@ -59,7 +59,7 @@ TASK_STAGE_COLORS = {
     'оценка_тб': '#ec7063',
 }
 # Допустимые типы задач
-TASK_TYPES = ['розничная', 'корпоративная']
+from directions import TASK_TYPES, norm_task_type as _norm_task_type  # p59: К, Р, КР, РК или пусто
 # Имена колонок дат начала этапов в таблице tasks
 TASK_STAGE_COLS = ['stage_%s_start' % k for k in TASK_STAGE_ORDER]
 TASK_STAGE_END_COLS = ['stage_%s_end' % k for k in TASK_STAGE_ORDER]
@@ -647,10 +647,11 @@ class TrackerDB:
                 raise ValueError('Коэффициент нагрузки должен быть больше нуля')
         else:
             _stage_vals = [str(_stages.get(_k) or '').strip() for _k in TASK_STAGE_ORDER]
-            _task_type = str(payload.get('task_type') or '').strip()
-            if _task_type not in TASK_TYPES:
+            _raw_tt = str(payload.get('task_type') or '').strip()
+            _task_type = _raw_tt if _raw_tt in TASK_TYPES else _norm_task_type(_raw_tt)
+            if _raw_tt and not _task_type and _raw_tt != '-':
                 raise ValueError(
-                    'Тип задачи обязателен и должен быть одним из: %s'
+                    'Направление должно быть одним из: %s или пусто'
                     % ', '.join(TASK_TYPES))
             _load_coef = 0.0
         _pocket = str(payload.get('pocket') or '').strip()

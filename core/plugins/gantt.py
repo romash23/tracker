@@ -46,7 +46,7 @@ def _heatmap_compute(data, d1, d2, mode):
     def lead_coef(t, bank_id):
         if (t.get('lead_department') or '') != bank_id:
             return 1.0
-        tp = t.get('task_type') or ''
+        tp = __import__('directions').lead_dir(t.get('task_type'))  # p59: КР/РК — по лидеру
         if tp == 'розничная':
             return 2.0
         if tp == 'корпоративная':
@@ -207,13 +207,14 @@ def _heatmap_compute(data, d1, d2, mode):
                         if w <= 0:
                             continue
                         contrib = w * lead_coef(t, dep)
-                        if t.get('task_type') == 'розничная' and eff_dr > 0:
+                        _ld = __import__('directions').lead_dir(t.get('task_type'))
+                        if _ld == 'розничная' and eff_dr > 0:
                             emp_tasks.add(t['id'])
-                        elif t.get('task_type') == 'корпоративная' and eff_dc > 0:
+                        elif _ld == 'корпоративная' and eff_dc > 0:
                             emp_tasks.add(t['id'])
-                        if t.get('task_type') == 'розничная':
+                        if _ld == 'розничная':
                             lr += contrib
-                        elif t.get('task_type') == 'корпоративная':
+                        elif _ld == 'корпоративная':
                             lc += contrib
                     elif _is_extra(t) and not (t.get('assignees') or []):
                         if not other_active(t, ps, pe):
@@ -1421,6 +1422,7 @@ function leadCoef(task, bankId) {
     if (task.bank_coefs && typeof task.bank_coefs === 'object') return +task.bank_coefs[bankId] || 0;
     if ((task.lead_department || '') !== bankId) return 1;
     var tp = task.task_type || '';
+    if (tp === 'РК') tp = 'розничная'; else if (tp === 'КР') tp = 'корпоративная';
     if (tp === 'розничная') return 2;
     if (tp === 'корпоративная') return 1.5;
     return 1;
@@ -3480,7 +3482,7 @@ def register(app, db, hooks):
             _is_extra = (t.get('task_kind') == 'other' and (t.get('other_subkind') or '') == 'audit_extra')
             if ((t.get('task_kind') or 'audit')) not in kind_set and not (_is_extra and 'audit' in kind_set):
                 continue
-            if f_type and (t.get('task_type') or '') != f_type:
+            if f_type and f_type not in __import__('directions').dirs_of(t.get('task_type')):
                 continue
             if no_pvr and _is_pvr(t.get('pocket')):
                 continue

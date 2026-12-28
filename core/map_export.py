@@ -61,7 +61,7 @@ def rows(db, tasks, today, status_labels=None):
         act = _s(t.get('map_activity'))
         row = [
             _s(t.get('map_no')), _s(t.get('name')),
-            'К' if tt == 'корпоративная' else ('Р' if tt == 'розничная' else ''),
+            __import__('directions').short(tt),
             _s(t.get('pocket')), _s(t.get('audit_type')), act if act != _s(t.get('audit_type')) else '',
             cur if cur and cur != 'нет' else '', st, _fmt_day(end),
             abbr(lead) if lead else _s(t.get('map_lead_tb')),

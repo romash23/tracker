@@ -21,6 +21,7 @@
     map_scores_json × вес этапа на дату; без карты — доля участия × коэффициент руководителя
     из существующего плана. Статусы завершения/отмены обрабатываются как на Ганте.
 """
+import directions as _dirs
 from rating_values import normalize_project_value, project_choices, project_field, validate_project_choice
 
 import os
@@ -225,13 +226,13 @@ def calc_load(db, as_of=None, direction='all'):
     lead, total, n, items = {}, {}, 0, []
     for r in db.query('SELECT * FROM tasks'):
         r = dict(r)
-        tt = (r.get('task_type') or '').lower()
-        if dir_filter == 'corp' and tt == 'розничная':
-            continue
-        if dir_filter == 'retail' and tt == 'корпоративная':
+        tt = r.get('task_type') or ''
+        # p59: КР/РК — по 1/2 в каждом направлении фильтра; пусто — без нагрузки (task_week_load)
+        part = _dirs.share(tt, dir_filter) if dir_filter in ('corp', 'retail') else 1.0
+        if part <= 0:
             continue
         x = task_week_load(r, ctx, mon, day)
-        loads = {ab.get(b, b): v['load'] for b, v in x['banks'].items() if v['load'] > 0}
+        loads = {ab.get(b, b): v['load'] * part for b, v in x['banks'].items() if v['load'] > 0}
         if not loads:
             continue
         n += 1
@@ -347,12 +348,8 @@ def read_rows(raw):
 
 # ---------------- план ----------------
 def _direction(v):
-    s = _norm(v)
-    if s.startswith('к'):
-        return 'корпоративная'
-    if s.startswith('р'):
-        return 'розничная'
-    return ''
+    # p59: К, Р, КР/К/Р (лидер К), РК/Р/К (лидер Р); пусто или «-» — без направления
+    return _dirs.norm_task_type(v)
 
 
 def _pocket(v):
@@ -618,7 +615,7 @@ def rating_rows(db):
         pts, proj = points_of(r['map_points_json']), project_of(r['map_project_json'])
         miss = missing_for_rating(db, r['id'], pts, proj, r)
         vals = {'Название проекта': r['name'] or '',
-                'Направление': 'К' if r['task_type'] == 'корпоративная' else ('Р' if r['task_type'] == 'розничная' else None),
+                'Направление': _dirs.short(r['task_type']) or None,
                 'Карман': r['pocket'] or None}
         for k, v in proj.items():
             vals[k] = v if _filled(v) else None
@@ -670,7 +667,7 @@ def load_value(value):
 def lead_coef(task, bank_id):
     if not bank_id or (task.get('lead_department') or '') != bank_id:
         return 1.0
-    return {'розничная': 2.0, 'корпоративная': 1.5}.get(task.get('task_type') or '', 1.0)
+    return {'розничная': 2.0, 'корпоративная': 1.5}.get(_dirs.lead_dir(task.get('task_type')), 1.0)
 
 
 def _stage_at(stages, day):
@@ -1136,6 +1133,9 @@ def task_week_load(t, ctx, mon, today=None):
     st = None if (t.get('task_kind') or 'audit') == 'other' else _week_stage_at(stages, mon)
     coefs = bank_coefs(t, ctx)
     ovs = ctx['ovr'].get((t['id'], mon), {})
+    # p59: проверка без направления нагрузки не даёт (в т.ч. ручные правки) — это задачи руководителя ЦА
+    if (t.get('task_kind') or 'audit') != 'other' and not _dirs.has_load(t.get('task_type')):
+        blocked = True
     lead = lead_bank(t, ctx)
     banks = {}
     for b in list(coefs) + [x for x in ovs if x not in coefs]:
@@ -1163,8 +1163,8 @@ def _scope_ok(t, scope):
     tt = t.get('task_type') or ''
     if scope == 'розничная_без_пвр':
         pk = re.sub(r'\s+', '', str(t.get('pocket') or '').lower())
-        return tt == 'розничная' and 'пвр' not in pk and 'pvr' not in pk
-    return tt == scope
+        return 'розничная' in _dirs.dirs_of(tt) and 'пвр' not in pk and 'pvr' not in pk
+    return scope in _dirs.dirs_of(tt)
 
 
 def set_bank_week_load(db, bank_id, weeks, value, scope='oam', who='', user_id=None, today=None):

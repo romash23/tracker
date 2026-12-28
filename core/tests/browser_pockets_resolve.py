@@ -54,6 +54,11 @@ async def shot(pg,name):
 TARGET='P58 справочный';FINAL='P58 итоговый';SOURCE_UNKNOWN='P58 неизвестный'
 pid=db.exec('INSERT INTO pockets(name,direction,year,is_active) VALUES (?,?,?,1)',(TARGET,'корпоративная',int(DAY[:4])))
 db.exec('INSERT INTO pocket_plans(pocket_id,date_from,date_to,plan_count) VALUES (?,?,?,3)',(pid,DAY[:4]+'-01-01',DAY[:4]+'-12-31'))
+async def open_dict(pg,via_api=True):
+ if via_api:await pg.evaluate('window.trkOpenPockets({})')
+ await pg.wait_for_selector('#pkOverlay .pk-head [data-act]')
+ if not await pg.locator('#pkEd').count():await pg.click('#pkHead [data-act="edopen"]')
+ await pg.wait_for_selector('#pkEd .pk-unknown-row')
 async def main():
  async with async_playwright() as p:
   br=await p.chromium.launch(args=['--no-sandbox'])
@@ -65,11 +70,22 @@ async def main():
    await ctx.add_init_script("localStorage.setItem('trk-theme',%s);localStorage.setItem('trk-skin',%s);localStorage.setItem('trackerActiveTab','tasks');"%(json.dumps(theme),json.dumps(skin)))
    pg=await ctx.new_page();pg.on('pageerror',lambda x:report['errors'].append(str(x)));pg.on('console',lambda x:x.type=='error' and report['console_errors'].append(x.text))
    await pg.goto(BASE+'/__test_login?u=p15_ad');await pg.goto(BASE+'/',wait_until='networkidle')
-   await pg.wait_for_selector('#mapPocketsBtn');await pg.click('#mapPocketsBtn');await pg.wait_for_selector('#pkUnknown .pk-unknown-row')
+   await pg.wait_for_selector('#mapPocketsBtn');await pg.click('#mapPocketsBtn');await pg.wait_for_selector('#pkBody .pk-legend');await pg.wait_for_timeout(900)
+   ck(tag+'_main_no_unknown_block',await pg.locator('#pkBody .pk-unknown-row,#pkUnknown').count()==0)
+   ck(tag+'_legend_points_dict','Справочник и планы' in await pg.locator('#pkBody .pk-legend').inner_text())
    ck(tag+'_modal_on_map',await pg.locator('#panel-tasks.active').count()==1 and await pg.locator('#pkOverlay').is_visible())
    geo=await pg.evaluate("()=>['mapPocketsBtn','mapExportBtn','mapImportBtn'].map(id=>{let r=document.getElementById(id).getBoundingClientRect();return {id,h:r.height,y:r.y}})")
    report['measure'][tag]=geo;ck(tag+'_button_height',max(x['h'] for x in geo)-min(x['h'] for x in geo)<1,geo)
    await shot(pg,'pockets_'+tag)
+   await open_dict(pg,False)
+   ub=await pg.evaluate("()=>[...document.querySelectorAll('#pkEd .pk-unknown-row')].map(r=>({src:r.dataset.source,col:!!r.closest('.pk-edcol'),btns:[...r.querySelectorAll('[data-resolve]')].map(b=>{let q=b.getBoundingClientRect();return {a:b.dataset.resolve,t:b.textContent.trim(),title:b.title,w:q.width,h:q.height}})}))")
+   report['measure'][tag+'_unk']=ub[:3]
+   ck(tag+'_unk_in_direction',bool(ub) and all(r['col'] for r in ub if r['src']==SOURCE_UNKNOWN),ub[:2])
+   ck(tag+'_unk_icons',all([b['t'] for b in r['btns']]==['➕','🔗','🗑'] for r in ub),ub[:1])
+   ck(tag+'_unk_compact',all(b['w']<=30 and b['h']<=24 for r in ub for b in r['btns']),ub[:1])
+   ck(tag+'_unk_titles',all(len(b['title'])>15 for r in ub for b in r['btns']),ub[:1])
+   await pg.locator('#pkEd .pk-unknown-row').filter(has_text=SOURCE_UNKNOWN).locator('[data-resolve="delete"]').hover();await pg.wait_for_timeout(300)
+   await shot(pg,'dict_unknown_'+tag)
    row=pg.locator('.pk-unknown-row').filter(has_text=SOURCE_UNKNOWN);await row.locator('[data-resolve="merge"]').click()
    await pg.select_option('#pkResolveTarget',str(pid));await pg.fill('#pkResolveName',FINAL);await pg.check('#pkResolveCorp')
    await pg.click('#pkResolvePreview');await pg.wait_for_function("!document.getElementById('pkResolveApply').disabled")
@@ -80,14 +96,14 @@ async def main():
    ck(tag+'_merge_plan',db.query('SELECT * FROM pocket_plans WHERE pocket_id=?',(pid,))[0]['plan_count']==3)
    # Delete unknown clears task, not the task record.
    unknown='P58 удалить '+tag;db.exec('UPDATE tasks SET pocket=? WHERE id=?',(unknown,TID))
-   await pg.evaluate('window.trkOpenPockets({})');await pg.wait_for_selector('#pkUnknown .pk-unknown-row')
+   await open_dict(pg)
    row=pg.locator('.pk-unknown-row').filter(has_text=unknown);await row.locator('[data-resolve="delete"]').click()
    await pg.click('#pkResolvePreview');await pg.wait_for_function("!document.getElementById('pkResolveApply').disabled")
    ck(tag+'_delete_warning','Все записи сохранятся' in await pg.locator('#pkResolveInfo').inner_text());await pg.click('#pkResolveApply');await pg.wait_for_selector('#pkResolve',state='detached')
    ck(tag+'_delete_keeps_task',db.query('SELECT pocket FROM tasks WHERE id=?',(TID,))[0]['pocket']=='')
    # Add another unknown using observed direction, explicit confirmation.
    unknown='P58 добавить '+tag;db.exec('UPDATE tasks SET pocket=? WHERE id=?',(unknown,TID))
-   await pg.evaluate('window.trkOpenPockets({})');await pg.wait_for_selector('#pkUnknown .pk-unknown-row')
+   await open_dict(pg)
    row=pg.locator('.pk-unknown-row').filter(has_text=unknown);await row.locator('[data-resolve="add"]').click()
    await pg.click('#pkResolvePreview');await pg.wait_for_function("!document.getElementById('pkResolveApply').disabled");await pg.click('#pkResolveApply');await pg.wait_for_selector('#pkResolve',state='detached')
    ck(tag+'_add_dictionary',bool(db.query('SELECT id FROM pockets WHERE name=?',(unknown,))))

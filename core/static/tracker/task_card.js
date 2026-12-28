@@ -1240,6 +1240,8 @@ window.trkApplyTaskLockState = function(task){
         el.disabled = !isPlanning;
         if (lockHint) el.title = lockHint; else el.removeAttribute('title');
     });
+    // p59: кнопка направления повторяет блокировку скрытого select #task_type
+    if (window.trkSyncDirBtn) window.trkSyncDirBtn();
     setTimeout(function(){
         document.querySelectorAll('#taskStagesList input').forEach(function(el){ el.disabled = !isPlanning; });
     }, 100);

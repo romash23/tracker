@@ -2289,9 +2289,10 @@ def create_app():
         # PATCH tasks-stages: тип задачи, карман, даты начала этапов
         from db import (TASK_TYPES as _TASK_TYPES,
                         TASK_STAGE_ORDER as _STAGE_ORDER)
+        from directions import norm_task_type as _ntt, dirs_of as _dirs_of
         task_type = str(body.get('task_type', '')).strip()
         if task_type not in _TASK_TYPES:
-            task_type = ''
+            task_type = _ntt(task_type)
         pocket = str(body.get('pocket', '')).strip()[:200]
         # Карман — строго из справочника карманов выбранного направления.
         # Старое значение проверки (до справочника) сохраняется, пока его не поменяли.
@@ -2302,13 +2303,12 @@ def create_app():
                 _keep_old = ((_old_pk.get('pocket') or '').strip() == pocket
                              and (_old_pk.get('task_type') or '') == task_type)
                 if not _keep_old:
-                    if not task_type:
-                        return jsonify({'success': False, 'error': 'Сначала выберите направление, затем карман'}), 400
+                    _pdirs = _dirs_of(task_type) or ('корпоративная', 'розничная')
                     # карманы ведутся по годам: год проверки — по дате начала
                     _py = str(body.get('start_date', '') or '').strip()[:4]
                     _py = int(_py) if _py.isdigit() else datetime.now().year
-                    if not db.query_one('SELECT id FROM pockets WHERE name=? AND direction=? AND is_active=1 AND year=?',
-                                        (pocket, task_type, _py)):
+                    if not db.query_one('SELECT id FROM pockets WHERE name=? AND direction IN (%s) AND is_active=1 AND year=?'
+                                        % ','.join('?' * len(_pdirs)), (pocket, *_pdirs, _py)):
                         return jsonify({'success': False, 'error': 'Карман «%s» не найден среди открытых карманов направления «%s» на %d год. Выберите из списка или добавьте его в «🗂 Карманы → 📋 Справочник и планы»' % (pocket, task_type, _py)}), 400
             except Exception as _pe:
                 print(f'[task_save] pocket check: {_pe}')

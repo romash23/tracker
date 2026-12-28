@@ -681,11 +681,14 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
             </select>
         </div>
         <div class="form-group tk-audit-only"><label>🧭 Направление</label>
-            <select id="task_type">
+            <select id="task_type" hidden>
                 <option value="">— не указан —</option>
                 <option value="розничная">Розничная</option>
                 <option value="корпоративная">Корпоративная</option>
+                <option value="КР">КР (лидер — корпоративное)</option>
+                <option value="РК">РК (лидер — розничное)</option>
             </select>
+            <button type="button" id="task_type_btn" class="trk-dir-btn" aria-haspopup="dialog" title="Выбрать направление: Корпоративное / Розничное">— не указан —</button>
         </div>
         <div class="form-group"><label>👝 Карман</label>
             <select id="task_pocket"><option value="">— вне кармана —</option></select>

@@ -15,6 +15,7 @@ from datetime import date, datetime
 from flask import request, jsonify
 
 DIRS = ('корпоративная', 'розничная')
+from directions import dirs_of as _dirs_of  # p59: КР/РК относятся к обоим направлениям
 _DIR_KEY = {'корпоративная': 'corp', 'розничная': 'retail'}
 
 
@@ -159,8 +160,8 @@ def pocket_of(t, pockets, year):
     nm = _pk_norm(t.get('pocket'))
     if not nm:
         return ''
-    dr = t.get('task_type') or ''
-    names = [p['name'] for p in pockets if (p.get('direction') or '') == dr]
+    drs = _dirs_of(t.get('task_type')) or ('',)
+    names = [p['name'] for p in pockets if (p.get('direction') or '') in drs]
     if nm in names:
         return nm
     base, y = split_pocket_year(nm)
@@ -176,7 +177,7 @@ def year_audits(data, year, pockets, direction=''):
     """Проверки года (task_year) с карманом из справочника; исходные словари не меняются."""
     out = []
     for t in _audits(data):
-        if task_year(t) != int(year) or (direction and (t.get('task_type') or '') != direction):
+        if task_year(t) != int(year) or (direction and direction not in _dirs_of(t.get('task_type'))):
             continue
         x = dict(t)
         x['pocket'] = pocket_of(t, pockets, year)
@@ -220,15 +221,21 @@ def pockets_compute(data, pockets, year, direction=''):
     known = {(p['name'], p['direction']) for p in pockets}
 
     def in_dir(t):
-        return not direction or (t.get('task_type') or '') == direction
+        return not direction or direction in _dirs_of(t.get('task_type'))
 
     ytasks = [t for t in year_audits(data, year, pockets) if in_dir(t)]
 
     used = {}
     for t in ytasks:
-        k = ((t.get('pocket') or '').strip(), t.get('task_type') or '')
-        if k[0]:
-            used[k] = used.get(k, 0) + 1
+        nm0 = (t.get('pocket') or '').strip()
+        if not nm0:
+            continue
+        drs = [d for d in (_dirs_of(t.get('task_type')) or ('',)) if not direction or d == direction]
+        # p59: КР/РК — карман известен, если он есть в любом из двух направлений
+        if len(drs) > 1 and any((nm0, d) in known for d in drs):
+            drs = [d for d in drs if (nm0, d) in known]
+        for d in drs:
+            used[(nm0, d)] = used.get((nm0, d), 0) + 1
 
     cols = []
     for p in sorted(pockets, key=lambda x: (DIRS.index(x['direction']) if x['direction'] in DIRS else 9,
@@ -249,7 +256,13 @@ def pockets_compute(data, pockets, year, direction=''):
 
     def col_of(t):
         nm = (t.get('pocket') or '').strip()
-        return nm + '|' + (t.get('task_type') or '') if nm else NONE
+        if not nm:
+            return NONE
+        drs = [d for d in (_dirs_of(t.get('task_type')) or ('',)) if not direction or d == direction]
+        for d in drs:  # p59: КР/РК — первое направление, где карман есть в справочнике (лидер первым)
+            if (nm, d) in known:
+                return nm + '|' + d
+        return nm + '|' + (drs[0] if drs else '')
 
     t1 = {b: {} for b in dep_ids}      # банк-руководитель → карман → [task]
     t2 = {}                             # карман → банк-участник → [task]
@@ -332,6 +345,8 @@ def _resolve_unknown(tasks, pockets):
             return suffix == year and _resolve_key(base) == _resolve_key(p['name'])
         dirs = {p['direction'] for p in candidates if matches(p)}
         if direction in DIRS and direction in dirs:
+            continue
+        if direction in ('КР', 'РК') and dirs:
             continue
         if direction not in DIRS and set(DIRS) <= dirs:
             continue
@@ -483,7 +498,9 @@ def _resolve_apply(tx, plan):
                           (g['name'], g['direction'], g['year'], now, now)).lastrowid
         ids.append(pid)
     for tid, name, direction in plan['moves']:
-        tx.exec('UPDATE tasks SET pocket=?, task_type=? WHERE id=?', (name, direction, tid))
+        # p59: у задач КР/РК направление не перезаписывается (карман общий для обоих направлений)
+        tx.exec("UPDATE tasks SET pocket=?, task_type=CASE WHEN task_type IN ('КР','РК') THEN task_type ELSE ? END WHERE id=?",
+                (name, direction, tid))
     return ids
 
 
@@ -589,7 +606,8 @@ function setList(L) { window.__trkPocketList = L || []; try { if (window.state) 
 // Открытые карманы направления на год (год проверки — по дате начала; пусто — текущий год)
 window.trkPocketsFor = function(dir, year) {
     var y = String(year || new Date().getFullYear());
-    return (window.__trkPocketList || []).filter(function(p) { return p && (!dir || p.direction === dir) && p.is_active && (p.year == null || String(p.year) === y); });
+    var ds = dir === 'КР' || dir === 'РК' ? ['корпоративная', 'розничная'] : [dir];  // p59: КР/РК — карманы обоих направлений
+    return (window.__trkPocketList || []).filter(function(p) { return p && (!dir || ds.indexOf(p.direction) > -1) && p.is_active && (p.year == null || String(p.year) === y); });
 };
 function ptag(name, dir, unk) {
     var m = DMETA[dir], sh = !unk && m && isShared(name);
@@ -655,6 +673,11 @@ function css() {
     '.pk-btn{padding:4px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;cursor:pointer;font:inherit;font-size:.78rem;font-weight:600}',
     '.pk-btn:hover{border-color:var(--uix-1fa34a, #26a269)}.pk-btn.pri{background:var(--uix-1fa34a, #26a269);border-color:var(--uix-1fa34a, #26a269);color:#fff}.pk-btn.x{border:none;font-size:1.1rem}',
     '.pk-btn.mini{padding:2px 7px;font-size:.72rem}',
+    '.pk-unk-sec{margin-top:10px;padding:6px 8px;border:1px dashed rgba(240,160,75,.55);border-radius:8px;background:rgba(240,160,75,.06)}.pk-ed>.pk-unk-sec{margin-top:0}',
+    '.pk-unk-h{font-size:.78rem;font-weight:600;color:var(--uix-f26a35, #f0a04b);margin-bottom:2px}body.trk-theme-light .pk-unk-h{color:#a35400}',
+    '.pk-unknown-row{display:flex;align-items:center;gap:6px;padding:2px 0;font-size:.8rem;min-height:24px}.pk-unknown-row+.pk-unknown-row{border-top:1px solid rgba(128,128,128,.18)}',
+    '.pk-unk-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.pk-unk-btn{width:26px;height:22px;padding:0 !important;display:inline-flex;align-items:center;justify-content:center;font-size:.8rem !important;line-height:1}',
     '.pk-sec{margin-top:14px}.pk-sec h4{margin:0 0 8px;font-size:.9rem}',
     '.pk-dirs{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px}',
     '.pk-dir{border:1px solid rgba(128,128,128,.28);border-radius:10px;padding:8px 10px}',
@@ -990,8 +1013,10 @@ function edRender() {
                + '</div>';
         });
         if (!RO) h += '<div class="pk-edadd"><input type="text" maxlength="100" data-edadd="' + e(dr) + '" placeholder="Новый карман (Enter — добавить)"><button class="pk-btn mini" data-act="edadd" data-dir="' + e(dr) + '">+ Добавить</button></div>';
+        if (!RO) h += unkBlock(dr === 'корпоративная' ? 'corp' : 'retail', 'Нет в справочнике');
         h += '</div>';
     });
+    if (!RO && !ST.dir) h += unkBlock('', 'Без направления');
     var n = RO ? 0 : edChanges(), dup = h.indexOf('pk-dup"') > -1;
     h += '</div><div class="pk-edbar"><span class="pk-mute">' + (RO ? '' : (dup ? '⚠ Повтор названия в одном направлении' : (n ? 'Изменений: ' + n : 'Изменений нет'))) + '</span>'
        + (RO ? '<button class="pk-btn" data-act="edcancel">← К таблицам</button>'
@@ -1033,7 +1058,6 @@ function edSave() {
     });
 }
 function render() {
-    setTimeout(unknownRender,0);
     var d = ST.d, ed = d.can_edit;
     popClose(); head();
     var bx = document.querySelector('#pkOverlay .pk-box'); if (bx) bx.classList.toggle('pk-box--ed', !!ST.ed);
@@ -1045,7 +1069,7 @@ function render() {
     if (!d.pockets.length) h += '<div class="pk-sec"><div class="pk-cell" style="border-color:rgba(240,160,75,.6)"><b>На ' + ST.year + ' год карманов нет.</b> <span class="pk-mute">'
         + (ed ? 'Откройте «📋 Справочник и планы», чтобы добавить карманы' + (d.prev_year ? ' или подтянуть их из ' + d.prev_year + ' года' : '') : 'Справочник на этот год ещё не заполнен') + '.</span></div></div>';
     h += '<div id="pkCellBox"></div>';
-    h += '<div class="pk-legend">Обозначения: <span class="pk-ptag pk-tt pk-tsh">ПВР<b class="pk-sh">⇄</b></span><span class="pk-mute">— общий карман: есть в обоих направлениях</span>' + '<span class="pk-ptag" style="border-left-color:transparent;background:transparent;padding-left:0"><em class="pk-warn" style="margin:0">⚠</em></span> <span class="pk-mute">— значения нет в справочнике, измените поштучно в блоке ⚠ выше или в карточке проверки</span>' + '</div>';
+    h += '<div class="pk-legend">Обозначения: <span class="pk-ptag pk-tt pk-tsh">ПВР<b class="pk-sh">⇄</b></span><span class="pk-mute">— общий карман: есть в обоих направлениях</span>' + '<span class="pk-ptag" style="border-left-color:transparent;background:transparent;padding-left:0"><em class="pk-warn" style="margin:0">⚠</em></span> <span class="pk-mute">— значения нет в справочнике: удалить, добавить или объединить можно в «📋 Справочник и планы» внизу направления</span>' + '</div>';
     var mm = d.matrices || {};
     DIRS.slice(1).forEach(function(dr) {
         if (ST.dir && ST.dir !== dr[0]) return;
@@ -1118,15 +1142,18 @@ function showCell(c, anchor) {
 }
 function val(scope, f) { var el = scope.querySelector('[data-f="' + f + '"]'); return el ? el.value : ''; }
 
-function unknownRender(){
- var body=document.getElementById('pkBody'); if(!body || !ST.d || !ST.d.can_edit)return;
- var old=document.getElementById('pkUnknown');if(old)old.remove();
- var box=document.createElement('section');box.id='pkUnknown';box.className='pk-dsec';box.style.maxHeight='none';box.style.overflow='visible';
- var items=(ST.unknown||[]).filter(function(x){return !ST.dir || !x.directions.length || x.directions.indexOf(ST.dir==='корпоративная'?'corp':'retail')>=0;});
- box.innerHTML='<h3>⚠ Используются карманы не из справочника ('+items.length+')</h3><div class="pk-mute">Все годы. Каждое действие подтверждается отдельно.</div>'+items.map(function(x){return '<div class="pk-unknown-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid #8885" data-source="'+e(x.source)+'"><b>'+e(x.source)+'</b><span>'+e(x.directions.map(function(d){return d==='corp'?'Корпоративное':'Розничное';}).join(' / '))+' · задач: '+x.tasks+'</span><button class="pk-btn" data-resolve="add">Добавить в справочник</button><button class="pk-btn" data-resolve="merge">Объединить</button><button class="pk-btn" data-resolve="delete">Удалить</button></div>';}).join('');
- body.insertBefore(box,body.firstChild);
- box.addEventListener('click',function(ev){var b=ev.target.closest('[data-resolve]');if(b)resolveForm(b.dataset.resolve,b.closest('[data-source]').dataset.source);});
+function unkItems(k){return (ST.unknown||[]).filter(function(x){var ds=x.directions||[];return k?ds.indexOf(k)>=0:!ds.length;});}
+function unkBlock(k,title){
+ var items=unkItems(k);if(!items.length)return '';
+ return '<div class="pk-unk-sec" data-unk="'+(k||'none')+'"><div class="pk-unk-h">⚠ '+e(title)+': '+items.length+'</div>'+items.map(function(x){
+  var ds=(x.directions||[]),both=ds.length>1;
+  return '<div class="pk-unknown-row" data-source="'+e(x.source)+'"><span class="pk-unk-n" title="'+e(x.source)+'">⚠ '+e(x.source)+'</span><span class="pk-cnt" title="Задач с этим карманом за все годы'+(both?'; карман встречается в обоих направлениях':'')+'">задач: '+x.tasks+(both?' · К+Р':'')+'</span>'
+  +'<button class="pk-btn mini pk-unk-btn" data-resolve="add" title="Добавить в справочник в текущем виде с направлением задач. Перед сохранением покажем, что изменится" aria-label="Добавить в справочник">➕</button>'
+  +'<button class="pk-btn mini pk-unk-btn" data-resolve="merge" title="Объединить с карманом из справочника: выберете итоговое название и направление" aria-label="Объединить с карманом справочника">🔗</button>'
+  +'<button class="pk-btn mini pk-unk-btn" data-resolve="delete" title="Удалить карман: в задачах поле «Карман» станет пустым, сами задачи сохранятся" aria-label="Удалить карман">🗑</button></div>';
+ }).join('')+'</div>';
 }
+function unknownRender(){ if(ST.ed && document.getElementById('pkEd')) edRefresh(); }
 function resolveForm(action,source){
  var old=document.getElementById('pkResolve');if(old)old.remove();
  var item=(ST.unknown||[]).filter(function(x){return x.source===source;})[0]||{};
@@ -1135,12 +1162,14 @@ function resolveForm(action,source){
  ov.innerHTML='<div class="pk-box" style="width:min(560px,94vw)"><div class="pk-head"><b>'+({add:'Добавить в справочник',merge:'Объединить карманы',delete:'Удалить неизвестный карман'})[action]+'</b></div><div class="pk-body"><p>⚠ '+e(source)+'</p>'+(action==='merge'?'<label>Справочный карман<select id="pkResolveTarget"><option value="">— выберите —</option>'+choices.map(function(p){return '<option value="'+p.id+'">'+e(p.name)+' · '+e(p.direction)+' · '+p.year+'</option>';}).join('')+'</select></label><label>Итоговое название<input id="pkResolveName" maxlength="200" placeholder="Выберите своё или одно из исходных названий"></label>':'')+(action!=='delete'?'<fieldset><legend>Направление'+(action==='merge'?' (выберите явно)':'')+'</legend><label><input type="checkbox" id="pkResolveCorp" '+(action==='add' && item.directions && item.directions.indexOf('corp')>=0?'checked':'')+'> Корпоративное</label> <label><input type="checkbox" id="pkResolveRetail" '+(action==='add' && item.directions && item.directions.indexOf('retail')>=0?'checked':'')+'> Розничное</label></fieldset>':'')+'<div id="pkResolveInfo" role="status" style="padding:10px 0"></div><button class="pk-btn" id="pkResolvePreview">Проверить изменения</button> <button class="pk-btn" id="pkResolveApply" disabled>Подтвердить</button> <button class="pk-btn" id="pkResolveCancel">Отмена</button></div></div>';
  ov.querySelectorAll('label').forEach(function(l){l.style.display='block';l.style.margin='8px 0';});ov.querySelectorAll('select,input[type=text],input:not([type])').forEach(function(x){x.style.display='block';x.style.width='100%';x.style.boxSizing='border-box';});
  document.body.appendChild(ov);var revision=0,preview=null,request=null,info=document.getElementById('pkResolveInfo'),apply=document.getElementById('pkResolveApply');
- ov.addEventListener('input',function(){revision++;preview=null;apply.disabled=true;info.textContent='Изменены параметры — проверьте ещё раз.';});
+ ov.addEventListener('input',function(){ov.__bothOk=false;revision++;preview=null;apply.disabled=true;info.textContent='Изменены параметры — проверьте ещё раз.';});
  document.getElementById('pkResolveCancel').onclick=function(){ov.remove();};
  document.getElementById('pkResolvePreview').onclick=function(){
   request={action:action,source:source};
   if(action!=='delete')request.directions=[document.getElementById('pkResolveCorp').checked?'корпоративная':null,document.getElementById('pkResolveRetail').checked?'розничная':null].filter(Boolean);
   if(action==='merge'){request.target_id=+document.getElementById('pkResolveTarget').value;request.name=document.getElementById('pkResolveName').value.trim();}
+  // p59: оба направления — подтверждение во всплывающем окне поверх всех окон
+  if(request.directions && request.directions.length===2 && !ov.__bothOk && window.trkDirConfirm){var _rq=request;window.trkDirConfirm('Вы уверены, что хотите выбрать оба направления?').then(function(ok){if(!ok)return;ov.__bothOk=true;document.getElementById('pkResolvePreview').click();});return;}
   var rev=++revision;preview=null;apply.disabled=true;
   api('/api/plugins/pockets/resolve/preview',request).then(function(r){
    if(rev!==revision)return;
@@ -1166,6 +1195,8 @@ function newTask(pid) {
     }, 60);
 }
 function onClick(ev) {
+    var rb = ev.target.closest ? ev.target.closest('[data-resolve]') : null;
+    if (rb) { var rr = rb.closest('[data-source]'); if (!rr) return; if (ST.ed) { edSync(); if (edChanges() && !confirm('Несохранённые изменения справочника пропадут. Продолжить?')) return; } resolveForm(rb.getAttribute('data-resolve'), rr.getAttribute('data-source')); return; }
     var t = ev.target.closest ? ev.target.closest('[data-act],[data-dir],[data-cell]') : null;
     if (!(ev.target.closest && ev.target.closest('#pkPop')) && !(t && t.hasAttribute('data-cell'))) popClose();
     if (!t) return;
@@ -1281,7 +1312,7 @@ def register(app, db, hooks):
 
     def _year_rows(name, direction, year):
         """Проверки года (task_year, как в окне карманов), где указан этот карман (в т.ч. «имя_год»)."""
-        rows = db.query("SELECT * FROM tasks WHERE task_type=? AND trim(coalesce(pocket,''))<>''", (direction,))
+        rows = db.query("SELECT * FROM tasks WHERE task_type IN (?,'КР','РК') AND trim(coalesce(pocket,''))<>''", (direction,))
         pk = [{'name': name, 'direction': direction}]
         return [r for r in rows if task_year(r) == int(year) and pocket_of(r, pk, year) == name]
 
@@ -1331,8 +1362,9 @@ def register(app, db, hooks):
         plans = plan_progress(data, _pockets(), _plans(year))
         cnt = {}
         for t in year_audits(data, year, pockets):
-            k = ((t.get('pocket') or '').strip(), t.get('task_type') or '')
-            cnt[k] = cnt.get(k, 0) + 1
+            for _d in _dirs_of(t.get('task_type')) or ('',):
+                k = ((t.get('pocket') or '').strip(), _d)
+                cnt[k] = cnt.get(k, 0) + 1
         for p in pockets:
             p['tasks_total'] = p['fact'] = cnt.get((p['name'], p['direction']), 0)
         prev_year, prev_pockets = None, []
@@ -1352,7 +1384,7 @@ def register(app, db, hooks):
         if not direction:
             emp = {e['id']: e for e in data.get('employees') or []}
             for t in year_audits(data, year, pockets):
-                if (t.get('task_type') or '') not in DIRS:
+                if not _dirs_of(t.get('task_type')):
                     nodir.append({'id': t['id'], 'name': t.get('name') or '', 'status': t.get('status') or '',
                                   'start': t.get('start_date') or '', 'deadline': t.get('deadline') or '',
                                   'pocket': (t.get('pocket') or '').strip(),

@@ -80,7 +80,7 @@ def db(tmp_path, monkeypatch):
 
 def task(db, tid='t', **values):
     fields = dict(id=tid, name=tid, created_at='2026-01-01', status='active', task_kind='audit', deadline='2027-04-30',
-                  map_lead_tb='ББ', map_status='Проверка', map_scores_json='{"ББ": 2}',
+                  map_lead_tb='ББ', map_status='Проверка', map_scores_json='{"ББ": 2}', task_type='корпоративная',
                   stage_подготовка_start='2026-12-01', stage_проверка_нжя_start='2027-01-01',
                   stage_реализация_согласования_start='2027-02-01')
     fields.update(values)
@@ -220,7 +220,7 @@ def test_completion_requires_map_and_tracker(db, map_status, status, eligible):
     assert amap.rating_rows(db)['t']['eligible'] is eligible
 
 
-@pytest.mark.parametrize('task_type,multiplier', [('розничная', 2), ('корпоративная', 1.5), ('', 1)])
+@pytest.mark.parametrize('task_type,multiplier', [('розничная', 2), ('корпоративная', 1.5), ('РК', 2), ('КР', 1.5), ('', 0)])
 def test_relationship_fallback_and_explicit_map_precedence(db, task_type, multiplier):
     db.exec("INSERT INTO departments(id,name) VALUES ('bb','ББ'),('pb','ПБ')")
     if 'share' not in {r['name'] for r in db.query('PRAGMA table_info(task_departments)')}:
@@ -228,6 +228,12 @@ def test_relationship_fallback_and_explicit_map_precedence(db, task_type, multip
     task(db, map_scores_json='', lead_department='bb', task_type=task_type)
     db.exec("INSERT INTO task_departments VALUES ('t','bb',50),('t','pb',25)")
     result = amap.calc_load(db, '2027-01-10')
+    if not task_type:
+        # п.59: пустое направление — проверка без нагрузки у всех банков, включая баллы карты
+        assert result['total'] == {}
+        db.exec("UPDATE tasks SET map_scores_json=?", ('{"ПБ":3}',))
+        assert amap.calc_load(db, '2027-01-10')['total'] == {}
+        return
     assert result['total'] == {'ББ': .5 * multiplier, 'ПБ': .25}
     assert result['lead'] == {'ББ': .5 * multiplier}
     db.exec("UPDATE tasks SET map_scores_json=?", ('{"ПБ":3}',))
