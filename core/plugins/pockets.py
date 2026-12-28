@@ -677,6 +677,18 @@ function css() {
     '.pk-unk-h{font-size:.78rem;font-weight:600;color:var(--uix-f26a35, #f0a04b);margin-bottom:2px}body.trk-theme-light .pk-unk-h{color:#a35400}',
     '.pk-unknown-row{display:flex;align-items:center;gap:6px;padding:2px 0;font-size:.8rem;min-height:24px}.pk-unknown-row+.pk-unknown-row{border-top:1px solid rgba(128,128,128,.18)}',
     '.pk-unk-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.pk-box.pk-rs{width:min(520px,94vw)}.pk-rs .pk-body{display:flex;flex-direction:column;gap:4px}',
+    '.pk-rs-lbl{font-size:.75rem;font-weight:600;opacity:.85;margin-top:8px}.pk-rs .pk-body>.pk-rs-lbl:first-child{margin-top:0}',
+    '.pk-rs-src{margin:0}.pk-rs-src .pk-unk-n{font-weight:600;color:var(--uix-f26a35, #f0a04b)}body.trk-theme-light .pk-rs-src .pk-unk-n{color:#a35400}',
+    '.pk-rs-in{display:block;width:100%;box-sizing:border-box;padding:6px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;font:inherit;font-size:.85rem;font-weight:600}',
+    '.pk-rs-in:focus{outline:none;border-color:var(--uix-1fa34a, #26a269)}body:not(.trk-theme-light) .pk-rs-in option,body:not(.trk-theme-light) .pk-rs-in optgroup{background:#1d2026}',
+    '.pk-rs-hint{font-size:.72rem;margin:2px 0 0}',
+    '.pk-rs-dirs{display:flex;gap:8px;flex-wrap:wrap}',
+    '.pk-rs-dir{flex:1;min-width:160px;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.28);border-left-width:4px;cursor:pointer;font-size:.82rem;font-weight:600}',
+    '.pk-rs-dir.pk-d-corp{border-left-color:var(--uix-c9f1a0, #3b82f6)}.pk-rs-dir.pk-d-retail{border-left-color:#d9468f}',
+    '.pk-rs-dir.pk-d-corp:has(input:checked){background:rgba(59,130,246,.14)}.pk-rs-dir.pk-d-retail:has(input:checked){background:rgba(217,70,143,.14)}',
+    '.pk-rs-bar{display:flex;gap:8px;justify-content:flex-end;padding:10px 16px 14px;border-top:1px solid rgba(128,128,128,.25)}',
+    '.pk-ask .trk-dir-msg{line-height:1.45}',
     '.pk-unk-btn{width:26px;height:22px;padding:0 !important;display:inline-flex;align-items:center;justify-content:center;font-size:.8rem !important;line-height:1}',
     '.pk-sec{margin-top:14px}.pk-sec h4{margin:0 0 8px;font-size:.9rem}',
     '.pk-dirs{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px}',
@@ -1154,33 +1166,93 @@ function unkBlock(k,title){
  }).join('')+'</div>';
 }
 function unknownRender(){ if(ST.ed && document.getElementById('pkEd')) edRefresh(); }
+function pkAsk(title,html,okLabel,cancelLabel){
+ // Всплывающее окно поверх всех окон (как подтверждение направления): последствия, ошибки
+ return new Promise(function(res){
+  var ov=document.createElement('div');ov.className='trk-dir-ov pk-ask';ov.setAttribute('role','alertdialog');ov.setAttribute('aria-modal','true');
+  ov.innerHTML='<div class="trk-dir-box"><div class="trk-dir-t">'+title+'</div><div class="trk-dir-msg">'+html+'</div><div class="trk-dir-bar">'+(okLabel?'<button type="button" class="btn btn-primary" data-v="1">'+e(okLabel)+'</button>':'')+'<button type="button" class="btn" data-v="0">'+e(cancelLabel||'Отмена')+'</button></div></div>';
+  function fin(v){ov.remove();res(v);}
+  ov.addEventListener('click',function(ev){var b=ev.target.closest('[data-v]');if(b)fin(b.getAttribute('data-v')==='1');});
+  ov.addEventListener('keydown',function(ev){if(ev.key==='Escape'){ev.stopPropagation();fin(false);}});
+  document.body.appendChild(ov);var f=ov.querySelector('[data-v="1"]')||ov.querySelector('button');if(f)f.focus();
+ });
+}
 function resolveForm(action,source){
  var old=document.getElementById('pkResolve');if(old)old.remove();
- var item=(ST.unknown||[]).filter(function(x){return x.source===source;})[0]||{};
- var ov=document.createElement('div');ov.id='pkResolve';ov.className='pk-ov';ov.style.zIndex='20100';ov.style.display='flex';
+ var item=(ST.unknown||[]).filter(function(x){return x.source===source;})[0]||{},ds=item.directions||[];
  var choices=(ST.d.all_pockets||ST.d.pockets||[]);
- ov.innerHTML='<div class="pk-box" style="width:min(560px,94vw)"><div class="pk-head"><b>'+({add:'Добавить в справочник',merge:'Объединить карманы',delete:'Удалить неизвестный карман'})[action]+'</b></div><div class="pk-body"><p>⚠ '+e(source)+'</p>'+(action==='merge'?'<label>Справочный карман<select id="pkResolveTarget"><option value="">— выберите —</option>'+choices.map(function(p){return '<option value="'+p.id+'">'+e(p.name)+' · '+e(p.direction)+' · '+p.year+'</option>';}).join('')+'</select></label><label>Итоговое название<input id="pkResolveName" maxlength="200" placeholder="Выберите своё или одно из исходных названий"></label>':'')+(action!=='delete'?'<fieldset><legend>Направление'+(action==='merge'?' (выберите явно)':'')+'</legend><label><input type="checkbox" id="pkResolveCorp" '+(action==='add' && item.directions && item.directions.indexOf('corp')>=0?'checked':'')+'> Корпоративное</label> <label><input type="checkbox" id="pkResolveRetail" '+(action==='add' && item.directions && item.directions.indexOf('retail')>=0?'checked':'')+'> Розничное</label></fieldset>':'')+'<div id="pkResolveInfo" role="status" style="padding:10px 0"></div><button class="pk-btn" id="pkResolvePreview">Проверить изменения</button> <button class="pk-btn" id="pkResolveApply" disabled>Подтвердить</button> <button class="pk-btn" id="pkResolveCancel">Отмена</button></div></div>';
- ov.querySelectorAll('label').forEach(function(l){l.style.display='block';l.style.margin='8px 0';});ov.querySelectorAll('select,input[type=text],input:not([type])').forEach(function(x){x.style.display='block';x.style.width='100%';x.style.boxSizing='border-box';});
- document.body.appendChild(ov);var revision=0,preview=null,request=null,info=document.getElementById('pkResolveInfo'),apply=document.getElementById('pkResolveApply');
- ov.addEventListener('input',function(){ov.__bothOk=false;revision++;preview=null;apply.disabled=true;info.textContent='Изменены параметры — проверьте ещё раз.';});
- document.getElementById('pkResolveCancel').onclick=function(){ov.remove();};
- document.getElementById('pkResolvePreview').onclick=function(){
-  request={action:action,source:source};
-  if(action!=='delete')request.directions=[document.getElementById('pkResolveCorp').checked?'корпоративная':null,document.getElementById('pkResolveRetail').checked?'розничная':null].filter(Boolean);
-  if(action==='merge'){request.target_id=+document.getElementById('pkResolveTarget').value;request.name=document.getElementById('pkResolveName').value.trim();}
-  // p59: оба направления — подтверждение во всплывающем окне поверх всех окон
-  if(request.directions && request.directions.length===2 && !ov.__bothOk && window.trkDirConfirm){var _rq=request;window.trkDirConfirm('Вы уверены, что хотите выбрать оба направления?').then(function(ok){if(!ok)return;ov.__bothOk=true;document.getElementById('pkResolvePreview').click();});return;}
-  var rev=++revision;preview=null;apply.disabled=true;
-  api('/api/plugins/pockets/resolve/preview',request).then(function(r){
-   if(rev!==revision)return;
-   if(!r.success){info.textContent='Ошибка: '+(r.message||r.error);return;}
-   preview=r;apply.disabled=false;var c=r.counts;
-   info.textContent='Задач затронуто: '+(c.source_tasks+c.target_tasks)+', изменится: '+c.tasks_changed+'. Планов: '+c.plans+'. '+(action==='delete'?'Поле «Карман» станет пустым. Все записи сохранятся.':action==='merge'?'Весь исходный и целевой карман будут объединены. Все планы сохранятся.':'Добавление в справочник: '+r.name+'.');
+ var T={add:'➕ Добавить в справочник',merge:'🔗 Объединить карманы',delete:'🗑 Удалить карман'}[action];
+ var OK={add:'➕ Добавить',merge:'🔗 Объединить',delete:'🗑 Удалить'}[action];
+ var ov=document.createElement('div');ov.id='pkResolve';ov.className='pk-ov';ov.style.zIndex='20100';ov.style.display='flex';ov.style.alignItems='center';
+ var h='<div class="pk-box pk-rs" role="dialog" aria-modal="true" aria-labelledby="pkResolveTitle"><div class="pk-head"><h3 id="pkResolveTitle">'+T+'</h3><button type="button" class="pk-btn x" id="pkResolveX" title="Закрыть" aria-label="Закрыть">✕</button></div><div class="pk-body">';
+ h+='<div class="pk-rs-lbl">Карман не из справочника</div><div class="pk-edrow pk-rs-src"><span class="pk-unk-n" title="'+e(source)+'">⚠ '+e(source)+'</span><span class="pk-cnt">задач: '+(item.tasks||0)+'</span></div>';
+ if(action==='merge'){
+  var opts='<option value="">— выберите карман —</option>';
+  ['корпоративная','розничная'].forEach(function(dr){
+   var L=choices.filter(function(p){return p.direction===dr;});if(!L.length)return;
+   opts+='<optgroup label="'+DMETA[dr].ic+' '+DMETA[dr].t+'">'+L.map(function(p){return '<option value="'+p.id+'">'+e(p.name)+' · '+p.year+'</option>';}).join('')+'</optgroup>';
+  });
+  var rest=choices.filter(function(p){return !DMETA[p.direction];});
+  if(rest.length)opts+='<optgroup label="Без направления">'+rest.map(function(p){return '<option value="'+p.id+'">'+e(p.name)+' · '+p.year+'</option>';}).join('')+'</optgroup>';
+  h+='<label class="pk-rs-lbl" for="pkResolveTarget">Карман из справочника</label><select id="pkResolveTarget" class="pk-rs-in">'+opts+'</select>';
+  h+='<label class="pk-rs-lbl" for="pkResolveName">Итоговое название</label><input type="text" id="pkResolveName" class="pk-rs-in" maxlength="100" placeholder="Подставится после выбора кармана">';
+  h+='<div class="pk-mute pk-rs-hint">Берётся название кармана из справочника, его можно изменить.</div>';
+ }
+ if(action!=='delete'){
+  h+='<div class="pk-rs-lbl">Направление</div><div class="pk-rs-dirs">'
+   +'<label class="pk-rs-dir pk-d-corp"><input type="checkbox" id="pkResolveCorp"'+(action==='add'&&ds.indexOf('corp')>=0?' checked':'')+'> 🏢 Корпоративное</label>'
+   +'<label class="pk-rs-dir pk-d-retail"><input type="checkbox" id="pkResolveRetail"'+(action==='add'&&ds.indexOf('retail')>=0?' checked':'')+'> 👥 Розничное</label></div>';
+ } else h+='<div class="pk-mute pk-rs-hint">В задачах поле «Карман» станет пустым, сами задачи сохранятся.</div>';
+ h+='</div><div class="pk-rs-bar"><button type="button" class="pk-btn" id="pkResolveCancel">Отмена</button><button type="button" class="pk-btn pri" id="pkResolveApply">'+OK+'</button></div></div>';
+ ov.innerHTML=h;document.body.appendChild(ov);
+ var apply=document.getElementById('pkResolveApply'),sel=document.getElementById('pkResolveTarget'),nm=document.getElementById('pkResolveName');
+ var corp=document.getElementById('pkResolveCorp'),ret=document.getElementById('pkResolveRetail'),autoName='',dirTouched=false;
+ function shut(){ov.remove();}
+ document.getElementById('pkResolveCancel').onclick=shut;document.getElementById('pkResolveX').onclick=shut;
+ ov.addEventListener('keydown',function(ev){if(ev.key==='Escape'){ev.stopPropagation();shut();}});
+ if(corp)corp.onchange=ret.onchange=function(){dirTouched=true;};
+ if(sel)sel.onchange=function(){
+  var p=choices.filter(function(x){return String(x.id)===sel.value;})[0];
+  // Итоговое название — по карману из справочника; ручную правку пользователя не затираем
+  if(!nm.value.trim()||nm.value===autoName)nm.value=p?p.name:'';
+  autoName=p?p.name:'';
+  if(p&&!dirTouched){corp.checked=p.direction==='корпоративная';ret.checked=p.direction==='розничная';}
+ };
+ function fail(t){return pkAsk('⚠ Проверьте данные',t,null,'Понятно');}
+ apply.onclick=function(){
+  var req={action:action,source:source};
+  if(action==='merge'){
+   req.target_id=+sel.value;req.name=nm.value.trim();
+   if(!req.target_id)return fail('Выберите карман из справочника, с которым нужно объединить «'+e(source)+'».');
+   if(!req.name)return fail('Укажите итоговое название кармана.');
+  }
+  if(action!=='delete'){
+   req.directions=[corp.checked?'корпоративная':null,ret.checked?'розничная':null].filter(Boolean);
+   if(!req.directions.length)return fail('Отметьте направление: 🏢 Корпоративное, 👥 Розничное или оба.');
+  }
+  var both=req.directions&&req.directions.length===2&&window.trkDirConfirm;
+  (both?window.trkDirConfirm('Вы уверены, что хотите выбрать оба направления?'):Promise.resolve(true)).then(function(ok){
+   if(!ok)return;apply.disabled=true;
+   function err(r,t){apply.disabled=false;pkAsk('⚠ '+t,e((r&&(r.message||r.error))||'Нет связи с сервером'),null,'Понятно');}
+   api('/api/plugins/pockets/resolve/preview',req).then(function(r){
+    if(!r.success)return err(r,'Изменения невозможны');
+    var c=r.counts||{},dn=(req.directions||[]).map(function(d){return DMETA[d].ic+' '+DMETA[d].t;}).join(' + ');
+    var tgt=action==='merge'?(choices.filter(function(x){return x.id===req.target_id;})[0]||{}).name:'';
+    var t=action==='merge'?'«⚠ '+e(source)+'» объединится с «'+e(tgt)+'» под названием <b>«'+e(req.name)+'»</b>. Направление: '+dn+'.'
+         :action==='add'?'Карман <b>«'+e(r.name||source)+'»</b> будет добавлен в справочник. Направление: '+dn+'.'
+         :'Карман <b>«'+e(source)+'»</b> будет удалён. Поле «Карман» станет пустым.';
+    t+='<br>Задач затронуто: '+((c.source_tasks||0)+(c.target_tasks||0))+', изменится: '+(c.tasks_changed||0)+'. Планов: '+(c.plans||0)+'. Все записи сохранятся.';
+    return pkAsk('Подтвердите изменения',t,OK,'Отмена').then(function(yes){
+     if(!yes){apply.disabled=false;return;}
+     return api('/api/plugins/pockets/resolve',Object.assign({},req,{preview_token:r.preview_token})).then(function(r2){
+      if(!r2.success)return err(r2,'Изменения не сохранены');
+      shut();done(r2,'✓ Изменения сохранены');
+     });
+    });
+   }).catch(function(x){err(null,'Изменения не сохранены');});
   });
  };
- apply.onclick=function(){if(!preview)return;apply.disabled=true;var payload=Object.assign({},request,{preview_token:preview.preview_token});
-  api('/api/plugins/pockets/resolve',payload).then(function(r){if(!r.success){preview=null;info.textContent='Ошибка: '+(r.message||r.error)+'. Повторите проверку.';return;}ov.remove();done(r,'✓ Изменения сохранены');});
- };
+ (sel||apply).focus();
 }
 
 function done(r, ok) { if (r && r.success) { if (ok) msg(ok); load(); try { document.dispatchEvent(new CustomEvent('trk:pockets-changed', { detail: { year: ST.year } })); } catch (x) {} } else msg('❌ ' + ((r && r.error) || 'Ошибка'), true); }
