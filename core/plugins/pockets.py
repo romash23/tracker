@@ -201,7 +201,7 @@ def plan_progress(data, pockets, plans):
         if not pk:
             continue
         ids = [t['id'] for t in tasks
-               if (t.get('pocket') or '').strip() == pk['name']
+               if pocket_of(t, [pk], task_year(t)) == pk['name']
                and (t.get('task_type') or '') == pk['direction']
                and pl['date_from'] <= (t.get('start_date') or '') <= pl['date_to']]
         d = dict(pl)
@@ -295,6 +295,285 @@ def pockets_compute(data, pockets, year, direction=''):
     return {'year': year, 'direction': direction, 'cols': cols, 'banks': banks,
             't1': t1, 't1_total': t1_tot, 't2': t2, 't2_total': t2_tot,
             'tasks': tinfo, 'total_tasks': len(ytasks)}
+
+
+
+def _resolve_key(value):
+    return _pk_norm(value).casefold()
+
+
+def _resolve_family(value):
+    return _resolve_key(split_pocket_year(value)[0])
+
+
+class _ResolveError(ValueError):
+    def __init__(self, code, message, status=400):
+        super().__init__(message)
+        self.code, self.status = code, status
+
+
+def _resolve_rows(conn, table):
+    return [dict(r) for r in conn.execute('SELECT * FROM ' + table + ' ORDER BY id')]
+
+
+def _resolve_unknown(tasks, pockets):
+    """Manual/imported tasks, all kinds/statuses/years; no writes on reads."""
+    out = {}
+    for t in tasks:
+        name = _pk_norm(t.get('pocket'))
+        if not name:
+            continue
+        year, direction = task_year(t), t.get('task_type') or ''
+        candidates = [p for p in pockets if year is None or p['year'] == year]
+        def matches(p):
+            if _resolve_key(name) == _resolve_key(p['name']):
+                return True
+            base, suffix = split_pocket_year(name)
+            return suffix == year and _resolve_key(base) == _resolve_key(p['name'])
+        dirs = {p['direction'] for p in candidates if matches(p)}
+        if direction in DIRS and direction in dirs:
+            continue
+        if direction not in DIRS and set(DIRS) <= dirs:
+            continue
+        key = _resolve_key(name)
+        item = out.setdefault(key, {'source': name, 'tasks': 0, 'directions': [],
+                                    'ambiguous_tasks': 0, 'years': []})
+        item['tasks'] += 1
+        dk = _DIR_KEY.get(direction)
+        if dk and dk not in item['directions']:
+            item['directions'].append(dk)
+        if not dk:
+            item['ambiguous_tasks'] += 1
+        if year is not None and year not in item['years']:
+            item['years'].append(year)
+    for item in out.values():
+        item['directions'].sort()
+        item['years'].sort()
+        item['requires_directions'] = item['ambiguous_tasks'] > 0 or len(item['directions']) != 1
+    return sorted(out.values(), key=lambda x: _resolve_key(x['source']))
+
+
+def _resolve_body(body):
+    if not isinstance(body, dict):
+        raise _ResolveError('invalid_body', 'Нужен JSON объект')
+    action, source = body.get('action'), body.get('source')
+    if action not in ('delete', 'add', 'merge'):
+        raise _ResolveError('invalid_action', 'action: delete, add или merge (только один source)')
+    if not isinstance(source, str) or not _pk_norm(source) or len(_pk_norm(source)) > 100:
+        raise _ResolveError('invalid_source', 'source: непустое название до 100 символов')
+    name = body.get('name', '')
+    if not isinstance(name, str) or len(_pk_norm(name)) > 100:
+        raise _ResolveError('invalid_name', 'name: название до 100 символов')
+    if action == 'merge' and not _pk_norm(name):
+        raise _ResolveError('name_required', 'Для объединения явно задайте итоговое название')
+    if action == 'add' and name and _resolve_family(name) != _resolve_family(source):
+        raise _ResolveError('invalid_name', 'add сохраняет название source; переименование — через merge')
+    target = body.get('target_id')
+    if action == 'merge' and (type(target) is not int or target <= 0):
+        raise _ResolveError('invalid_target', 'target_id: положительный integer существующего кармана')
+    raw = body.get('directions')
+    aliases = {'corp': DIRS[0], 'retail': DIRS[1], DIRS[0]: DIRS[0], DIRS[1]: DIRS[1]}
+    directions = None
+    if raw is not None:
+        vals = ['corp', 'retail'] if raw == 'both' else ([raw] if isinstance(raw, str) else raw)
+        if not isinstance(vals, list) or not vals or any(not isinstance(v, str) or v not in aliases for v in vals):
+            raise _ResolveError('invalid_directions', 'directions: corp, retail, both или список corp/retail')
+        directions = [d for d in DIRS if d in {aliases[v] for v in vals}]
+    if action == 'merge' and directions is None:
+        raise _ResolveError('directions_required', 'Для объединения явно задайте corp/retail/both')
+    for field in ('preview_token', 'idempotency_key'):
+        v = body.get(field)
+        if v is not None and (not isinstance(v, str) or not v or len(v) > 100):
+            raise _ResolveError('invalid_' + field, field + ': непустая строка до 100 символов')
+    return {'action': action, 'source': _pk_norm(source), 'target_id': target if action == 'merge' else None,
+            'name': split_pocket_year(source)[0] if action == 'add' else (_pk_norm(name) or _pk_norm(source)),
+            'directions': directions}
+
+
+def _resolve_hash(value):
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _resolve_plan(conn, b):
+    tasks, pockets, plans = (_resolve_rows(conn, t) for t in ('tasks', 'pockets', 'pocket_plans'))
+    family = _resolve_family(b['source'])
+    src_tasks = [t for t in tasks if _resolve_family(t.get('pocket')) == family and _pk_norm(t.get('pocket'))]
+    src_pockets = [p for p in pockets if _resolve_family(p['name']) == family]
+    unknown = [x for x in _resolve_unknown(tasks, pockets) if _resolve_family(x['source']) == family]
+    target = next((p for p in pockets if p['id'] == b['target_id']), None)
+    if b['action'] == 'merge' and target is None:
+        raise _ResolveError('target_not_found', 'Целевой справочный карман не найден', 404)
+    target_family = _resolve_family(target['name']) if target else None
+    if target and target_family == family:
+        raise _ResolveError('same_source_target', 'Source и target должны быть разными карманами', 409)
+    tgt_pockets = [p for p in pockets if _resolve_family(p['name']) == target_family] if target else []
+    tgt_tasks = [t for t in tasks if _pk_norm(t.get('pocket')) and _resolve_family(t['pocket']) == target_family] if target else []
+    related = src_pockets + tgt_pockets
+    related_ids = {p['id'] for p in related}
+    related_plans = [p for p in plans if p['pocket_id'] in related_ids]
+    token = _resolve_hash({'request': b, 'tasks': src_tasks + tgt_tasks, 'pockets': related, 'plans': related_plans,
+                           'collisions': [p for p in pockets if _resolve_family(p['name']) == _resolve_family(b['name'])]})
+    if not src_tasks and not src_pockets:
+        return {'token': token, 'noop': True, 'counts': dict(source_tasks=0, target_tasks=len(tgt_tasks), tasks_changed=0,
+                    source_pockets=len(src_pockets), target_pockets=len(tgt_pockets), plans=len(related_plans),
+                    plans_moved=0, pockets_created=0, pockets_removed=0, pockets_updated=0), 'groups': [], 'moves': []}
+    if b['action'] == 'add' and not unknown:
+        raise _ResolveError('source_not_unknown', 'Source уже есть в справочнике; обновите данные', 409)
+    directions = b['directions']
+    observed = {t.get('task_type') for t in src_tasks if t.get('task_type') in DIRS}
+    ambiguous = any(t.get('task_type') not in DIRS for t in src_tasks)
+    if b['action'] == 'add':
+        if directions is None:
+            if ambiguous or len(observed) != 1:
+                raise _ResolveError('directions_required', 'Неоднозначное направление: явно выберите corp/retail/both')
+            directions = list(observed)
+        if not observed <= set(directions):
+            raise _ResolveError('directions_conflict', 'add должен сохранить все направления source; выберите both', 409)
+    directions = directions or []
+    moves, groups = [], []
+    all_tasks = src_tasks + tgt_tasks
+    if b['action'] == 'delete':
+        moves = [(t['id'], '', t.get('task_type')) for t in src_tasks]
+    else:
+        final_name = b['name']
+        years = {p['year'] for p in related} | {task_year(t) or date.today().year for t in all_tasks}
+        for year in sorted(years):
+            for dr in directions:
+                old = [p for p in related if p['year'] == year and (len(directions) == 1 or p['direction'] == dr)]
+                old.sort(key=lambda p: (p['id'] not in {q['id'] for q in tgt_pockets}, p['id']))
+                collisions = [p for p in pockets if p['id'] not in related_ids and p['year'] == year
+                              and p['direction'] == dr and _resolve_family(p['name']) == _resolve_family(final_name)]
+                if collisions:
+                    raise _ResolveError('name_conflict', 'Итоговое название занято другим карманом (%s, %s)' % (year, _DIR_KEY[dr]), 409)
+                groups.append({'year': year, 'direction': dr, 'old': old, 'name': final_name})
+        for t in all_tasks:
+            dr = directions[0] if len(directions) == 1 else (t.get('task_type') or '')
+            nm = renamed_pocket(t['pocket'], final_name)
+            if nm != t['pocket'] or dr != t.get('task_type'):
+                moves.append((t['id'], nm, dr))
+    removed = {p['id'] for g in groups for p in g['old'][1:]}
+    moved_plans = sum(p['pocket_id'] in removed for p in related_plans)
+    counts = dict(source_tasks=len(src_tasks), target_tasks=len(tgt_tasks), tasks_changed=len(moves),
+                  source_pockets=len(src_pockets), target_pockets=len(tgt_pockets), plans=len(related_plans),
+                  plans_moved=moved_plans, pockets_created=sum(not g['old'] for g in groups),
+                  pockets_removed=len(removed), pockets_updated=sum(bool(g['old']) for g in groups))
+    return {'token': token, 'noop': False, 'counts': counts, 'groups': groups, 'moves': moves,
+            'directions': [_DIR_KEY[d] for d in directions]}
+
+
+def _resolve_apply(tx, plan):
+    """Keep every plan row and ID, even identical/overlapping periods."""
+    now, ids = datetime.now().strftime('%Y-%m-%d %H:%M:%S'), []
+    for g in plan['groups']:
+        old = g['old']
+        if old:
+            pid = old[0]['id']
+            for p in old[1:]:
+                tx.exec('UPDATE pocket_plans SET pocket_id=? WHERE pocket_id=?', (pid, p['id']))
+                tx.exec('DELETE FROM pockets WHERE id=?', (p['id'],))
+            pcs = [p['plan_count'] for p in old if p.get('plan_count') is not None]
+            comments = list(dict.fromkeys(p.get('comment') for p in old if p.get('comment')))
+            tx.exec('UPDATE pockets SET name=?, direction=?, plan_count=?, is_active=?, comment=?, updated_at=? WHERE id=?',
+                    (g['name'], g['direction'], sum(pcs) if pcs else None, int(any(p['is_active'] for p in old)),
+                     '\n'.join(comments), now, pid))
+        else:
+            pid = tx.exec('INSERT INTO pockets(name,direction,year,is_active,created_at,updated_at) VALUES (?,?,?,1,?,?)',
+                          (g['name'], g['direction'], g['year'], now, now)).lastrowid
+        ids.append(pid)
+    for tid, name, direction in plan['moves']:
+        tx.exec('UPDATE tasks SET pocket=?, task_type=? WHERE id=?', (name, direction, tid))
+    return ids
+
+
+def _register_resolve(app, db, admin):
+    import json
+    import sqlite3
+
+    @app.route('/api/plugins/pockets/unknown/summary', methods=['GET'])
+    def _pk_unknown_summary():
+        _, err = admin()
+        if err:
+            return err
+        # One read snapshot, independent of selected UI year.
+        conn = db._make_conn()
+        try:
+            conn.execute('BEGIN')
+            items = _resolve_unknown(_resolve_rows(conn, 'tasks'), _resolve_rows(conn, 'pockets'))
+        finally:
+            conn.close()
+        return jsonify(success=True, count=len(items), tasks=sum(x['tasks'] for x in items), items=items, can_resolve=True)
+
+    def resolve(preview):
+        u, err = admin()
+        if err:
+            return err
+        try:
+            raw = request.get_json(silent=True)
+            b = _resolve_body(raw)
+            fingerprint = _resolve_hash(b)
+            with db.transaction() as tx:
+                # Validation/replay/preview token all happen after BEGIN IMMEDIATE.
+                history = [json.loads(r['details']) for r in tx.c.execute(
+                    "SELECT details FROM audit_log WHERE kind='pocket_resolve' AND entity='pocket' AND entity_id=? ORDER BY id DESC",
+                    (_resolve_family(b['source']),))]
+                key = raw.get('idempotency_key')
+                supplied_token = raw.get('preview_token')
+                if not preview and not supplied_token:
+                    raise _ResolveError('preview_required', 'Сначала получите preview_token через /resolve/preview')
+                if not preview:
+                    replay = next((h for h in history if
+                                   (key and h.get('idempotency_key') == key) or
+                                   (h.get('fingerprint') == fingerprint and
+                                    h.get('result', {}).get('preview_token') == supplied_token)), None)
+                    if replay:
+                        if replay['fingerprint'] != fingerprint:
+                            raise _ResolveError('idempotency_conflict', 'idempotency_key уже использован для другого запроса', 409)
+                        state = {t: _resolve_rows(tx.c, t) for t in ('tasks', 'pockets', 'pocket_plans')}
+                        if (replay['result']['preview_token'] != supplied_token or
+                                replay.get('after_state') != _resolve_hash(state)):
+                            raise _ResolveError('preview_conflict', 'Данные изменились; повторите preview', 409)
+                        return jsonify(dict(replay['result'], idempotent=True))
+                try:
+                    plan = _resolve_plan(tx.c, b)
+                except _ResolveError as e:
+                    if not preview and e.code in ('source_not_unknown', 'same_source_target'):
+                        raise _ResolveError('preview_conflict', 'Source изменился; повторите preview', 409)
+                    raise
+                if not preview and supplied_token != plan['token']:
+                    raise _ResolveError('preview_conflict', 'Данные изменились после preview; повторите предварительный просмотр', 409)
+                result = dict(success=True, action=b['action'], source=b['source'], name='' if b['action']=='delete' else b['name'],
+                              target_id=b['target_id'], directions=plan.get('directions', []), counts=plan['counts'],
+                              preview_token=plan['token'], token=plan['token'], count=plan['counts']['tasks_changed'], noop=plan['noop'])
+                if preview:
+                    result['preview'] = True
+                elif not plan['noop']:
+                    result['pocket_ids'] = _resolve_apply(tx, plan)
+                    state = {t: _resolve_rows(tx.c, t) for t in ('tasks', 'pockets', 'pocket_plans')}
+                    details = dict(fingerprint=fingerprint, idempotency_key=key, request=b, result=result,
+                                   after_state=_resolve_hash(state))
+                    tx.exec('INSERT INTO audit_log(ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+                            (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), u['id'], u.get('username', ''), 'pocket_resolve',
+                             'pocket', _resolve_family(b['source']), json.dumps(details, ensure_ascii=False)))
+                return jsonify(result)
+        except _ResolveError as e:
+            return jsonify(success=False, code=e.code, error=str(e)), e.status
+        except sqlite3.IntegrityError:
+            return jsonify(success=False, code='write_conflict', error='Конфликт записи; изменения полностью отменены'), 409
+        except sqlite3.OperationalError as e:
+            if 'locked' in str(e).lower() or 'busy' in str(e).lower():
+                return jsonify(success=False, code='busy', error='База занята; повторите запрос'), 409
+            app.logger.error('pockets resolve database operation failed')
+            return jsonify(success=False, code='storage_error', error='Ошибка записи; изменения полностью отменены'), 500
+
+    @app.route('/api/plugins/pockets/resolve/preview', methods=['POST'])
+    def _pk_resolve_preview():
+        return resolve(True)
+
+    @app.route('/api/plugins/pockets/resolve', methods=['POST'])
+    def _pk_resolve():
+        return resolve(False)
 
 
 _JS = r"""
@@ -570,6 +849,7 @@ function load() {
         if (!d || !d.success) { document.getElementById('pkBody').innerHTML = '<div class="pk-empty">Ошибка: ' + e(d && d.error) + '</div>'; return; }
         ST.d = d;
         ST.shared = calcShared(d.pockets);
+        if(d.can_edit) api('/api/plugins/pockets/unknown/summary').then(function(u){ST.unknown=u.items||[]; unknownRender();});
         setList(d.all_pockets || d.pockets);
         if (ST.ed || ST.openEd) { ST.openEd = false; edStart(); }
         render();
@@ -753,6 +1033,7 @@ function edSave() {
     });
 }
 function render() {
+    setTimeout(unknownRender,0);
     var d = ST.d, ed = d.can_edit;
     popClose(); head();
     var bx = document.querySelector('#pkOverlay .pk-box'); if (bx) bx.classList.toggle('pk-box--ed', !!ST.ed);
@@ -764,7 +1045,7 @@ function render() {
     if (!d.pockets.length) h += '<div class="pk-sec"><div class="pk-cell" style="border-color:rgba(240,160,75,.6)"><b>На ' + ST.year + ' год карманов нет.</b> <span class="pk-mute">'
         + (ed ? 'Откройте «📋 Справочник и планы», чтобы добавить карманы' + (d.prev_year ? ' или подтянуть их из ' + d.prev_year + ' года' : '') : 'Справочник на этот год ещё не заполнен') + '.</span></div></div>';
     h += '<div id="pkCellBox"></div>';
-    h += '<div class="pk-legend">Обозначения: <span class="pk-ptag pk-tt pk-tsh">ПВР<b class="pk-sh">⇄</b></span><span class="pk-mute">— общий карман: есть в обоих направлениях</span>' + '<span class="pk-ptag" style="border-left-color:transparent;background:transparent;padding-left:0"><em class="pk-warn" style="margin:0">⚠</em></span> <span class="pk-mute">— значения нет в справочнике, замените в карточке проверки</span>' + '</div>';
+    h += '<div class="pk-legend">Обозначения: <span class="pk-ptag pk-tt pk-tsh">ПВР<b class="pk-sh">⇄</b></span><span class="pk-mute">— общий карман: есть в обоих направлениях</span>' + '<span class="pk-ptag" style="border-left-color:transparent;background:transparent;padding-left:0"><em class="pk-warn" style="margin:0">⚠</em></span> <span class="pk-mute">— значения нет в справочнике, измените поштучно в блоке ⚠ выше или в карточке проверки</span>' + '</div>';
     var mm = d.matrices || {};
     DIRS.slice(1).forEach(function(dr) {
         if (ST.dir && ST.dir !== dr[0]) return;
@@ -836,6 +1117,43 @@ function showCell(c, anchor) {
     popPlace(pop, anchor);
 }
 function val(scope, f) { var el = scope.querySelector('[data-f="' + f + '"]'); return el ? el.value : ''; }
+
+function unknownRender(){
+ var body=document.getElementById('pkBody'); if(!body || !ST.d || !ST.d.can_edit)return;
+ var old=document.getElementById('pkUnknown');if(old)old.remove();
+ var box=document.createElement('section');box.id='pkUnknown';box.className='pk-dsec';box.style.maxHeight='none';box.style.overflow='visible';
+ var items=(ST.unknown||[]).filter(function(x){return !ST.dir || !x.directions.length || x.directions.indexOf(ST.dir==='корпоративная'?'corp':'retail')>=0;});
+ box.innerHTML='<h3>⚠ Используются карманы не из справочника ('+items.length+')</h3><div class="pk-mute">Все годы. Каждое действие подтверждается отдельно.</div>'+items.map(function(x){return '<div class="pk-unknown-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid #8885" data-source="'+e(x.source)+'"><b>'+e(x.source)+'</b><span>'+e(x.directions.map(function(d){return d==='corp'?'Корпоративное':'Розничное';}).join(' / '))+' · задач: '+x.tasks+'</span><button class="pk-btn" data-resolve="add">Добавить в справочник</button><button class="pk-btn" data-resolve="merge">Объединить</button><button class="pk-btn" data-resolve="delete">Удалить</button></div>';}).join('');
+ body.insertBefore(box,body.firstChild);
+ box.addEventListener('click',function(ev){var b=ev.target.closest('[data-resolve]');if(b)resolveForm(b.dataset.resolve,b.closest('[data-source]').dataset.source);});
+}
+function resolveForm(action,source){
+ var old=document.getElementById('pkResolve');if(old)old.remove();
+ var item=(ST.unknown||[]).filter(function(x){return x.source===source;})[0]||{};
+ var ov=document.createElement('div');ov.id='pkResolve';ov.className='pk-ov';ov.style.zIndex='20100';ov.style.display='flex';
+ var choices=(ST.d.all_pockets||ST.d.pockets||[]);
+ ov.innerHTML='<div class="pk-box" style="width:min(560px,94vw)"><div class="pk-head"><b>'+({add:'Добавить в справочник',merge:'Объединить карманы',delete:'Удалить неизвестный карман'})[action]+'</b></div><div class="pk-body"><p>⚠ '+e(source)+'</p>'+(action==='merge'?'<label>Справочный карман<select id="pkResolveTarget"><option value="">— выберите —</option>'+choices.map(function(p){return '<option value="'+p.id+'">'+e(p.name)+' · '+e(p.direction)+' · '+p.year+'</option>';}).join('')+'</select></label><label>Итоговое название<input id="pkResolveName" maxlength="200" placeholder="Выберите своё или одно из исходных названий"></label>':'')+(action!=='delete'?'<fieldset><legend>Направление'+(action==='merge'?' (выберите явно)':'')+'</legend><label><input type="checkbox" id="pkResolveCorp" '+(action==='add' && item.directions && item.directions.indexOf('corp')>=0?'checked':'')+'> Корпоративное</label> <label><input type="checkbox" id="pkResolveRetail" '+(action==='add' && item.directions && item.directions.indexOf('retail')>=0?'checked':'')+'> Розничное</label></fieldset>':'')+'<div id="pkResolveInfo" role="status" style="padding:10px 0"></div><button class="pk-btn" id="pkResolvePreview">Проверить изменения</button> <button class="pk-btn" id="pkResolveApply" disabled>Подтвердить</button> <button class="pk-btn" id="pkResolveCancel">Отмена</button></div></div>';
+ ov.querySelectorAll('label').forEach(function(l){l.style.display='block';l.style.margin='8px 0';});ov.querySelectorAll('select,input[type=text],input:not([type])').forEach(function(x){x.style.display='block';x.style.width='100%';x.style.boxSizing='border-box';});
+ document.body.appendChild(ov);var revision=0,preview=null,request=null,info=document.getElementById('pkResolveInfo'),apply=document.getElementById('pkResolveApply');
+ ov.addEventListener('input',function(){revision++;preview=null;apply.disabled=true;info.textContent='Изменены параметры — проверьте ещё раз.';});
+ document.getElementById('pkResolveCancel').onclick=function(){ov.remove();};
+ document.getElementById('pkResolvePreview').onclick=function(){
+  request={action:action,source:source};
+  if(action!=='delete')request.directions=[document.getElementById('pkResolveCorp').checked?'корпоративная':null,document.getElementById('pkResolveRetail').checked?'розничная':null].filter(Boolean);
+  if(action==='merge'){request.target_id=+document.getElementById('pkResolveTarget').value;request.name=document.getElementById('pkResolveName').value.trim();}
+  var rev=++revision;preview=null;apply.disabled=true;
+  api('/api/plugins/pockets/resolve/preview',request).then(function(r){
+   if(rev!==revision)return;
+   if(!r.success){info.textContent='Ошибка: '+(r.message||r.error);return;}
+   preview=r;apply.disabled=false;var c=r.counts;
+   info.textContent='Задач затронуто: '+(c.source_tasks+c.target_tasks)+', изменится: '+c.tasks_changed+'. Планов: '+c.plans+'. '+(action==='delete'?'Поле «Карман» станет пустым. Все записи сохранятся.':action==='merge'?'Весь исходный и целевой карман будут объединены. Все планы сохранятся.':'Добавление в справочник: '+r.name+'.');
+  });
+ };
+ apply.onclick=function(){if(!preview)return;apply.disabled=true;var payload=Object.assign({},request,{preview_token:preview.preview_token});
+  api('/api/plugins/pockets/resolve',payload).then(function(r){if(!r.success){preview=null;info.textContent='Ошибка: '+(r.message||r.error)+'. Повторите проверку.';return;}ov.remove();done(r,'✓ Изменения сохранены');});
+ };
+}
+
 function done(r, ok) { if (r && r.success) { if (ok) msg(ok); load(); try { document.dispatchEvent(new CustomEvent('trk:pockets-changed', { detail: { year: ST.year } })); } catch (x) {} } else msg('❌ ' + ((r && r.error) || 'Ошибка'), true); }
 function newTask(pid) {
     var p = ST.d.pockets.filter(function(x) { return x.id === pid; })[0]; if (!p) return;
@@ -888,6 +1206,20 @@ function onChange(ev) {
             .then(function(r) { done(r, t.checked ? '✅ Карман открыт' : '✅ Карман закрыт'); });
     }
 }
+
+function unknownBell(){
+ if(!document.getElementById('mapPocketsBtn'))return;
+ api('/api/plugins/pockets/unknown/summary').then(function(r){
+  if(!r.success)return;ST.unknown=r.items||[];
+  var b=document.getElementById('mapPocketsBtn');b.title='Карманы'+(r.count?' · ⚠ неизвестных: '+r.count:'');
+  var drop=document.getElementById('trkBellDrop');if(!drop)return;
+  var s=document.getElementById('trkBellPockets');if(!s){s=document.createElement('div');s.id='trkBellPockets';drop.appendChild(s);}
+  s.replaceChildren();if(!r.count)return;var btn=document.createElement('button');btn.type='button';btn.className='trk-bell-item';btn.textContent='⚠ Используются карманы не из справочника: '+r.count+' (задач: '+r.tasks+')';btn.onclick=function(){open({editor:true});};s.appendChild(btn);
+ });
+}
+document.addEventListener('click',function(ev){if(ev.target.closest && ev.target.closest('#trkBell'))setTimeout(unknownBell,150);});
+document.addEventListener('trk:pockets-changed',unknownBell);
+
 window.trkOpenPockets = open;
 document.addEventListener('click', function(ev) {
     var b = ev.target && ev.target.closest ? ev.target.closest('#openPocketsBtn') : null;
@@ -899,7 +1231,6 @@ api('/api/plugins/pockets/data?year=' + ST.year).then(function(d) {
 });
 })();
 """
-
 
 def register(app, db, hooks):
     print('[pockets] v' + __version__ + ' · ' + __description__)
@@ -923,7 +1254,13 @@ def register(app, db, hooks):
             return None, (jsonify({'success': False, 'error': 'auth'}), 401)
         if u.get('role') not in ('admin', 'superadmin'):
             return None, (jsonify({'success': False, 'error': 'Изменять карманы может только администратор'}), 403)
+        if request.method not in ('GET','HEAD','OPTIONS'):
+            from auth import check_csrf
+            if not check_csrf():
+                return None, (jsonify({'success':False,'error':'csrf_failed'}),403)
         return u, None
+
+    _register_resolve(app, db, _admin)
 
     def _audit(u, kind, eid, details):
         try:
@@ -991,7 +1328,7 @@ def register(app, db, hooks):
             direction = ''
         data = db.load_all()
         pockets = _pockets(year)
-        plans = []
+        plans = plan_progress(data, _pockets(), _plans(year))
         cnt = {}
         for t in year_audits(data, year, pockets):
             k = ((t.get('pocket') or '').strip(), t.get('task_type') or '')

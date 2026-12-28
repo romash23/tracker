@@ -2295,7 +2295,7 @@ def create_app():
         pocket = str(body.get('pocket', '')).strip()[:200]
         # Карман — строго из справочника карманов выбранного направления.
         # Старое значение проверки (до справочника) сохраняется, пока его не поменяли.
-        if pocket:
+        if pocket and body.get('pocket_manual') is not True:
             try:
                 _old_pk = db.query_one('SELECT pocket, task_type FROM tasks WHERE id=?',
                                        (str(body.get('id', '')).strip(),)) or {}

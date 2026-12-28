@@ -12025,3 +12025,6 @@ body .kp-table.kp-fe-on > thead > tr > th:first-child,
 body .kp-table.kp-fe-on > tbody > tr > td:first-child { border-left:1px solid var(--kp-grid); }
 /* П.15/п.16: «📤 Экспорт в xlsx» — та же высота, шрифт и отступы, что у «📥 Загрузить из таблицы»; ширина по тексту */
 .dict-add-btn.kp-export-btn { width:auto; margin-right:6px; white-space:nowrap; }
+
+/* P5+8: map pockets button shares export/import geometry. */
+#mapPocketsBtn{height:25px;box-sizing:border-box;width:auto;white-space:nowrap;}

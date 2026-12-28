@@ -132,3 +132,6 @@ PATCH PLAN2027 в `tabs.js` не является копией Gantt heatmap API
 - «Компактно» и «Масштаб» убраны: `kp.compact=false`, `kp.zoom=100` всегда, сохранённые в prefs значения не читаются.
 - Кнопок `#kpLoadEditBtn/#kpLoadSaveBtn/#kpLoadCancelBtn/#kpLoadDraftCount` нет. «Редактировать» видна при `kpEdCan()`: admin/superadmin (ячейки) или раскрытые «Банки» с `can_edit` (только нагрузка; ячейки карты не декорируются без `kpFeCan()`).
 
+
+## Карманы п.5+8
+#mapPocketsBtn (admin/superadmin) открывает trkOpenPockets поверх карты, planning opener сохранён. #pkUnknown: поштучно добавить/удалить/объединить; #pkResolve preview с числом задач/планов, явное имя и направления merge. task_pocket select + __manual__, task_pocket_manual; _taskPocketValue сохраняет ручное название без добавления справочника. trk:pockets-changed обновляет tracker без навигации. Bell отдельная секция trkBellPockets.

@@ -4697,29 +4697,38 @@ function _stageEnd(idx) {
     }
     return '';
 }
-function _fillPocketOptions() {
-    var sel = $('task_pocket');
-    if (!sel || sel.tagName !== 'SELECT') return;
-    var dir = $('task_type') ? $('task_type').value : '';
-    var cur = sel.getAttribute('data-cur');
-    if (cur === null) cur = sel.value || '';
-    var _py = (($('task_start_date') && $('task_start_date').value) || '').slice(0, 4) || String(new Date().getFullYear());
-    var list = window.trkPocketsFor ? window.trkPocketsFor(dir, _py) : (window.__trkPocketList || state.pockets || []).filter(function(p) { return p.direction === dir && p.is_active; });
-    var h = '<option value="">— вне кармана —</option>', found = !cur;
-    list.forEach(function(p) { if (p.name === cur) found = true; h += '<option value="' + escapeHtml(p.name) + '">' + escapeHtml(p.name) + '</option>'; });
-    // Старое значение проверки, которого нет в справочнике, показываем, чтобы не потерять его молча
-    if (!found) h += '<option value="' + escapeHtml(cur) + '">' + escapeHtml(cur) + ' (нет в справочнике)</option>';
-    sel.innerHTML = h;
-    sel.value = cur;
-    sel.removeAttribute('data-cur');
-    sel.disabled = !dir || !!($('task_type') && $('task_type').disabled);
-    var hint = $('taskPocketHint');
-    if (hint) hint.textContent = !dir ? 'Сначала выберите направление.'
-        : (list.length ? 'Открытые карманы направления «' + dir + '» на ' + _py + ' год (по дате начала). Новые задаются в «🗂 Карманы → 📋 Справочник и планы».'
-                       : 'На ' + _py + ' год для направления «' + dir + '» карманов нет — добавьте их в «🗂 Карманы → 📋 Справочник и планы».');
+function _taskPocketValue() {
+    var sel=$('task_pocket'), inp=$('task_pocket_manual');
+    return sel && sel.value==='__manual__' ? (inp ? inp.value.trim() : '') : (sel ? sel.value.trim() : '');
 }
-window.trkFillPocketOptions = _fillPocketOptions;
-document.addEventListener('change', function(e) { if (e.target && e.target.id === 'task_start_date') { _fillPocketOptions(); return; } if (e.target && e.target.id === 'task_type') { var s = $('task_pocket'); if (s) s.setAttribute('data-cur', ''); _fillPocketOptions(); } });
+function _pocketManualToggle(){
+    var sel=$('task_pocket'),inp=$('task_pocket_manual');
+    if(inp && sel){inp.hidden=sel.value!=='__manual__'; inp.disabled=sel.disabled;}
+    var hint=$('taskPocketHint');
+    if(hint)hint.textContent=sel && sel.value==='__manual__' ? '⚠ Ручное название не добавляется в справочник.' : 'Карман необязателен. Выберите из справочника направления или введите название вручную.';
+}
+function _fillPocketOptions(){
+    var sel=$('task_pocket'); if(!sel || sel.tagName!=='SELECT')return;
+    var dir=$('task_type') ? $('task_type').value : '', cur=sel.getAttribute('data-cur');
+    if(cur===null)cur=_taskPocketValue();
+    var year=(($('task_start_date') && $('task_start_date').value)||'').slice(0,4)||String(new Date().getFullYear());
+    var list=window.trkPocketsFor ? window.trkPocketsFor(dir,year) : (window.__trkPocketList||state.pockets||[]).filter(function(p){return p.direction===dir && p.is_active;});
+    var h='<option value="">— вне кармана —</option>',found=!cur;
+    list.forEach(function(p){if(p.name===cur)found=true;h+='<option value="'+escapeHtml(p.name)+'">'+escapeHtml(p.name)+'</option>';});
+    h+='<option value="__manual__">✎ Ввести название вручную ⚠</option>';sel.innerHTML=h;
+    sel.value=found?cur:'__manual__';
+    var inp=$('task_pocket_manual');if(inp)inp.value=found?'':cur;
+    sel.removeAttribute('data-cur');sel.disabled=!!($('task_type') && $('task_type').disabled);_pocketManualToggle();
+}
+window.trkFillPocketOptions=_fillPocketOptions;
+document.addEventListener('change',function(e){
+ if(!e.target)return;
+ if(e.target.id==='task_pocket'){_pocketManualToggle();return;}
+ if(e.target.id==='task_start_date'){_fillPocketOptions();return;}
+ if(e.target.id==='task_type'){var s=$('task_pocket');if(s)s.setAttribute('data-cur','');_fillPocketOptions();}
+});
+document.addEventListener('click',function(e){var b=e.target.closest && e.target.closest('#mapPocketsBtn');if(b && window.trkOpenPockets)window.trkOpenPockets({});});
+document.addEventListener('trk:pockets-changed',function(){if(window.__trkRefreshAll)window.__trkRefreshAll();});
 
 // Нижняя граница для начала этапа idx: начало ближайшего ЗАПОЛНЕННОГО
 // предыдущего этапа (этап не может идти раньше предшественника),
@@ -5503,7 +5512,8 @@ function saveTask() {
         links: (_taskLinksDraft || []).slice(),
         orders: (_taskOrdersDraft || []).slice(),
         task_type: $('task_type') ? $('task_type').value : '',
-        pocket: $('task_pocket') ? $('task_pocket').value.trim() : '',
+        pocket: _taskPocketValue(),
+        pocket_manual: !!($('task_pocket') && $('task_pocket').value==='__manual__'),
         curator: _curator,
         department_shares: window.__taskDepSharesDraft || {},
         stages: (function(){ var o = {}; TASK_STAGE_ORDER.forEach(function(k, i){ o[k] = {start: _taskStagesDraft[k] || '', end: _stageEnd(i)}; }); return o; })(),
