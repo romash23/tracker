@@ -69,7 +69,11 @@ def _heatmap_compute(data, d1, d2, mode):
     def _ov(a, b, ps, pe):
         return a is not None and b is not None and a <= pe and b >= ps
 
-    _today_iso = date.today().strftime('%Y-%m-%d')
+    import audit_map_import as _amap
+    _today_iso = _amap.samara_today().isoformat()
+    # load_all already supplies participating banks; shares do not scale other loads.
+    _other_ctx = {'rel': {t['id']: {b: 1.0 for b in (t.get('department_ids') or [])}
+                          for t in tasks}}
 
     def _zeroed(t, ps):
         # Завершённые/отменённые не дают нагрузку (как в «Текущей загрузке»)
@@ -96,18 +100,11 @@ def _heatmap_compute(data, d1, d2, mode):
         return w
 
     def other_active(t, ps, pe):
-        if _zeroed(t, ps):
-            return False
-        _prs = _g_periods(t)
-        if _prs:
-            return any(_ov(_d(p['start']), _d(p.get('end') or p['start']), ps, pe) for p in _prs)
-        a = _d(t.get('start_date'))
-        b = _d(t.get('deadline'))
-        if a is None:
-            a = ps
-        if b is None:
-            b = pe
-        return _ov(a, b, ps, pe)
+        return (not _amap.map_closed(t) and _amap.other_status(t) == 'В работе'
+                and _amap._other_active(t, ps.isoformat(), pe.isoformat()))
+
+    def other_load(t, dep):
+        return _amap.bank_coefs(t, _other_ctx).get(dep, 0.0)
 
     def _day_meta(e, day):
         wd = day.weekday()
@@ -162,7 +159,7 @@ def _heatmap_compute(data, d1, d2, mode):
                     continue
                 if _is_extra(t):
                     if other_active(t, ps, pe):
-                        bl += float(t.get('load_coef') or 0)
+                        bl += other_load(t, dep)
                     continue
                 if (t.get('task_kind') or 'audit') != 'audit':
                     continue
@@ -219,7 +216,7 @@ def _heatmap_compute(data, d1, d2, mode):
                     elif _is_extra(t) and not (t.get('assignees') or []):
                         if not other_active(t, ps, pe):
                             continue
-                        lcf = float(t.get('load_coef') or 0)
+                        lcf = other_load(t, dep)
                         if t.get('task_type') == 'корпоративная':
                             xc += lcf
                             if eff_dc > 0:
@@ -230,7 +227,7 @@ def _heatmap_compute(data, d1, d2, mode):
                                 emp_tasks.add(t['id'])
                     else:
                         if e['id'] in (t.get('assignees') or []) and other_active(t, ps, pe):
-                            v_ = float(t.get('load_coef') or 0) * emp_av
+                            v_ = other_load(t, dep) * emp_av
                             oth += v_
                             emp_tasks.add(t['id'])
                             if _is_extra(t):
@@ -1428,8 +1425,9 @@ function leadCoef(task, bankId) {
     return 1;
 }
 /* Нагрузка задачи в неделю для КОНКРЕТНОГО банка (с учётом коэффициента). */
-function taskBankLoadAtMonday(task, bankId, mon) {
+function taskBankLoadAtMonday(task, bankId, mon, span) {
     if (ggZeroAt(task, mon)) return 0;
+    if (task.task_kind === 'other') return ggOtherActiveAt(task, mon, span) ? (+(task.other_loads || {})[bankId] || 0) : 0;
     var _ov = ggTovGet(task.id, bankId, mondayOf(mon));
     if (_ov != null) return _ov;
     var st = stageAtMonday(task.stages, mon);
@@ -1450,6 +1448,7 @@ function ggTovAny(tid, mon) { return !!ggTaskOvAny[tid + '|' + mon]; }
 /* Расчётная нагрузка проверки на банк в неделю (без ручной правки) */
 /* Задачи «Другое»: несколько периодов (10.11–22.11 + 01.12–20.12); span — длина окна в днях */
 function ggOtherActiveAt(t, day, span) {
+    if (t.ap_status !== 'В работе') return false;
     var end = span > 1 ? isoAddDays(day, span - 1) : day;
     var prs = t.periods || [];
     if (prs.length) return prs.some(function(p) { return p.start <= end && (p.end || p.start) >= day; });
@@ -1460,7 +1459,8 @@ function ggOtherActiveAt(t, day, span) {
 function ggTaskCalcAt(t, did, mon) {
     if (ggZeroAt(t, mon)) return 0;
     if ((t.task_kind || 'audit') === 'other') {
-        var lc = (t.load_coef != null ? +t.load_coef : 0) || 0;
+        var loads = t.other_loads || {};
+        var lc = did ? (+loads[did] || 0) : Math.max.apply(null, [0].concat(Object.keys(loads).map(function(d) { return +loads[d] || 0; })));
         if (lc <= 0) return 0;
         return ggOtherActiveAt(t, mon, 7) ? lc : 0;
     }
@@ -1514,12 +1514,12 @@ function participantRowsHtml(t, periods, mode, trackW, cellW) {
             if (mode === 'month') {
                 var _ms = p.mons || [], _sum = 0;
                 _isMan = false;
-                _ms.forEach(function(mn) { _sum += taskBankLoadAtMonday(t, did, mn); if (ggTovGet(t.id, did, mn) != null) _isMan = true; });
+                _ms.forEach(function(mn) { _sum += taskBankLoadAtMonday(t, did, mn, 7); if (ggTovGet(t.id, did, mn) != null) _isMan = true; });
                 v = _ms.length ? _sum / _ms.length : 0;
                 _note = ' (среднее за ' + _ms.length + ' нед.)';
             } else {
                 var mon = (mode === 'week') ? p.mon : p;
-                v = taskBankLoadAtMonday(t, did, mon);
+                v = taskBankLoadAtMonday(t, did, mon, mode === 'day' ? 1 : 7);
                 _isMan = ggTovGet(t.id, did, mondayOf(mon)) != null;
             }
             if (v <= 0) return;
@@ -2349,14 +2349,15 @@ function renderBanks(d, periods, mode, cellW, STAGE_COLORS, STAGE_LABELS) {
     /* вклад проверки в банк на дату day (понедельник недели / день) */
     function ggContribAt(t, did, day) {
         if (ggZeroAt(t, day)) return null;
+        if (t.task_kind === 'other' && !ggOtherActiveAt(t, day, (isWeek || isMonth) ? 7 : 1)) return null;
         var _ov = ggTovGet(t.id, did, (isWeek || isMonth) ? day : mondayOf(day));
-        if (_ov != null) {
+        if (_ov != null && t.task_kind !== 'other') {
             var _st = stageAtMonday(t.stages, day);
             return { base: _ov, k: 1, man: true, stLbl: (_st ? (SL[_st.key] || _st.key) : 'вне этапов') + ' · ✎ вручную' };
         }
         var isOther = (t.task_kind || 'audit') === 'other';
         if (isOther) {
-            var lc = (t.load_coef != null ? +t.load_coef : 0) || 0;
+            var lc = +(t.other_loads || {})[did] || 0;
             if (lc <= 0) return null;
             if (!ggOtherActiveAt(t, day, (isWeek || isMonth) ? 7 : 1)) return null;
             return { base: lc, k: 1, stLbl: (t.other_subkind === 'audit_extra' ? 'Доп. задача в проверке' : t.other_subkind === 'ck' ? 'Задача по ЦК' : 'Другое') + ' (нагрузка задана вручную)' };
@@ -3249,7 +3250,7 @@ document.addEventListener('click', function(ev) {
 # Регистрация в приложении
 # ============================================================
 # Фильтр статусов Ганта (решение Романа 24.12.2026): значения «Статуса АП», как в карте проверок, все кроме «Завершено».
-GG_AP_OPEN = ('План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка')
+GG_AP_OPEN = ('План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка', 'В работе')
 # старые коды статусов трекера в параметре status= (сохранённые ссылки, прежняя страница) — синонимы
 GG_AP_LEGACY = {'planning': GG_AP_OPEN, 'approved': GG_AP_OPEN, 'active': GG_AP_OPEN, 'paused': GG_AP_OPEN,
                 'done': ('Завершено',), 'archived': ('Завершено',), 'cancelled': ('Отмена',)}
@@ -3265,7 +3266,7 @@ def _gg_ap_sel(vals):
             out.update(GG_AP_LEGACY[v])
             continue
         c = _amap.canon_status(v)
-        if c in _amap.STATUS_LIST:
+        if c in _amap.STATUS_LIST or c in _amap.OTHER_STATUSES:
             out.add(c)
         elif _amap._norm(c) in _amap.STATUS_CANCEL:
             out.add('Отмена')
@@ -3283,6 +3284,8 @@ def _gg_ap_status(t, today, _amap):
         return 'Завершено'
     if st == 'cancelled' or _amap.tracker_status(ms) == 'cancelled':
         return 'Отмена'
+    if t.get('task_kind') == 'other':
+        return _amap.other_status(t)
     p = _amap.plan_status(t, today)[0]
     if p:
         return p
@@ -3506,13 +3509,14 @@ def register(app, db, hooks):
             stages = _amap.load_stages(t, today, start=d1_iso) or []
             no_date, stage_end = False, ''
             if (t.get('task_kind') or 'audit') == 'other':
-                # Для «Другого» сохраняем прежний фильтр дат задачи.
-                if not sd and not dl:
+                ps = _amap._other_periods(t)
+                stage_end = _amap.map_end(t, today)
+                windows = [(p['start'], p.get('end') or p['start']) for p in ps]
+                if not windows and stage_end:
+                    windows = [(sd or d1_iso, stage_end)]
+                if windows and not any(a <= d2_iso and b >= d1_iso for a, b in windows):
                     continue
-                if dl and dl < d1_iso:
-                    continue
-                if sd and sd > d2_iso:
-                    continue
+                no_date = not windows
             else:
                 # Проверки отбираем по этапам, а не по старому deadline.
                 stage_windows = [(s.get('start'), s.get('map_end') or s.get('end'))
@@ -3538,7 +3542,8 @@ def register(app, db, hooks):
                         continue
             # Полоса уходит за край окна (стрелка у края): реальное начало — явные даты, не начало окна
             if (t.get('task_kind') or 'audit') == 'other':
-                real_start, real_end = sd, dl
+                real_start = min((a for a, b in windows), default=sd)
+                real_end = max((b for a, b in windows), default=stage_end)
             else:
                 _starts = [v for k, v in t.items() if k.startswith('stage_') and k.endswith('_start') and v] + ([sd] if sd else [])
                 real_start = min(_starts) if _starts else ''
@@ -3556,7 +3561,7 @@ def register(app, db, hooks):
                     except Exception:
                         pass
             if (t.get('task_kind') or 'audit') == 'other':
-                overdue = bool(dl and dl < today and t.get('status') not in ('done', 'archived'))
+                overdue = bool(stage_end and stage_end < today and not _amap.map_closed(t))
             else:
                 overdue = _amap.stage_overdue(t, today)   # П.6: как в карте; deadline — только baseline
             # Тер банки (отделы) задачи — по отделам её исполнителей.
@@ -3575,7 +3580,7 @@ def register(app, db, hooks):
                 'icon': t.get('icon', '📋'),
                 'status': t.get('status', 'active'),
                 'ap_status': _ap,
-                'zero_from': '0000-00-00' if _amap.map_overdue(t, today) else _g_zero_from(t, today),
+                'zero_from': '0000-00-00' if _amap.map_overdue(t, today) or (t.get('task_kind') == 'other' and _ap != 'В работе') else _g_zero_from(t, today),
                 'start_date': sd or d1_iso,
                 'deadline': dl or d2_iso,
                 'overdue': overdue,
@@ -3589,6 +3594,7 @@ def register(app, db, hooks):
                 'active_days': active_days,
                 'stages': stages,   # тот же расчёт с началом окна; без fallback из deadline
                 'bank_coefs': {_b: round(_c, 4) for _b, _c in _coefs.items()},
+                'other_loads': {_b: round(_c, 4) for _b, _c in _coefs.items()} if t.get('task_kind') == 'other' and _ap == 'В работе' else {},
                 'map_overdue': _amap.map_overdue(t, today),
                 'task_type': t.get('task_type') or '',
                 'pocket': t.get('pocket') or '',

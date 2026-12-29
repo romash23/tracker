@@ -627,7 +627,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
         </label>
     </div>
     <div class="form-row-3">
-        <div class="form-group"><label>Статус</label>
+        <div class="form-group tk-audit-only"><label>Статус</label>
             <select id="task_status">
                 <option value="planning">Планирование</option>
                 <option value="approved">Утверждена</option>
@@ -635,6 +635,16 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
                 <option value="done">Завершена</option>
                 <option value="cancelled">Отменена</option>
             </select>
+        </div>
+        <div class="form-group tk-other-only"><label for="task_other_status">Статус</label>
+            <select id="task_other_status">
+                <option value="План">План</option>
+                <option value="В работе">В работе</option>
+                <option value="Оценка">Оценка</option>
+                <option value="Завершено" disabled>Завершено</option>
+                <option value="Отмена">Отмена</option>
+            </select>
+            <div class="assignees-hint">«Завершено» устанавливается только после согласования оценок.</div>
         </div>
         <div class="form-group"><label>🚀 Начало</label><input type="date" id="task_start_date"></div>
         <div class="form-group"><label>⏰ Дедлайн</label><input type="date" id="task_deadline"></div>

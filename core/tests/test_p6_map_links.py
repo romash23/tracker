@@ -91,7 +91,7 @@ def test_overdue_follows_stage_end_not_baseline_deadline(env):
     wide = gantt(c, day(-5), day(30))
     assert wide['late']['overdue'] is True and wide['late']['stage_end'] == day(-3)
     assert wide['fine']['overdue'] is False and wide['fine']['deadline'] == day(-5)
-    assert wide['other']['overdue'] is True                             # «Другое» — по deadline, как раньше
+    assert wide['other']['overdue'] is False                            # «Прочее»: baseline не является концом периода
     assert wide['gone']['overdue'] is False          # отменённая в окне видна как раньше, но не «просрочена»
     # окно после окончания этапа: просроченная проверка остаётся строкой (как красная дата в карте)
     later = gantt(c, day(0), day(30))

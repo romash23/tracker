@@ -12056,3 +12056,20 @@ body .kp-table.kp-fe-on > tbody > tr > td:first-child { border-left:1px solid va
 #taskModal .tk-bl-row { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 500; text-transform: none; letter-spacing: 0; }
 #taskModal .tk-bl-name { min-width: 42px; font-size: 13px; }
 #taskModal .tk-bl-inp { width: 80px; flex: 0 0 80px; }
+
+/* PATCH p6-other-dark: scoped to tracker dark; keep light unchanged. */
+body.trk-theme-dark .kp-ed-pop { background:#202a35; color:#edf2f7; border-color:#8091a5; box-shadow:0 8px 28px #0009; }
+body.trk-theme-dark .kp-ed-opt { border-color:#65768a; background:#273442; }
+body.trk-theme-dark .kp-ed-opt:hover { background:#35485b; }
+body.trk-theme-dark .kp-ed-opt.on { border-color:#83c9ba; background:#304d4c; }
+body.trk-theme-dark .kp-ed-pop input,
+body.trk-theme-dark #taskModal input:not([type="checkbox"]):not([type="radio"]),
+body.trk-theme-dark #taskModal select,
+body.trk-theme-dark #taskModal textarea { border:1px solid #8091a5; background:#1b2530; color:#edf2f7; color-scheme:dark; }
+body.trk-theme-dark #taskModal input[type="checkbox"],
+body.trk-theme-dark #taskModal input[type="radio"] { accent-color:#83c9ba; outline:1px solid #9eafc2; outline-offset:1px; color-scheme:dark; }
+body.trk-theme-dark #taskModal select option { background:#202a35; color:#edf2f7; }
+body.trk-theme-dark #taskModal select option:disabled { color:#aab7c7; }
+body.trk-theme-dark #taskModal input:focus-visible,
+body.trk-theme-dark #taskModal select:focus-visible,
+body.trk-theme-dark #taskModal textarea:focus-visible { outline:2px solid #83c9ba; outline-offset:2px; }

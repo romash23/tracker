@@ -1060,6 +1060,12 @@ function kpTrimTail(p) {
     }
     return p;
 }
+var TRK_OTHER_STATUSES = ['План', 'В работе', 'Оценка', 'Завершено', 'Отмена'];
+function trkOtherStatus(t) {
+    if (t && TRK_OTHER_STATUSES.indexOf(t.map_status) >= 0) return t.map_status;
+    return ({planning:'План', approved:'План', active:'В работе', done:'Завершено', cancelled:'Отмена'})[(t || {}).status] || 'План';
+}
+window.trkOtherStatus = trkOtherStatus;
 var KP_COLS = [
     { id: 'no', label: '№',
       vals: function(t) { return t.map_no ? [String(t.map_no)] : []; },
@@ -1087,9 +1093,10 @@ var KP_COLS = [
       sort: function(t) { return kpStrKey(t.pocket); },
       cell: function(t) { var p = String(t.pocket || '').trim(); return '<td class="kp-pocket kp-pocket-plain">' + (p ? kpCut(t, 'pocket', p, { chars: 26 }) : kpMuted()) + '</td>'; } },
     { id: 'type', label: 'Тип',
-      vals: function(t) { var a = kpFlat(t.audit_type); return a ? [a] : []; },
-      sort: function(t) { return kpStrKey(t.audit_type); },
+      vals: function(t) { var a = t.task_kind === 'other' ? 'Прочее' : kpFlat(t.audit_type); return a ? [a] : []; },
+      sort: function(t) { return kpStrKey(t.task_kind === 'other' ? 'Прочее' : t.audit_type); },
       cell: function(t) {
+          if (t.task_kind === 'other') return '<td class="kp-type">Прочее<div class="kp-sub">' + escapeHtml(TRK_OTHER_SUB[t.other_subkind] || TRK_OTHER_SUB.other) + '</div></td>';
           var a = String(t.audit_type || '').trim();
           return '<td class="kp-type">' + (a ? escapeHtml(a) : kpMuted()) + (t.map_activity && t.map_activity !== a ? '<div class="kp-sub">' + kpCut(t, 'activity', t.map_activity, { words: 3 }) + '</div>' : '') + '</td>';
       } },
@@ -1104,9 +1111,10 @@ var KP_COLS = [
       vals: function(t) { var m = kpFlat(t.map_status); if (m) return [m]; var sv = t.status || 'active'; return [(KP_ST[sv] || sv) + ' (без статуса АП)']; },
       sort: function(t) { return t.map_status ? [0, kpMapStRank(t.map_status)] : [1, KP_ST_RANK[t.status || 'active'] || 9]; },
       cell: function(t) {
+          const isOther = t.task_kind === 'other';
           var m = String(t.map_status || '').trim(), ed = hasPerm('action.task.edit'), sv = t.status || 'active';
-          var k = TRK_LOAD_K[m.toLowerCase()];
-          var inner = m ? '<span class="task-card-badge status-' + escapeHtml(sv) + ' kp-mapst kp-ms-' + kpMsKey(m) + '" title="' + escapeHtml(m + (k ? ' — коэффициент нагрузки ' + String(k).replace('.', ',') : ' — в нагрузке ТБ не учитывается') + ' · статус трекера: ' + (KP_ST[sv] || sv) + kpPlanNote(t)) + '">' + escapeHtml(m) + '</span>'
+          var k = isOther ? (m === 'В работе' ? 1 : 0) : TRK_LOAD_K[m.toLowerCase()];
+          var inner = m ? '<span class="task-card-badge status-' + escapeHtml(sv) + ' kp-mapst kp-ms-' + kpMsKey(m) + '" title="' + escapeHtml(m + (k ? (t.task_kind === 'other' ? ' — нагрузка в неделю' : ' — коэффициент нагрузки ' + String(k).replace('.', ',')) : ' — в нагрузке ТБ не учитывается') + ' · статус трекера: ' + (KP_ST[sv] || sv) + kpPlanNote(t)) + '">' + escapeHtml(m) + '</span>'
               : '<span class="task-card-badge status-' + escapeHtml(sv) + '" title="«Статус АП» не задан, показан статус трекера">' + escapeHtml(KP_ST[sv] || sv) + '</span>';
           return '<td class="kp-mapst-td">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП»">' + inner + '</button>' : inner) + '</td>';
       } },
@@ -1117,8 +1125,8 @@ var KP_COLS = [
           var e = kpMapEnd(t), txt = e ? kpFmtD(e) : '', od = kpOverdue(t), ed = hasPerm('action.task.edit');
           /* бэклог п.3: срок 0–7 дн. — жёлто-бежевая подсветка (дни = «Дата план. заверш.» − сегодня) */
           var dl = kpDaysLeft(t), soon = !od && dl !== null && dl >= 0 && dl <= 7;
-          var inner = txt ? '<span class="kp-end' + (od ? ' kp-overdue' : (soon ? ' kp-soon' : '')) + '" title="' + escapeHtml(od ? 'Просрочено ' + (dl !== null ? (-dl) + ' дн.: ' : '') + 'этап должен был закончиться ' + txt + ', а статус не обновлён' : 'Окончание текущего этапа' + (dl !== null ? ' · ' + kpDaysLeftTxt(dl) : '')) + '">' + escapeHtml(txt) + '</span>' : kpMuted();
-          return '<td class="kp-planend' + (od ? ' kp-planend-od' : '') + '">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="Изменить «Статус АП» и дату окончания этапа">' + inner + '</button>' : inner) + '</td>';
+          var inner = txt ? '<span class="kp-end' + (od ? ' kp-overdue' : (soon ? ' kp-soon' : '')) + '" title="' + escapeHtml(od ? 'Просрочено ' + (dl !== null ? (-dl) + ' дн.: ' : '') + (t.task_kind === 'other' ? 'период должен был закончиться ' : 'этап должен был закончиться ') + txt + ', а статус не обновлён' : (t.task_kind === 'other' ? 'Окончание периода' : 'Окончание текущего этапа') + (dl !== null ? ' · ' + kpDaysLeftTxt(dl) : '')) + '">' + escapeHtml(txt) + '</span>' : kpMuted();
+          return '<td class="kp-planend' + (od ? ' kp-planend-od' : '') + '">' + (ed ? '<button type="button" class="kp-edit" data-kp-edit="mapst" title="' + (t.task_kind === 'other' ? 'Изменить статус и окончание периода' : 'Изменить «Статус АП» и дату окончания этапа') + '">' + inner + '</button>' : inner) + '</td>';
       } },
     { id: 'lead', label: 'Руководитель',
       vals: function(t, c) { return t.lead_department ? [c.abbr(t.lead_department)] : (t.map_lead_tb ? [kpFlat(t.map_lead_tb)] : []); },
@@ -1444,7 +1452,7 @@ function kpLdCells(t, banks) {
         var x = row.banks[b.id], cls = 'kp-ld' + (i ? '' : ' kp-ld-first');
         cls += (x && x.lead ? ' kp-ld-lead' : '') + (x && !x.load ? ' kp-ld-zero' : '') + (x ? '' : ' kp-ld-empty') + (edit ? ' kp-ld-ed' : '');
         cls += (x && x.man ? ' kp-ld-man' : '');
-        var tip = b.name + (x ? (x.lead ? ' · руководитель' : ' · участник') + '\nНагрузка недели: ' + kpLdNum(x.load) + (x.man ? ' — ручная правка (общая с Гантом)' : ' = коэф. банка ' + kpLdNum(x.v) + ' × ' + (row.stage || row.status || 'этап не задан') + ' ' + kpLdNum(row.k)) : ' · не участвует') + (row.overdue ? '\nЭтап из карты просрочен — в нагрузку не входит' : '')
+        var tip = t.task_kind === 'other' ? b.name + (x ? '\nНагрузка недели: ' + kpLdNum(x.load) + ' · фиксированная нагрузка на все периоды; только «В работе»' : ' · не участвует') : b.name + (x ? (x.lead ? ' · руководитель' : ' · участник') + '\nНагрузка недели: ' + kpLdNum(x.load) + (x.man ? ' — ручная правка (общая с Гантом)' : ' = коэф. банка ' + kpLdNum(x.v) + ' × ' + (row.stage || row.status || 'этап не задан') + ' ' + kpLdNum(row.k)) : ' · не участвует') + (row.overdue ? '\nЭтап из карты просрочен — в нагрузку не входит' : '')
             + (edit ? '\nВвод числа, Enter/F2 или двойной щелчок — правка; Delete — очистить; стрелки — переход' : '');
         h += '<td class="' + cls + '" data-ld-bank="' + escapeHtml(b.id) + '" data-ld-abbr="' + escapeHtml(b.abbr) + '"' + (edit ? ' tabindex="0" role="gridcell" aria-label="' + escapeHtml(b.abbr) + ': ' + (x ? kpLdNum(x.load) : 'пусто') + '"' : '') + ' title="' + escapeHtml(tip) + '">'
             + (x && x.lead ? '<i class="kp-ld-crown" aria-label="руководитель">👑</i>' : '') + (x ? kpLdNum(x.load) : '') + '</td>';
@@ -1474,7 +1482,7 @@ function kpLdEdit(td, first) {
     var tr = td.closest('tr'), tid = tr && tr.getAttribute('data-id'), bank = td.getAttribute('data-ld-bank'), abbr = td.getAttribute('data-ld-abbr');
     var x = kp.ld.tasks[tid] && kp.ld.tasks[tid].banks[bank], old = td.innerHTML, done = false;
     td.classList.add('kp-ld-editing');
-    td.innerHTML = '<input type="text" inputmode="decimal" class="kp-ld-inp" value="' + (first != null ? escapeHtml(first) : (x ? kpLdNum(x.load) : '')) + '" aria-label="Нагрузка ' + escapeHtml(abbr) + ' на текущий этап, от 0 до 100; пусто — 0">';
+    td.innerHTML = '<input type="text" inputmode="decimal" class="kp-ld-inp" value="' + (first != null ? escapeHtml(first) : (x ? kpLdNum(x.load) : '')) + '" aria-label="Нагрузка ' + escapeHtml(abbr) + ' (для Прочее — на все периоды), от 0 до 100; пусто — 0">';
     var inp = td.querySelector('input'); inp.focus();
     if (first == null) inp.select(); else inp.setSelectionRange(inp.value.length, inp.value.length);
     inp.addEventListener('click', function(e) { e.stopPropagation(); });
@@ -2143,7 +2151,7 @@ function kpExtBadge(t) {
     }).join('\n');
     return ' <span class="kp-ext" title="' + escapeHtml(tip) + '">↻' + x.length + '</span>';
 }
-function kpMsKey(m) { return KP_MS_KEY[String(m || '').trim().toLowerCase().replace(/ё/g, 'е')] || 'other'; }
+function kpMsKey(m) { if (m === 'В работе') return 'check'; if (m === 'Оценка') return 'real'; return KP_MS_KEY[String(m || '').trim().toLowerCase().replace(/ё/g, 'е')] || 'other'; }
 function kpPlanNote(t) { var p = t && t.plan; return p ? ' · по плану: ' + (p.stage_label ? 'этап «' + p.stage_label + '»' : 'этапы ещё не начались') : ''; }
 function kpPlanVisible(t) {
     var r = (state.currentUser && state.currentUser.role) || '';
@@ -2219,10 +2227,11 @@ function kpOpenEditor(btn) {
     el.setAttribute('data-id', id); el.setAttribute('data-kind', kind);
     var title = escapeHtml(String(t.name || '').slice(0, 90));
     if (kind === 'mapst') {
-        var cur = String(t.map_status || '').trim(), pl = t.plan || null, e0 = kpMapEnd(t);
+        var isOther = t.task_kind === 'other';
+        var cur = isOther ? trkOtherStatus(t) : String(t.map_status || '').trim(), pl = isOther ? null : (t.plan || null), e0 = kpMapEnd(t);
         /* v1.25: вручную — любой статус, кроме «Завершено» (его ставит согласование оценок суперадмином);
            у проверки с планом смена статуса и даты окончания этапа правит этапы плана (предпросмотр — dry_run) */
-        var list = ((state.mapStatuses && state.mapStatuses.length) ? state.mapStatuses.slice() : kpMapStatuses())
+        var list = isOther ? TRK_OTHER_STATUSES.filter(function(m) { return m !== 'Завершено'; }) : ((state.mapStatuses && state.mapStatuses.length) ? state.mapStatuses.slice() : kpMapStatuses())
             .filter(function(m) { return !/^заверш/i.test(m); });
         var sel = cur, endTouched = false, need = false, seq = 0;
         var isCancel = function(m) { return /^отмен/i.test(String(m || '')); };
@@ -2232,11 +2241,11 @@ function kpOpenEditor(btn) {
                 + '. Смена статуса или даты правит этапы плана.</div>' : '')
             + (/^заверш/i.test(cur) ? '<div class="kp-ed-sub">«Завершено» ставится согласованием оценок в «Рейтинг и загрузка ТБ».</div>' : '')
             + (list.length ? '<div class="kp-ed-opts">' + list.map(function(m) {
-                var k = TRK_LOAD_K[m.toLowerCase()];
+                var k = t.task_kind === 'other' ? (m === 'В работе' ? 1 : 0) : TRK_LOAD_K[m.toLowerCase()];
                 return '<button type="button" class="kp-ed-opt' + (m === cur ? ' on' : '') + '" data-v="' + escapeHtml(m) + '">' + escapeHtml(m)
-                    + '<span>' + (k ? '×' + String(k).replace('.', ',') : 'не учит.') + '</span></button>';
+                    + '<span>' + (isOther ? (k ? 'нагрузка' : 'не учит.') : (k ? '×' + String(k).replace('.', ',') : 'не учит.')) + '</span></button>';
             }).join('') + '</div>' : '<div class="kp-ed-sub">Статусов нет: загрузите карту проверок из файла</div>')
-            + '<label class="kp-ed-row">Окончание этапа <input type="date" id="kpEdEnd" value="' + escapeHtml(/^\d{4}-\d{2}-\d{2}$/.test(e0) ? e0 : '') + '"' + (isCancel(cur) ? ' disabled' : '') + '></label>'
+            + '<label class="kp-ed-row">' + (isOther ? 'Окончание периода' : 'Окончание этапа') + ' <input type="date" id="kpEdEnd" value="' + escapeHtml(/^\d{4}-\d{2}-\d{2}$/.test(e0) ? e0 : '') + '"' + (isCancel(cur) ? ' disabled' : '') + '></label>'
             + '<div class="kp-ed-prev" id="kpEdPrev"></div>'
             + '<label class="kp-ed-row kp-ed-reason" id="kpEdReasonRow" hidden>Причина переноса срока <input type="text" id="kpEdReason" maxlength="500" placeholder="срок проверки меняется — укажите причину"></label>'
             + '<div class="kp-ed-msg"></div>'
@@ -2247,12 +2256,17 @@ function kpOpenEditor(btn) {
             if (isCancel(sel)) { pv.innerHTML = ''; rr.hidden = true; need = false; return; }
             var b = { id: t.id, map_status: sel, dry_run: true };
             if (endTouched) b.plan_end = en.value;
-            pv.innerHTML = '<span class="kp-muted">Считаю изменения плана…</span>';
+            pv.innerHTML = '<span class="kp-muted">' + (isOther ? 'Считаю изменения периодов…' : 'Считаю изменения плана…') + '</span>';
             apiJson('/api/tracker/map/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), label: 'Предпросмотр' })
                 .then(function(r) {
                     if (my !== seq) return;
                     if (!r || !r.success) throw new Error((r && r.error) || 'Ошибка');
-                    var p = r.preview || {}; need = !!r.need_reason; rr.hidden = !need;
+                    var p = r.preview || {}; need = !isOther && !!r.need_reason; rr.hidden = !need;
+                    if (isOther) {
+                        if (!endTouched) en.value = p.end || '';
+                        pv.innerHTML = '<div class="kp-ed-prev-h">' + escapeHtml(p.status || sel) + ' · Периоды:</div><ul>' + (p.periods || []).map(function(x) { return '<li>' + escapeHtml(kpFmtD(x.start)) + ' — ' + escapeHtml(kpFmtD(x.end)) + '</li>'; }).join('') + '</ul>';
+                        return;
+                    }
                     if (!endTouched && p.end) en.value = p.end;
                     var rows = (p.changes || []).map(function(c) {
                         return '<li>' + escapeHtml(c.label) + ': ' + (c.old ? kpFmtD(c.old) : '—') + ' → ' + (c.new ? kpFmtD(c.new) : '—') + '</li>';
@@ -4626,7 +4640,8 @@ function syncTaskCompletedAt() {
     var field = $('task_completed_at');
     var hint = $('taskCompletionHint');
     if (!field) return;
-    var enabled = (st.value === 'done' || st.value === 'archived');
+    var isOther = !!($('taskModal') && $('taskModal').classList.contains('tk-kind-other'));
+    var enabled = !isOther && (st.value === 'done' || st.value === 'archived');
     field.disabled = !enabled;
     // PATCH v1.0.14: при переходе в done/archived, если поле пустое,
     // подставляем сегодня. Админ может очистить — тогда задача
@@ -5081,6 +5096,7 @@ function openTaskModal(task, forceKind) {
     })();
     g('task_final_doc_no', (task && task.final_doc_no) || '');
     g('task_status', (task && task.status) || 'planning');
+    g('task_other_status', trkOtherStatus(task));
     g('task_start_date', (task && task.start_date) || '');
     g('task_deadline', (task && task.deadline) || '');
     g('task_completed_at', (task && task.completed_at) || '');
@@ -5581,7 +5597,12 @@ function saveTask() {
         var _kmEl = $('task_km'); if (_kmEl) { _kmEl.classList.add('lead-invalid'); _kmEl.focus(); }
         return;
     }
-    var status = $('task_status') ? $('task_status').value : 'active';
+    var otherStatus = $('task_other_status') ? $('task_other_status').value : 'План';
+    var originalOther = (state.tasks || []).find(function(t) { return t.id === (($('task_id') || {}).value || ''); });
+    if (_isOther && (TRK_OTHER_STATUSES.indexOf(otherStatus) < 0 || (otherStatus === 'Завершено' && trkOtherStatus(originalOther) !== 'Завершено'))) {
+        notify('❌ «Завершено» устанавливается только после согласования оценок', 'error'); return;
+    }
+    var status = _isOther ? ({'План':'planning', 'В работе':'active', 'Оценка':'active', 'Завершено':'done', 'Отмена':'cancelled'})[otherStatus] : ($('task_status') ? $('task_status').value : 'active');
     var completed = $('task_completed_at') ? $('task_completed_at').value.trim() : '';
     var payload = {
         id: $('task_id') ? ($('task_id').value || '') : '',
@@ -5620,6 +5641,7 @@ function saveTask() {
         stages: (function(){ var o = {}; TASK_STAGE_ORDER.forEach(function(k, i){ o[k] = {start: _taskStagesDraft[k] || '', end: _stageEnd(i)}; }); return o; })(),
     };
     if (_isOther) {
+        payload.map_status = otherStatus;
         var _pcs = _collectTaskPeriods().periods;
         payload.periods = _pcs;
         payload.bank_loads = _collectTaskBankLoads().loads;
@@ -5712,6 +5734,7 @@ on('taskIconPickBtn', 'click', function() {
     var m = $('emojiModal'); if (m) m.classList.add('active');
 });
 on('task_status', 'change', syncTaskCompletedAt);
+on('task_other_status', 'change', syncTaskCompletedAt);
 
 /* ============================================================
    СВОД

@@ -2327,6 +2327,20 @@ def create_app():
         task_kind = str(body.get('task_kind', 'audit')).strip()
         if task_kind not in ('audit', 'other'):
             task_kind = 'audit'
+        import audit_map_import as _other_map
+        other_ms = None
+        if task_kind == 'other':
+            old = _old_row or {}
+            other_ms = (_other_map.canon_status(body.get('map_status')) if 'map_status' in body
+                        else _other_map.other_status(old) if old else 'План')
+            if other_ms not in _other_map.OTHER_STATUSES:
+                return jsonify({'success': False, 'error': 'Недопустимый статус задачи «Другое»'}), 400
+            if ((other_ms == 'Завершено' or status in ('done', 'archived'))
+                    and _other_map.other_status(old) != 'Завершено'):
+                return jsonify({'success': False, 'error': '«Завершено» ставится только согласованием рейтинга'}), 400
+            if 'map_status' not in body and 'status' in body and status == 'cancelled':
+                other_ms = 'Отмена'
+            status = _other_map.other_tracker_status(other_ms)
         load_coef = body.get('load_coef')
         # PATCH tasks-lead: руководитель проверки (банк обязателен, сотрудник опц.)
         lead_department = str(body.get('lead_department', '')).strip()
@@ -2534,7 +2548,7 @@ def create_app():
                 _lc = float(load_coef)
             except (TypeError, ValueError):
                 _lc = 0.0
-            if _lc <= 0:
+            if not math.isfinite(_lc) or _lc <= 0 or _lc > 100:
                 return jsonify({'success': False,
                                 'error': 'Укажите коэффициент нагрузки (число больше нуля)'}), 400
             if not assignees and other_subkind != 'audit_extra':
@@ -2542,7 +2556,10 @@ def create_app():
                                 'error': 'Назначьте хотя бы одного сотрудника'}), 400
             load_coef = _lc
             # п.6: по умолчанию у всех участников одна «Нагрузка в неделю»; своя — только для отмеченных банков
-            _bl_raw = body.get('bank_loads') or {}
+            _bl_raw = (body.get('bank_loads') if 'bank_loads' in body else
+                       _other_map.other_bank_loads(db.query_one('SELECT * FROM tasks WHERE id=?', (task_id,)) or {})) or {}
+            if not isinstance(_bl_raw, dict):
+                return jsonify({'success': False, 'error': 'Некорректный формат нагрузки банков'}), 400
             bank_loads = {}
             if isinstance(_bl_raw, dict):
                 for _bk, _bv in _bl_raw.items():
@@ -2553,7 +2570,7 @@ def create_app():
                         _bvf = float(str(_bv).replace(',', '.'))
                     except (TypeError, ValueError):
                         return jsonify({'success': False, 'error': 'Нагрузка банка должна быть числом'}), 400
-                    if _bvf < 0 or _bvf > 100:
+                    if not __import__('math').isfinite(_bvf) or _bvf < 0 or _bvf > 100:
                         return jsonify({'success': False, 'error': 'Нагрузка банка — число от 0 до 100'}), 400
                     if abs(_bvf - _lc) > 1e-9:
                         bank_loads[_bk] = round(_bvf, 4)
@@ -2700,6 +2717,8 @@ def create_app():
             # PATCH tasks-stages: валидация пересечения этапов в db.upsert_task
             return jsonify({'success': False, 'error': str(_ve)}), 400
         try:
+            if other_ms is not None:
+                db.exec('UPDATE tasks SET map_status=?, status=? WHERE id=?', (other_ms, status, task_id))
             db.exec('UPDATE tasks SET parent_task_id=?, other_subkind=?, periods_json=?, bank_loads_json=? WHERE id=?',
                     (parent_task_id, other_subkind,
                      json.dumps(periods, ensure_ascii=False) if periods else '',
@@ -4720,7 +4739,7 @@ def create_app():
         if 'map_status' in body or want_end is not None:
             v = _amap.canon_status(body.get('map_status')) if 'map_status' in body else _amap.canon_status(row['map_status'])
             if v and 'map_status' in body:
-                allowed = {_amap._norm(x): x for x in _amap.statuses(db)}
+                allowed = {_amap._norm(x): x for x in (_amap.OTHER_STATUSES if full.get('task_kind') == 'other' else _amap.statuses(db))}
                 if _amap._norm(v) not in allowed:
                     return jsonify({'success': False, 'error': 'Статус «%s» не встречается в карте проверок' % v[:60]}), 400
                 v = allowed[_amap._norm(v)]
@@ -4728,7 +4747,21 @@ def create_app():
                 return jsonify({'success': False, 'error': '«Завершено» ставится автоматически, когда суперадмин согласует '
                                 'оценки проверки в «Рейтинг и загрузка ТБ»'}), 400
             _plan = _amap.plan_info(full)
-            if _plan and _amap._norm(v) not in _amap.STATUS_CANCEL and _amap._norm(v) not in _amap.STATUS_DONE:
+            if full.get('task_kind') == 'other':
+                if want_end is not None:
+                    try:
+                        changes = _amap.other_date_edit(full, want_end)
+                    except ValueError as e:
+                        return jsonify({'success': False, 'error': str(e)}), 400
+                    for col, d in changes.items():
+                        if full.get(col) != d:
+                            sets[col] = d
+                            before[col], after[col] = full.get(col), d
+                if dry:
+                    return jsonify({'success': True, 'dry_run': True, 'need_reason': False,
+                                    'preview': dict(status=v, periods=json.loads(sets.get('periods_json') or full.get('periods_json') or '[]'),
+                                                    end=sets.get('map_plan_end') or _amap.map_end(full))})
+            elif _plan and _amap._norm(v) not in _amap.STATUS_CANCEL and _amap._norm(v) not in _amap.STATUS_DONE:
                 # v1.25 (вариант Б): ручная смена статуса и даты окончания этапа правит этапы плана
                 try:
                     shift = _amap.plan_shift(full, v or _plan['status'], want_end)
@@ -4819,7 +4852,7 @@ def create_app():
                 sets['map_status'] = v
                 before['map_status'], after['map_status'] = row['map_status'] or '', v
             if v:
-                st = _amap.tracker_status(v)
+                st = _amap.other_tracker_status(v) if full.get('task_kind') == 'other' else _amap.tracker_status(v)
                 if st != (row['status'] or ''):
                     sets['status'] = st
                     before['status'], after['status'] = row['status'] or '', st
@@ -4906,7 +4939,7 @@ def create_app():
         from db import TASK_STAGE_COLS as DB_STAGE_COLS, TASK_STAGE_END_COLS, _compute_task_stages
         # v1.25: поля проверки после правки — карта обновляет строку без перезагрузки
         stages = _compute_task_stages(cur)
-        out['task'] = dict({k: cur.get(k) for k in ('deadline', 'map_plan_end', 'completed_at') + tuple(DB_STAGE_COLS) + tuple(TASK_STAGE_END_COLS)},
+        out['task'] = dict({k: cur.get(k) for k in ('deadline', 'map_plan_end', 'completed_at', 'periods_json', 'task_kind', 'bank_loads_json') + tuple(DB_STAGE_COLS) + tuple(TASK_STAGE_END_COLS)},
                            stages=stages, ends={st['key']: st['end'] for st in stages},
                            plan=_amap.plan_info(cur), map_end=_amap.map_end(cur),
                            extensions=_amap.extensions_by_task(db, [tid]).get(tid, []))

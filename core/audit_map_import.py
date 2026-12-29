@@ -62,6 +62,8 @@ LOAD_COEF = {'проверка': 1.0, 'подготовка': 0.7, 'реализ
 STATUS_EVAL = 'Оценка'   # v1.26: статус проверки — «Оценка» (этап плана — «Оценка ТБ»)
 STATUS_LIST = ('План', 'Подготовка', 'Проверка', 'Реализация', STATUS_EVAL, 'Завершено', 'Отмена')
 MANUAL_STATUSES = tuple(x for x in STATUS_LIST if x != 'Завершено')
+OTHER_STATUSES = ('План', 'В работе', STATUS_EVAL, 'Завершено', 'Отмена')
+OTHER_MANUAL_STATUSES = tuple(x for x in OTHER_STATUSES if x != 'Завершено')
 STATUS_ALIAS = {'оценка': STATUS_EVAL, 'оценка тб': STATUS_EVAL}  # v1.26: «Оценка ТБ» из v1.25 -> «Оценка»
 # порядок статусов в списке и сортировке; неизвестные — после них по алфавиту
 STATUS_ORDER = tuple(x.lower() for x in STATUS_LIST) + ('в работе', 'оценка тб')
@@ -132,6 +134,13 @@ def ensure_columns(db):
                     st = 'done'
                 tx.exec('UPDATE tasks SET map_status=?, status=? WHERE id=?', (v, st, tid))
         print('[INIT] «Статус АП» приведён к единой записи у %d проверок' % len(fix))
+    if 'task_kind' in cols:
+        with db.transaction() as tx:
+            for row in db.query("SELECT * FROM tasks WHERE task_kind='other'"):
+                ms = other_status(row)
+                st = other_tracker_status(ms)
+                if ms != row.get('map_status') or st != row.get('status'):
+                    tx.exec('UPDATE tasks SET map_status=?, status=? WHERE id=?', (ms, st, row['id']))
     # список статусов для выбора: при первом запуске берётся из уже загруженных проверок
     if db.get_setting(STATUSES_KEY) is None:
         remember_statuses(db, [r['map_status'] for r in db.query("SELECT DISTINCT map_status FROM tasks WHERE map_status<>''")])
@@ -513,6 +522,53 @@ def apply_plan(db, plan, now=None):
 
 # ---------------- v1.17: баллы участников и связь с «Таблицей текущих проектов» ----------------
 # «Статус АП» -> статус трекера (одна колонка «Статус АП» в карте; статус трекера нужен календарю, статистике и т.п.)
+def other_status(task):
+    """Legacy other status; explicit valid map_status wins except terminal tracker states."""
+    st = task.get('status') or ''
+    if st in ('done', 'archived'):
+        return 'Завершено'
+    if st == 'cancelled':
+        return 'Отмена'
+    ms = canon_status(task.get('map_status'))
+    if ms in OTHER_STATUSES:
+        return ms
+    return 'План' if st in ('planning', 'approved') else 'В работе'
+
+
+def other_tracker_status(ms):
+    return 'planning' if ms == 'План' else tracker_status(ms)
+
+
+def other_period_index(task, today=None):
+    periods = _other_periods(task)
+    day = _day(today)
+    current = [i for i, p in enumerate(periods) if p['start'] <= day <= (p.get('end') or p['start'])]
+    if current:
+        return current[0]
+    future = [i for i, p in enumerate(periods) if p['start'] > day]
+    return min(future, key=lambda i: periods[i]['start']) if future else (max(range(len(periods)), key=lambda i: periods[i]['start']) if periods else None)
+
+
+def other_date_edit(task, end, today=None):
+    d = parse_day(end)
+    if not d:
+        raise ValueError('Некорректная дата окончания периода')
+    periods = [dict(p) for p in _other_periods(task)]
+    index = other_period_index(task, today)
+    if index is None:
+        start = parse_day(task.get('start_date')) or _day(today)
+        periods = [{'start': start, 'end': d}]
+        index = 0
+    else:
+        periods[index]['end'] = d
+    if d < periods[index]['start']:
+        raise ValueError('Конец периода раньше начала')
+    ordered = sorted(periods, key=lambda p: p['start'])
+    if any(b['start'] <= (a.get('end') or a['start']) for a, b in zip(ordered, ordered[1:])):
+        raise ValueError('Периоды задачи пересекаются')
+    return {'periods_json': json.dumps(ordered, ensure_ascii=False), 'map_plan_end': d}
+
+
 def tracker_status(map_status):
     return _status(map_status)
 
@@ -684,13 +740,14 @@ def _other_periods(t):
     return [p for p in periods if isinstance(p, dict) and _pdate(p.get('start'))] if isinstance(periods, list) else []
 
 
-def _other_active(t, mon):
-    end = _iso(_pdate(mon) + timedelta(days=6))
+def _other_active(t, mon, end=None):
+    # Shared overlap rule for weekly loads and daily/weekly employee heatmap.
+    end = end or _iso(_pdate(mon) + timedelta(days=6))
     periods = _other_periods(t)
     if periods:
         return any(p['start'] <= end and (p.get('end') or p['start']) >= mon for p in periods)
-    return not (t.get('start_date') and end < t['start_date'] or
-                t.get('deadline') and mon > t['deadline'])
+    finish = map_end(t, mon)
+    return bool(finish) and not (t.get('start_date') and end < t['start_date'] or mon > finish)
 
 
 def _week_stage_at(stages, mon):
@@ -712,15 +769,7 @@ def _edit_until(t, stages, today):
     if (t.get('task_kind') or 'audit') != 'other':
         st = _stage_at(stages, today)
         return (st['end'] or st['start']) if st else ''
-    periods = _other_periods(t)
-    if periods:
-        for p in periods:
-            if p['start'] <= today <= (p.get('end') or p['start']):
-                return p.get('end') or p['start']
-        return ''
-    if t.get('start_date') and t['start_date'] > today:
-        return ''
-    return t.get('deadline') if (t.get('deadline') or '') >= today else ''
+    return map_end(t, today) if other_status(t) == 'В работе' and _other_active(t, _iso(_monday(_pdate(today)))) else ''
 
 
 def _ctx(db):
@@ -828,6 +877,8 @@ def plan_status(task, today=None):
     ни одной даты этапа (полноценного плана нет — статус остаётся из файла карты или ручным).
     Текущий этап — последний заполненный, который уже начался: конец этапа = начало следующего − 1 день, промежутков
     нет; до начала первого этапа — «План»; после конца последнего статус остаётся его статусом (вперёд плана не идёт)."""
+    if (task or {}).get('task_kind') == 'other':
+        return None, None
     from db import TASK_STAGE_ORDER
     day, cur, any_ = _day(today), None, False
     for k in TASK_STAGE_ORDER:
@@ -896,6 +947,7 @@ def sync_plan_statuses(db, today=None, notify=True):
     day = _day(today)
     q = 'SELECT id, name, status, map_status, deadline, completed_at, %s FROM tasks WHERE %s' % (
         ', '.join('"%s"' % c for c in stc), ' OR '.join("COALESCE(\"%s\", '')<>''" % c for c in stc))
+    q = q.replace('FROM tasks WHERE ', "FROM tasks WHERE COALESCE(task_kind, 'audit')<>'other' AND (") + ')'
     out = []
     for t in db.query(q):
         if _manual_cancel(t) or (t['status'] or '') == 'done' or _norm(t['map_status']) in STATUS_DONE:
@@ -989,6 +1041,12 @@ def plan_end_of(task, today=None):
 def map_end(task, today=None):
     """Окончание текущего этапа общей модели; deadline-only не создаёт конец карты."""
     from db import _compute_task_stages
+    if task.get('task_kind') == 'other':
+        i = other_period_index(task, today)
+        if i is not None:
+            p = _other_periods(task)[i]
+            return p.get('end') or p['start']
+        return parse_day(task.get('map_plan_end')) or guess_day(task.get('map_plan_end'), today, past=map_closed(task))
     if has_plan(task):
         return plan_end_of(task, today)
     key = current_stage_key(task, today)
@@ -1135,6 +1193,10 @@ def bank_coefs(t, ctx):
     """Коэффициент банка в проверке: баллы «Загрузки ТБ» карточки (map_scores_json из Excel); без них — банки-участники
     × доля участия × коэффициент руководителя (розница ×2, корпоратив ×1.5; у задач «Другое» — только доля)."""
     out = {}
+    if t.get('task_kind') == 'other':
+        own = other_bank_loads(t)
+        general = max(0.0, _num(t.get('load_coef')) or 0.0)
+        return {b: own.get(b, general) for b in ctx['rel'].get(t['id'], {})}
     for ab, x in scores_of(t.get('map_scores_json')).items():
         key = str(ab).strip().upper()
         # банк не найден в справочнике departments — ключом остаётся сокращение из карты (как в Excel), нагрузка не теряется
@@ -1190,9 +1252,13 @@ def task_week_load(t, ctx, mon, today=None):
     zero = _g_zero_from(t, day)
     blocked = bool(zero and mon >= zero) or map_overdue(t, day)
     w = _week_weight(t, stages, mon, zero)
+    other = t.get('task_kind') == 'other'
+    if other:
+        blocked = map_closed(t) or other_status(t) != 'В работе' or not _other_active(t, mon)
+        w = 0.0 if blocked else 1.0
     st = None if (t.get('task_kind') or 'audit') == 'other' else _week_stage_at(stages, mon)
     coefs = bank_coefs(t, ctx)
-    ovs = ctx['ovr'].get((t['id'], mon), {})
+    ovs = {} if other else ctx['ovr'].get((t['id'], mon), {})
     # p59: проверка без направления нагрузки не даёт (в т.ч. ручные правки) — это задачи руководителя ЦА
     if (t.get('task_kind') or 'audit') != 'other' and not _dirs.has_load(t.get('task_type')):
         blocked = True
@@ -1202,7 +1268,7 @@ def task_week_load(t, ctx, mon, today=None):
         ov = ovs.get(b)
         c = coefs.get(b, 0.0)
         load = 0.0 if blocked else (ov if ov is not None else w * c)
-        banks[b] = {'load': load, 'coef': c, 'man': ov is not None and not blocked, 'lead': b == lead}
+        banks[b] = {'load': load, 'coef': c, 'man': (b in other_bank_loads(t) if other else ov is not None) and not blocked, 'lead': b == lead}
     return {'w': w, 'stage': st, 'stages': stages, 'blocked': blocked, 'banks': banks}
 
 
@@ -1458,7 +1524,7 @@ def complete_after_approval(tx, row_pos, values, today=None):
             name = norm_name('' if v is None else str(v))
     linked = {r[0] for r in tx.exec('SELECT task_id FROM rating_task_links WHERE row_pos=?', (row_pos,)).fetchall()}
     stc = [c for c in TASK_STAGE_COLS if c in cols]
-    cur = tx.exec("SELECT id, name, status, map_status, deadline%s FROM tasks WHERE COALESCE(status, '') "
+    cur = tx.exec("SELECT id, name, status, map_status, deadline, task_kind%s FROM tasks WHERE COALESCE(status, '') "
                   "NOT IN ('done', 'cancelled')" % ''.join(', "%s"' % c for c in stc))
     names = [d[0] for d in cur.description]
     done = []
@@ -1547,17 +1613,20 @@ def set_map_scores_batch(db, items, user, today=None, raw_tx=None):
             changes = [(ab, new.get(ab, 0.0)) for ab in sorted(set(cur) | set(new))
                        if abs(new.get(ab, 0.0) - cur.get(ab, 0.0)) >= 0.005]
             until = '' if x['blocked'] else _edit_until(row, x['stages'], today_s)
-            if changes and not _pdate(until):
+            if changes and row.get('task_kind') != 'other' and not _pdate(until):
                 raise ValueError('«%s»: нет текущего этапа — правьте нагрузку на Ганте по неделям' % (row.get('name') or tid))
             plan.append((row, x, changes, until))
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         for row, x, changes, until in plan:
             log = []
-            last = _monday(_pdate(until)) if changes else None
+            last = _monday(_pdate(until)) if changes and row.get('task_kind') != 'other' else None
             for ab, value in changes:
                 bank = ctx['by_abbr'].get(ab)
                 if not bank:
                     raise ValueError('Неизвестный банк «%s»' % ab)
+                if row.get('task_kind') == 'other':
+                    log.append(_write_other_load(tx, row, bank, value))
+                    continue
                 week = _monday(td)
                 while week <= last:
                     wk = _iso(week)
@@ -1637,6 +1706,27 @@ class _LoadTx:
         return dict(row) if row is not None else None
 
 
+def _write_other_load(tx, task, bank, value):
+    _, rel = _ctx(tx)
+    if bank not in rel.get(task['id'], {}):
+        raise ValueError('банк не участвует в задаче')
+    own = other_bank_loads(task)
+    previous = own.get(bank)
+    general = max(0.0, _num(task.get('load_coef')) or 0.0)
+    if value is None or abs(value - general) < 0.005:
+        own.pop(bank, None)
+    else:
+        if not math.isfinite(value) or not 0 <= value <= 100:
+            raise ValueError('Нагрузка банка — число от 0 до 100')
+        own[bank] = round(value, 4)
+    js = json.dumps(own, ensure_ascii=False) if own else ''
+    tx.exec('UPDATE tasks SET bank_loads_json=? WHERE id=?', (js, task['id']))
+    tx.exec('DELETE FROM gantt_task_load_overrides WHERE task_id=? AND bank_id=?', (task['id'], bank))
+    task['bank_loads_json'] = js
+    task.pop('bank_loads', None)
+    return {'bank': bank, 'from': previous, 'to': own.get(bank), 'all_periods': True}
+
+
 def set_live_load(db, task_id, bank_id, value, who, today=None, user_id=None):
     """Атомарная absolute-правка/сброс с понедельника до конца текущего этапа."""
     from db import _compute_task_stages
@@ -1653,6 +1743,14 @@ def set_live_load(db, task_id, bank_id, value, who, today=None, user_id=None):
         _, rel = _ctx(tx)
         if bank_id not in rel.get(task_id, {}):
             raise ValueError('банк не участвует в проверке')
+        if task.get('task_kind') == 'other':
+            if map_closed(task):
+                raise ValueError('задача закрыта')
+            log = [_write_other_load(tx, task, bank_id, value)]
+            now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            tx.exec('INSERT INTO audit_log (ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+                    (now, user_id, who, 'load_override', 'task', task_id, json.dumps({'items': log, 'source': 'map', 'mode': 'all_periods'}, ensure_ascii=False)))
+            return [], log
         stages = load_stages(task, today_s, start=_iso(_monday(td)))
         until = _pdate(_edit_until(task, stages, today_s))
         zero = _g_zero_from(task, today_s)

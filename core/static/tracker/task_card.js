@@ -1263,6 +1263,7 @@ function _fillTaskModal(task){
     _s('task_folder', task.folder || '');
     _s('task_curator', task.curator || '');
     _s('task_status', task.status || 'planning');
+    _s('task_other_status', window.trkOtherStatus ? window.trkOtherStatus(task) : (task.map_status || 'План'));
     _s('task_start_date', task.start_date || '');
     _s('task_deadline', task.deadline || '');
     
