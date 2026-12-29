@@ -278,7 +278,11 @@ def split_banks(text):
 # ---------------- чтение файла ----------------
 def read_rows(raw):
     """bytes xlsx -> (rows: list[dict], warnings). ValueError — если лист/шапка не найдены."""
-    import openpyxl
+    try:
+        import openpyxl
+    except ImportError:
+        # openpyxl нет в окружении (embedded Python на Windows): читаем встроенным читателем
+        import xlsx_lite as openpyxl
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     except Exception as e:

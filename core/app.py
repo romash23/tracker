@@ -4506,6 +4506,12 @@ def create_app():
             return None, None, (jsonify({'success': False, 'error': 'Файл больше 10 МБ'}), 400)
         return u, name, raw
 
+    def _amap_crash(step, e):
+        """Непредвиденная ошибка импорта: traceback в консоль сервера, в окно — JSON с типом ошибки вместо HTML 500."""
+        traceback.print_exc()
+        return jsonify({'success': False, 'error': 'Ошибка сервера (%s карты): %s: %s'
+                        % (step, type(e).__name__, str(e)[:300])}), 500
+
     def _amap_plan(raw):
         rows, warns = _amap.read_rows(raw)
         plan = _amap.build_plan(db, rows)
@@ -4566,6 +4572,8 @@ def create_app():
             plan = _amap_plan(raw)
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 400
+        except Exception as e:
+            return _amap_crash('чтение', e)
         return jsonify({'success': True, 'file': name, 'summary': plan['summary'],
                         'items': _amap_public(plan), 'warnings': plan['warnings'][:200],
                         'new_banks': [b['name'] for b in plan.get('new_banks') or []]})
@@ -4581,6 +4589,8 @@ def create_app():
             plan = _amap_plan(raw)
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 400
+        except Exception as e:
+            return _amap_crash('загрузка', e)
         try:
             res = _amap.apply_plan(db, plan)
         except ValueError as e:
