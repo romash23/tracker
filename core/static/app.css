@@ -11493,6 +11493,8 @@ body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group.p27-no-pocket>summa
 /* Карта проверок: карман — простой текст, «Тип», длительность, комментарий, итоговый документ (номер) */
 .kp-table td.kp-pocket-plain { color:var(--ui-text, #111); font-weight:400; }
 body:not(.trk-theme-light) .kp-table td.kp-pocket-plain { color:var(--trk-text,#e6e6e6); }
+/* хвост п.12: подписи под названием/типом в тёмной теме — контраст ≥4.5 (было 3.1) */
+body:not(.trk-theme-light) .kp-table .kp-sub { color:#9aa4ab; }
 .kp-table .kp-type, .kp-table .kp-km, .kp-table .kp-days, .kp-table .kp-lead { white-space:nowrap; }
 .kp-table .kp-days { text-align:right; }
 .kp-table .kp-fdoc { max-width:180px; overflow-wrap:anywhere; }

@@ -1078,7 +1078,8 @@ var KP_COLS = [
           var sub = '';
           if ((t.task_kind || 'audit') === 'other') {
               var par = t.parent_task_id ? (state.tasks || []).find(function(x) { return x.id === t.parent_task_id; }) : null;
-              sub = '<div class="kp-sub">' + escapeHtml(TRK_OTHER_SUB[t.other_subkind] || TRK_OTHER_SUB.other) + (par ? ' · ' + escapeHtml(par.name) : '') + '</div>';
+              // хвост п.12: подвид уже стоит в столбце «Тип» под «Прочее»; здесь — только если есть родительская проверка
+              if (par) sub = '<div class="kp-sub">' + escapeHtml(TRK_OTHER_SUB[t.other_subkind] || TRK_OTHER_SUB.other) + ' · ' + escapeHtml(par.name) + '</div>';
           } else if (c.extras[t.id]) sub = '<div class="kp-sub">🧩 доп. задач: ' + c.extras[t.id].length + '</div>';
           var docs = Array.isArray(t.orders) ? t.orders.filter(function(o) { return o && (o.value || o.description); }) : [];
           if (docs.length) sub += '<div class="kp-sub kp-docs" title="' + escapeHtml(docs.map(function(o) { return window.trkDocTypeLabel(o) + ': ' + (o.description || o.value); }).join('\n')) + '">📄 документов: ' + docs.length + '</div>';
