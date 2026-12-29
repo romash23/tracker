@@ -321,7 +321,8 @@
             api('/api/tracker/responsibles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), label: 'Справочник ответственных' })
                 .then(function(d) {
                     busy = false; R.data = d; fire(); render(); msg(ok(d.result || {}), false);
-                    if (d.result && d.result.tasks && typeof window.__trkRefreshAll === 'function') { try { window.__trkRefreshAll(); } catch (e) {} }   // loadState ядра не глобальна
+                    // loadState ядра не глобальна; обновляем всегда — группа «ЦА» во вкладке «Справочники» тоже из state
+                    if (typeof window.__trkRefreshAll === 'function') { try { window.__trkRefreshAll(); } catch (e) {} }
                 }, function(e) { busy = false; msg(String(e.message || e).replace(/^HTTP \d+ — /, ''), true); });
         }
         ov.addEventListener('click', function(e) {

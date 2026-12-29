@@ -161,3 +161,36 @@ def test_import_unknown_kept_with_warning(env):
     assert got == {'АП импорт': 'Петрова С., Исакова К.', 'АП импорт 2': 'Константинова Е., Богуш И.'}
     unk = [u['name'] for u in adm.get(API).get_json()['unknown']]
     assert 'Петрова С.' in unk and 'Исакова К.' in unk and 'Богуш И.' not in unk
+
+
+def test_ca_staff_in_dicts_tab(env):
+    """Сотрудники ЦА во вкладке «Справочники»: должность, счётчик задач в /api/tracker/state, правка должности
+    без переименования не трогает задачи; в state.employees (банки, нагрузка) сотрудники ЦА не попадают."""
+    db, adm, usr = env
+    r = adm.post(API, json={'action': 'add', 'name': 'Руков Р.', 'role': '  Начальник   управления '}, headers=H)
+    assert r.status_code == 200
+    ca = {e['name']: e for e in r.get_json()['ca']}
+    assert ca['Руков Р.']['role'] == 'Начальник управления' and ca['Руков Р.']['tasks'] == 0
+    st = adm.get('/api/tracker/state').get_json()
+    by = {e['name']: e for e in st['ca_staff']}
+    assert by['Богуш И.']['tasks'] == 1 and by['Руков Р.']['role'] == 'Начальник управления'
+    assert 'Руков Р.' not in {e['name'] for e in st['employees']}
+    assert usr.get('/api/tracker/state').get_json()['ca_staff']               # список виден всем (только имена/должности)
+    before = cur(db, 't1')
+    r = adm.post(API, json={'action': 'rename', 'id': by['Богуш И.']['id'], 'name': 'Богуш И.', 'role': 'Эксперт'}, headers=H)
+    assert r.status_code == 200 and r.get_json()['result']['tasks'] == 0
+    assert cur(db, 't1') == before
+    assert {e['name']: e['role'] for e in adm.get(API).get_json()['ca']}['Богуш И.'] == 'Эксперт'
+    r = adm.post(API, json={'action': 'rename', 'id': by['Руков Р.']['id'], 'name': 'Руков Р.'}, headers=H)
+    assert r.status_code == 200                                              # без role — должность не стирается
+    assert {e['name']: e['role'] for e in adm.get(API).get_json()['ca']}['Руков Р.'] == 'Начальник управления'
+
+
+def test_ca_staff_role_column_migrated(tmp_path):
+    db = TrackerDB(tmp_path / 'old.db')
+    db.exec('CREATE TABLE ca_staff (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, '
+            'name_key TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)')
+    db.exec("INSERT INTO ca_staff(name,name_key,created_at) VALUES ('Старый С.','старый с.','x')")
+    rs.ensure(db)
+    rs.ensure(db)
+    assert rs.ca_staff(db) == [{'id': 1, 'name': 'Старый С.', 'role': '', 'tasks': 0}]

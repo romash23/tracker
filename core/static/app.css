@@ -12132,3 +12132,21 @@ body:not(.trk-theme-light) .resp-chip--unk{outline-color:#fbbf24}
 body:not(.trk-theme-light) .resp-msg--ok{color:#86efac}
 body:not(.trk-theme-light) .resp-msg--bad{color:#fca5a5}
 .resp-msg .resp-close{font-size:18px}
+
+/* Сотрудники ЦА во вкладке «Справочники» (группа «ЦА · ответственные», окно сотрудника с отделом «🏛 ЦА») */
+.dict-item-meta .badge-ca { background: rgba(139,123,216,0.16); color: #4c3d9e; }
+body:not(.trk-theme-light) .dict-item-meta .badge-ca { background: rgba(139,123,216,0.24); color: #d4ccff; }
+.emp-ca-hint { margin: -4px 0 12px; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;
+    background: rgba(139,123,216,0.10); border: 1px solid rgba(139,123,216,0.38); color: inherit; }
+.emp-ca-hint[hidden] { display: none; }
+
+/* Сотрудники ЦА: в режиме ЦА строка «цвет + должность» в одну колонку (цвет скрыт) */
+#employeeModal.emp-ca-mode .form-row { grid-template-columns: minmax(0,1fr); }
+/* Карточка сотрудника ЦА «только просмотр»: поля выглядят неактивными */
+#employeeModal.emp-ro input:disabled, #employeeModal.emp-ro select:disabled { opacity: .62; cursor: default; box-shadow: none; }
+#employeeModal.emp-ro select:disabled { -webkit-appearance: none; appearance: none; background-image: none; }
+/* Справочник сотрудников: шапки групп в тёмной теме (токены --uix-* светлые) */
+body:not(.trk-theme-light) .dict-emp-grouphead { background: rgba(255,255,255,.06); }
+body:not(.trk-theme-light) .dict-emp-grouphead:hover { background: rgba(255,255,255,.11); }
+body:not(.trk-theme-light) .dict-emp-groupcount { background: rgba(255,255,255,.16); color: #e5e7eb; }
+body:not(.trk-theme-light) .dict-emp-caret { color: #9aa4ab; }

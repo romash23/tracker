@@ -4,7 +4,8 @@
 с «/» или «;» читаются так же. Строка остаётся единственным источником: экспорт, свод и отчёты работают без
 переделки, а история карточки видит изменение как обычное поле.
 
-Справочник: ca_staff — сотрудники ЦА (ведёт admin/superadmin в окне «👤 Ответственные» карты) + действующие
+Справочник: ca_staff — сотрудники ЦА (ведёт admin/superadmin во вкладке «Сотрудники → Справочники», группа «ЦА», и в окне
+«👤 Ответственные» карты; в задачах как банк-участник и в нагрузке не участвуют — только руководят) + действующие
 сотрудники ТБ из employees. Имя вне справочника допустимо только если оно уже было у задачи (например, пришло
 из Excel): такая задача показывает ⚠ «нет в справочнике», разбирается кнопками «Добавить» / «Объединить».
 «нет» — явное «ответственный не назначен» (как раньше)."""
@@ -15,6 +16,7 @@ SEP_RE = re.compile(r'\s*[,;/\n]+\s*')
 NONE_WORDS = {'нет', '-', '—', 'не указан', 'не указано', 'не указаны'}
 PLACEHOLDERS = {'куратор1', 'куратор2', 'куратор3'}
 NAME_MAX = 80
+ROLE_MAX = 50
 MAX_LEN = 300
 JOIN = ', '
 
@@ -68,6 +70,12 @@ def ensure(db):
     had = db.query_one("SELECT name FROM sqlite_master WHERE type='table' AND name='ca_staff'")
     db.exec('CREATE TABLE IF NOT EXISTS ca_staff (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, '
             'name_key TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)')
+    try:
+        cols = {r['name'] for r in db.query('PRAGMA table_info(ca_staff)')}
+        if 'role' not in cols:
+            db.exec("ALTER TABLE ca_staff ADD COLUMN role TEXT NOT NULL DEFAULT ''")
+    except Exception as e:
+        print('[responsibles] ca_staff.role: %s' % e)
     if had:
         return 0
     tb = {key(e['name']) for e in _tb_rows(db)}
@@ -106,8 +114,8 @@ def known(q):
         n = clean_name(e['name'])
         if n:
             out.setdefault(key(n), {'name': n, 'src': 'tb', 'bank': e.get('bank') or ''})
-    for r in q.query('SELECT id, name FROM ca_staff ORDER BY name COLLATE NOCASE'):
-        out[key(r['name'])] = {'name': r['name'], 'src': 'ca', 'bank': '', 'id': r['id']}
+    for r in q.query('SELECT * FROM ca_staff ORDER BY name COLLATE NOCASE'):
+        out[key(r['name'])] = {'name': r['name'], 'src': 'ca', 'bank': '', 'id': r['id'], 'role': r.get('role') or ''}
     return out
 
 
@@ -157,12 +165,22 @@ def directory(q):
             else:
                 u = unk.setdefault(k, {'name': n, 'tasks': []})
                 u['tasks'].append({'id': t['id'], 'name': t.get('name') or '', 'status': t.get('status') or ''})
-    ca = [{'id': v['id'], 'name': v['name'], 'tasks': use.get(k, 0)} for k, v in kn.items() if v['src'] == 'ca']
+    ca = [{'id': v['id'], 'name': v['name'], 'role': v.get('role') or '', 'tasks': use.get(k, 0)}
+          for k, v in kn.items() if v['src'] == 'ca']
     tb = [{'name': v['name'], 'bank': v['bank'], 'tasks': use.get(k, 0)} for k, v in kn.items() if v['src'] == 'tb']
     ca.sort(key=lambda x: x['name'].lower())
     tb.sort(key=lambda x: (x['bank'].lower(), x['name'].lower()))
     un = sorted(unk.values(), key=lambda x: (-len(x['tasks']), x['name'].lower()))
     return {'ca': ca, 'tb': tb, 'unknown': un}
+
+
+def ca_staff(q):
+    """Сотрудники ЦА для вкладки «Справочники»: [{id, name, role, tasks}] (tasks — в скольких задачах ответственный)."""
+    return directory(q)['ca']
+
+
+def clean_role(s):
+    return ' '.join(str(s or '').split())[:ROLE_MAX]
 
 
 def _retag_tasks(raw, src_key, target, on_change):
@@ -193,7 +211,8 @@ def apply_action(db, body, on_change):
                 raise ValueError('Введите имя сотрудника')
             if key(n) in kn:
                 raise ValueError('«%s» уже есть в справочнике%s' % (kn[key(n)]['name'], ' (сотрудник ТБ)' if kn[key(n)]['src'] == 'tb' else ''))
-            raw.exec('INSERT INTO ca_staff (name, name_key, created_at) VALUES (?,?,?)', (n, key(n), now))
+            raw.exec('INSERT INTO ca_staff (name, name_key, created_at, role) VALUES (?,?,?,?)',
+                     (n, key(n), now, clean_role(body.get('role')) if act == 'add' else ''))
             return {'action': act, 'name': n, 'tasks': 0}
         if act == 'rename':
             row = tx.query_one('SELECT * FROM ca_staff WHERE id=?', (_int(body.get('id')),))
@@ -205,7 +224,9 @@ def apply_action(db, body, on_change):
             if key(n) in kn and key(n) != row['name_key']:
                 raise ValueError('«%s» уже есть в справочнике — используйте «Объединить»' % kn[key(n)]['name'])
             raw.exec('UPDATE ca_staff SET name=?, name_key=? WHERE id=?', (n, key(n), row['id']))
-            cnt = _retag_tasks(raw, row['name_key'], n, on_change)
+            if 'role' in body:
+                raw.exec('UPDATE ca_staff SET role=? WHERE id=?', (clean_role(body.get('role')), row['id']))
+            cnt = _retag_tasks(raw, row['name_key'], n, on_change) if n != row['name'] else 0
             return {'action': act, 'name': n, 'tasks': cnt}
         if act == 'delete':
             row = tx.query_one('SELECT * FROM ca_staff WHERE id=?', (_int(body.get('id')),))

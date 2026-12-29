@@ -1687,6 +1687,14 @@ def create_app():
                 print(f'[responsibles] on_map_change: {_e}')
     responsibles.register(app, db, login_required, current_user, _resp_changed)
 
+    def _ca_staff_safe():
+        # Сотрудники ЦА для группы «ЦА» во вкладке «Справочники» (в задачах — только ответственные)
+        try:
+            return responsibles.ca_staff(db)
+        except Exception as _e:
+            print(f'[responsibles] ca_staff: {_e}')
+            return []
+
     @app.after_request
     def _inject_ui_skin(resp):
         # Два стиля интерфейса (core/static/UI_SPEC.md, «Два стиля»). В каждую HTML-страницу, включая
@@ -1876,6 +1884,7 @@ def create_app():
             'employees': data['employees'],
             'tasks': tasks,
             'map_statuses': _amap.statuses(db),
+            'ca_staff': _ca_staff_safe(),
             'log': data['log'],
             'log_truncated': log_truncated,
             'log_days_used': log_days,

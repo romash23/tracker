@@ -578,6 +578,7 @@ function loadState() {
         if(kp && kp.ldSession) return;
         if (!d.success) throw new Error(d.error || 'Ошибка загрузки');
         state.employees = d.employees || [];
+        state.caStaff = d.ca_staff || [];   // сотрудники ЦА: только ответственные, в задачах и нагрузке не участвуют
         state.tasks = d.tasks || [];
         // Карточка могла изменить этапы/банки: недельный срез больше не актуален.
         if (typeof kp !== 'undefined') if(!kp.ldSession) kp.ld = null;
@@ -705,8 +706,10 @@ window.refreshEmployeeVacationViews = refreshEmployeeVacationViews;
 function renderEmployees() {
     var list = $('employeesList'), cnt = $('employeesCount');
     if (!list) return;
-    if (cnt) cnt.textContent = state.employees.length;
-    if (!state.employees.length) { list.innerHTML = '<div class="dict-empty">Пока нет сотрудников</div>'; return; }
+    var caStaff = state.caStaff || [];
+    if (cnt) cnt.textContent = state.employees.length + caStaff.length;
+    if (!state.employees.length && !caStaff.length) { list.innerHTML = '<div class="dict-empty">Пока нет сотрудников</div>'; return; }
+    var canCa = empCanCa();
     var canEdit = hasPerm('action.employee.edit');
     var canDel = hasPerm('action.employee.delete');
     if (!window.__empDictCollapsed) window.__empDictCollapsed = {};
@@ -742,6 +745,22 @@ function renderEmployees() {
             + '</div></div>';
     }
 
+    // сотрудник ЦА: ответственный, без банка, направления, отсутствий и нагрузки
+    function caCard(c) {
+        var n = +c.tasks || 0;
+        var meta = (c.role ? escapeHtml(c.role) + ' ' : '')
+            + '<span class="badge badge-ca" title="Сколько задач, где сотрудник указан в «Ответственных»">👤 '
+            + (n ? 'ответственный в ' + n + ' ' + empPluralTasks(n) : 'пока не назначен в задачах') + '</span>';
+        return '<div class="dict-item dict-emp-item dict-ca-item" data-ca-id="' + escapeHtml(c.id) + '">'
+            + '<span class="dict-item-dot" style="background:' + EMP_CA_COLOR + '; box-shadow:0 0 8px ' + EMP_CA_COLOR + ';"></span>'
+            + '<div class="dict-item-body"><div class="dict-item-name">🏛 ' + escName(c.name) + '</div>'
+            + '<div class="dict-item-meta">' + meta + '</div>'
+            + '</div><div class="dict-actions">'
+            + (canCa ? '<button class="dict-action-btn" data-act="edit" title="Изменить">✏️</button>' : '')
+            + (canCa ? '<button class="dict-action-btn danger" data-act="delete" title="Удалить (если не указан в задачах)">🗑</button>' : '')
+            + '</div></div>';
+    }
+
     // группировка по банкам
     var deps = (state.departments || []).slice();
     var byDep = {};
@@ -753,7 +772,7 @@ function renderEmployees() {
     });
 
     var html = '';
-    function groupBlock(key, title, color, emps) {
+    function groupBlock(key, title, color, emps, cardFn) {
         if (!emps.length) return '';
         var isCol = !!collapsed[key];
         var caret = isCol ? '▸' : '▾';
@@ -766,10 +785,11 @@ function renderEmployees() {
             + '<span class="dict-emp-groupcount">' + emps.length + '</span>'
             + '</div>'
             + '<div class="dict-emp-groupbody"' + (isCol ? ' style="display:none;"' : '') + '>';
-        emps.forEach(function(e) { h += empCard(e); });
+        emps.forEach(function(e) { h += (cardFn || empCard)(e); });
         h += '</div></div>';
         return h;
     }
+    html += groupBlock('__ca__', 'ЦА · ответственные', EMP_CA_COLOR, caStaff, caCard);
     deps.forEach(function(d) { html += groupBlock(d.id, d.name, d.color, byDep[d.id] || []); });
     html += groupBlock('__none__', 'Без банка', (window.uiC||String)('#94a3b8','#a0a0a0'), noDep);
     list.innerHTML = html || '<div class="dict-empty">Пока нет сотрудников</div>';
@@ -783,7 +803,16 @@ function renderEmployees() {
         });
     });
     // кнопки сотрудника
-    list.querySelectorAll('.dict-emp-item').forEach(function(item) {
+    list.querySelectorAll('.dict-ca-item').forEach(function(item) {
+        var cid = +item.getAttribute('data-ca-id');
+        var find = function() { return (state.caStaff || []).find(function(x) { return +x.id === cid; }); };
+        var eb = item.querySelector('[data-act="edit"]');
+        var db = item.querySelector('[data-act="delete"]');
+        item.addEventListener('click', function() { var c = find(); if (c) openCaStaffModal(c, true); });
+        if (eb) eb.addEventListener('click', function(ev) { ev.stopPropagation(); var c = find(); if (c) openCaStaffModal(c); });
+        if (db) db.addEventListener('click', function(ev) { ev.stopPropagation(); deleteCaStaff(cid); });
+    });
+    list.querySelectorAll('.dict-emp-item:not(.dict-ca-item)').forEach(function(item) {
         var id = item.getAttribute('data-id');
         var eb = item.querySelector('[data-act="edit"]');
         var db = item.querySelector('[data-act="delete"]');
@@ -4155,10 +4184,45 @@ on('addDepartmentBtn', 'click', function() { openDepartmentModal(null); });
    СОТРУДНИКИ CRUD
    ============================================================ */
 var _vacDraftEmpId = null;
+/* Сотрудники ЦА (ca_staff) ведутся тем же окном «Новый сотрудник» с отделом «🏛 ЦА»: только имя и должность.
+   В задачах как банк-участник и в нагрузке они не участвуют — их назначают «Ответственными». API — /api/tracker/responsibles. */
+var EMP_CA = '__ca__', EMP_CA_COLOR = '#8b7bd8';
+var _empCaId = null;
+function empCanCa() { return !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role)); }
+function empPluralTasks(n) { n = Math.abs(n) % 100; var a = n % 10; return (n > 10 && n < 20) ? 'задач' : a === 1 ? 'задаче' : 'задачах'; }
+function empCaMode(on) {
+    var m = $('employeeModal'); if (m) m.classList.toggle('emp-ca-mode', !!on);
+    if (m) m.classList.remove('emp-ro');   // карточка «только просмотр» включается отдельно (openCaStaffModal)
+    var rp = $('emp_role'); if (rp) rp.placeholder = 'Выберите или введите новую';
+    ['emp_color', 'emp_hired_date', 'emp_direction', 'vacList'].forEach(function(id) {
+        var el = $(id), g = el && el.closest('.form-group'); if (g) g.style.display = on ? 'none' : '';
+    });
+    var fr = $('emp_fired'), row = fr && fr.closest('.form-row'); if (row) row.style.display = on ? 'none' : '';
+    var h = $('empCaHint'); if (h) h.hidden = !on;
+}
+on('emp_department_select', 'change', function() { var s = $('emp_department_select'); empCaMode(!!s && s.value === EMP_CA); });
+function openCaStaffModal(c, readonlyCard) {
+    openEmployeeModal(null, false);
+    _empCaId = c ? +c.id : null;
+    var readonly = !!readonlyCard && !!c;
+    var t = $('employeeModalTitle');
+    if (t) t.textContent = readonly ? 'Карточка сотрудника ЦА' : (c ? 'Редактировать сотрудника ЦА' : 'Новый сотрудник ЦА');
+    var g = function(id, v) { var el = $(id); if (el) el.value = v; };
+    g('emp_name', c ? c.name : ''); g('emp_role', (c && c.role) || '');
+    var deptSel = $('emp_department_select');
+    if (deptSel) { deptSel.innerHTML = '<option value="' + EMP_CA + '">🏛 ЦА — ответственные</option>'; deptSel.value = EMP_CA; deptSel.disabled = true; }
+    empCaMode(true);
+    var n = $('emp_name'), r = $('emp_role'); if (n) n.disabled = readonly; if (r) r.disabled = readonly;
+    var m = $('employeeModal'); if (m) m.classList.toggle('emp-ro', readonly);
+    if (r && readonly) r.placeholder = '—';
+    var sb = $('saveEmployeeBtn'); if (sb) sb.style.display = readonly ? 'none' : '';
+    setTimeout(function() { if (n && !readonly) n.focus(); }, 50);
+}
 function openEmployeeModal(emp, readonlyCard) {
     emp = emp || null;
     var readonly = !!readonlyCard;
     _vacDraftEmpId = emp ? emp.id : null;
+    _empCaId = null;
     var t = $('employeeModalTitle'); if (t) t.textContent = emp ? 'Редактировать сотрудника' : 'Новый сотрудник';
     var g = function(id, v) { var el = $(id); if (el) el.value = v; };
     g('emp_id', emp ? emp.id : '');
@@ -4171,9 +4235,11 @@ function openEmployeeModal(emp, readonlyCard) {
         deptSel.innerHTML = '<option value="">— не указан —</option>'
             + (state.departments || []).map(function(d) {
                 return '<option value="' + escapeHtml(d.id) + '">' + escapeHtml(d.name) + '</option>';
-            }).join('');
+            }).join('')
+            + (!emp && empCanCa() ? '<option value="' + EMP_CA + '">🏛 ЦА — ответственные (не участвуют в задачах)</option>' : '');
         deptSel.value = (emp && emp.department_id) || '';
     }
+    empCaMode(false);
     var hiredDate = $('emp_hired_date');
     if (hiredDate) hiredDate.value = (emp && emp.hired_date) || '';
     var dirSel = $('emp_direction');
@@ -4205,7 +4271,7 @@ function openEmployeeModal(emp, readonlyCard) {
     ['emp_name','emp_role','emp_color','emp_direction','emp_department_select','emp_hired_date','emp_fired','emp_fired_date'].forEach(function(id){
         var el = $(id); if (el) el.disabled = readonly;
     });
-    var saveBtn = $('empSaveBtn');
+    var saveBtn = $('saveEmployeeBtn');
     if (saveBtn) saveBtn.style.display = readonly ? 'none' : '';
     var m = $('employeeModal'); if (m) m.classList.add('active');
     setTimeout(function() { var n = $('emp_name'); if (n && !readonly) n.focus(); }, 50);
@@ -4252,10 +4318,45 @@ on('vacAddBtn', 'click', function() {
         renderEmployees();
     }).catch(function(err) { if (err && (err.message || '').indexOf('cancelled') !== -1) return; notify('❌ ' + (err.message || 'Ошибка'), 'error'); });
 });
+function saveCaStaff(name) {
+    var role = $('emp_role') ? $('emp_role').value.trim() : '';
+    var body = _empCaId ? { action: 'rename', id: _empCaId, name: name, role: role } : { action: 'add', name: name, role: role };
+    apiJson('/api/tracker/responsibles', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    }).then(function(d) {
+        if (!d || d.ok === false) throw new Error((d && d.error) || 'Ошибка');
+        var m = $('employeeModal'); if (m) m.classList.remove('active');
+        var res = d.result || {};
+        notify('✅ Сотрудник ЦА «' + (res.name || name) + '» ' + (body.action === 'add' ? 'добавлен' : 'сохранён')
+            + (res.tasks ? ', обновлено в ' + res.tasks + ' ' + empPluralTasks(res.tasks) : ''), 'success');
+        if (window.trkResp && window.trkResp.load) window.trkResp.load(true).catch(function() {});
+        return trkRefreshAll();
+    }).catch(function(err) { if (err && (err.message || '').indexOf('cancelled') !== -1) return; notify('❌ ' + String(err.message || 'Ошибка').replace(/^HTTP \d+ — /, ''), 'error'); });
+}
+function deleteCaStaff(id) {
+    var c = (state.caStaff || []).find(function(x) { return +x.id === +id; });
+    if (!c) return;
+    var used = +c.tasks || 0;
+    if (used) {
+        // занятого не удаляем и не шлём запрос: сервер всё равно откажет (400)
+        notify('❌ «' + c.name + '» указан ответственным в ' + used + ' ' + empPluralTasks(used)
+            + ' — удалить нельзя. Объедините его с другим сотрудником в окне «👤 Ответственные» карты', 'error');
+        return;
+    }
+    if (!confirm('Удалить сотрудника ЦА «' + c.name + '»?')) return;
+    apiJson('/api/tracker/responsibles', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ action: 'delete', id: +id })
+    }).then(function(d) {
+        if (!d || d.ok === false) throw new Error((d && d.error) || 'Ошибка');
+        if (window.trkResp && window.trkResp.load) window.trkResp.load(true).catch(function() {});
+        return trkRefreshAll();
+    }).catch(function(err) { if (err && (err.message || '').indexOf('cancelled') !== -1) return; notify('❌ ' + String(err.message || 'Ошибка').replace(/^HTTP \d+ — /, ''), 'error'); });
+}
 function saveEmployee() {
     var name = $('emp_name') ? $('emp_name').value.trim() : '';
     if (!name) { notify('❌ Укажите имя', 'error'); return; }
     var deptSel = $('emp_department_select');
+    if (_empCaId || (deptSel && deptSel.value === EMP_CA)) return saveCaStaff(name);
     var fired = $('emp_fired') ? $('emp_fired').checked : false;
     var firedDate = $('emp_fired_date') ? $('emp_fired_date').value : '';
     if (fired && !firedDate) { notify('❌ Укажите дату увольнения', 'error'); return; }
