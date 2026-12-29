@@ -654,7 +654,34 @@ function api(url, body) {
     if (body) { o.method = 'POST'; o.headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': window.REESTR_CSRF || '' }; o.body = JSON.stringify(body); }
     return fetch(url, o).then(function(r) { return r.json().catch(function() { return { success: false, error: 'HTTP ' + r.status }; }); });
 }
-function msg(m, err) { if (window.trkNotify) window.trkNotify(m, err ? 'error' : 'success'); else alert(m); }
+function msg(m, err) {
+    /* окно карманов открыто: сообщение внутри окна над кнопками (всплывающее уведомление закрывало поля и кнопки окна) */
+    if (ST.ed && document.querySelector('#pkEd .pk-edbar')) { edMsg(m, err); return; }
+    toast(m, err);
+}
+function toast(m, err) { if (window.trkNotify) window.trkNotify(m, err ? 'error' : 'success'); else alert(m); }
+function edMsgHtml() {
+    var x = ST.ed && ST.ed.msg; if (!x) return '';
+    return '<div class="pk-edmsg ' + (x.err ? 'pk-err' : 'pk-ok') + '" role="' + (x.err ? 'alert' : 'status') + '"><span>' + e(x.t)
+        + '</span><button type="button" class="pk-btn mini" data-act="edmsgx" title="Закрыть">×</button></div>';
+}
+function edMsg(m, err) {
+    if (!ST.ed) return;
+    ST.ed.msg = m ? { t: String(m), err: !!err } : null;
+    clearTimeout(ST.edMsgT);
+    if (m && !err) ST.edMsgT = setTimeout(function() { edMsg(null); }, 6000);
+    var bar = document.querySelector('#pkEd .pk-edbar'); if (!bar) return;
+    var old = bar.querySelector('.pk-edmsg'); if (old) old.remove();
+    if (m) bar.insertAdjacentHTML('afterbegin', edMsgHtml());
+    edKeepAddVisible(bar);
+}
+/* Панель кнопок прилипает к низу (sticky); строка сообщения делает её выше — поле «Новый карман» не должно уйти под неё */
+function edKeepAddVisible(bar) {
+    var add = document.querySelector('#pkEd .pk-edadd'), sc = bar && bar.closest('.pk-body');
+    if (!add || !sc) return;
+    var gap = add.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + 8;
+    if (gap > 0) sc.scrollTop += gap;
+}
 function css() {
     if (document.getElementById('pkCss')) return;
     var s = document.createElement('style'); s.id = 'pkCss';
@@ -754,6 +781,17 @@ function css() {
     '.pk-edrow.pk-shared{border-color:rgba(168,85,247,.6);background:rgba(168,85,247,.10)}',
     '.pk-edrow.pk-new{border-style:dashed;border-color:rgba(38,162,105,.7)}.pk-edrow.pk-chg input[type=text]{border-color:var(--uix-f0602a, #d68910)}',
     '.pk-edrow.pk-del{opacity:.5}.pk-edrow.pk-del input[type=text]{text-decoration:line-through}',
+    /* удалённая строка: ↺ вместо 🗑 одной ширины, иначе поле имени и флажки сдвигаются на 2-3 px */
+    '.pk-edrow [data-act="eddel"],.pk-edrow [data-act="edundel"]{width:30px;min-width:30px;padding-left:0;padding-right:0;justify-content:center;text-align:center}',
+    /* уведомления (ошибки проверки ввода) поверх окна карманов (.pk-ov z 20000), но под окном подтверждения */
+    'body .tracker-notification{z-index:20100}',
+    /* пока открыт редактор, уведомление сверху по центру: снизу справа оно закрывало кнопку «Сохранить» */
+    /* окно карманов: ошибка висит до ×, поэтому слева снизу — не закрывает шапку (год, фильтр) и кнопки Сохранить/Отмена */
+    'body:has(#pkEd) .tracker-notification{top:auto!important;bottom:20px!important;left:20px!important;right:auto!important;max-width:min(420px,calc(100vw - 40px))}',
+    /* сообщения окна карманов — строкой над кнопками «Отмена/Сохранить», внутри окна при любой ширине экрана */
+    '.pk-edmsg{flex:1 1 100%;display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;border-radius:8px;font-size:13px;line-height:1.35}.pk-edmsg span{flex:1;min-width:0}',
+    '.pk-edmsg.pk-err{background:rgba(220,38,38,.16);border:1px solid rgba(220,38,38,.6);color:#fca5a5}.pk-edmsg.pk-ok{background:rgba(38,162,105,.16);border:1px solid rgba(38,162,105,.6);color:#86efac}',
+    'body.trk-theme-light .pk-edmsg.pk-err{color:#b91c1c;background:#fef2f2}body.trk-theme-light .pk-edmsg.pk-ok{color:#166534;background:#f0fdf4}',
     '.pk-edrow.pk-dup input[type=text]{border-color:var(--uix-f0625f, #e74c3c);background:var(--uix-ra-229-57-53-p08, rgba(231,76,60,.08))}',
     '.pk-hd{cursor:grab;opacity:.55;user-select:none;padding:0 2px;font-size:.9rem}.pk-hd:active{cursor:grabbing}',
     '.pk-edrow input[type=text]{flex:1;min-width:120px;padding:4px 7px;border-radius:6px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;font:inherit;font-size:.82rem;font-weight:600}',
@@ -762,7 +800,11 @@ function css() {
     '.pk-shb{font-size:.68rem;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(168,85,247,.18);color:#c084fc;white-space:nowrap}body.trk-theme-light .pk-shb{color:#7e22ce}',
     '.pk-edrow .pk-btn[disabled]{opacity:.35;cursor:not-allowed}',
     '.pk-dis{display:inline-flex;cursor:help}.pk-dis .pk-btn[disabled]{pointer-events:none}',
-    '.pk-edadd{display:flex;gap:6px;margin-top:8px}.pk-edadd input{flex:1;padding:4px 7px;border-radius:6px;border:1px dashed rgba(38,162,105,.7);background:transparent;color:inherit;font:inherit;font-size:.82rem}',
+    '.pk-dirs{display:inline-flex;gap:3px;flex:0 0 auto}.pk-edrow label.pk-dirck,.pk-edadd label.pk-dirck{display:inline-flex;align-items:center;gap:2px;padding:1px 5px;border-radius:6px;border:1px solid rgba(128,128,128,.35);font-size:.78rem;opacity:1;cursor:pointer;white-space:nowrap}',
+    '.pk-dirck.pk-d-corp.pk-on{border-color:var(--uix-c9f1a0, #3b82f6);background:rgba(59,130,246,.14)}.pk-dirck.pk-d-retail.pk-on{border-color:#d9468f;background:rgba(217,70,143,.14)}',
+    '.pk-dirck:has(input:disabled){cursor:not-allowed;opacity:.7}.pk-dirck input{margin:0 2px 0 0}',
+    '.pk-edadd-one{align-items:center;flex-wrap:wrap;margin-top:12px;padding:8px 10px;border:1px dashed rgba(38,162,105,.7);border-radius:10px}.pk-edadd-one input[type=text]{min-width:220px}',
+    '.pk-edadd{display:flex;gap:6px;margin-top:8px}.pk-edadd input[type=text]{flex:1;padding:4px 7px;border-radius:6px;border:1px dashed rgba(38,162,105,.7);background:transparent;color:inherit;font:inherit;font-size:.82rem}',
     '.pk-edbar{position:sticky;bottom:-18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:10px 0 4px;background:inherit}',
     '.pk-box .pk-edbar{background:#1d2026}body.trk-theme-light .pk-box .pk-edbar{background:#fff}',
     '.pk-edbar .pk-mute{margin-right:auto}',
@@ -826,6 +868,7 @@ function onKey(ev) {
     var t = ev.target;
     if (ST.ed && ev.key === 'Enter' && t && t.hasAttribute && t.hasAttribute('data-edadd')) {
         ev.preventDefault(); edSync(); var dr = t.getAttribute('data-edadd');
+        if (dr === 'new') { edAddNew(); return; }
         if (edAdd(dr, t.value)) edRefresh('[data-edadd="' + dr + '"]');
     }
 }
@@ -847,6 +890,7 @@ function onInput(ev) {
         if (c) { c.className = 'pk-pst ' + st.k; c.textContent = st.s; c.title = st.t; }
     });
     ['корпоративная', 'розничная'].forEach(function(dr) { var b = document.querySelector('#pkEd [data-sum="' + dr + '"]'); if (b) b.innerHTML = sumHtml(dr); });
+    edDirsApply();
     if (isPlan) { var row = t.closest('.pk-edrow'); if (row) edTip(t, row.getAttribute('data-dir'), ST.ed.cols[row.getAttribute('data-dir')][+row.getAttribute('data-i')]); }
     var n = edChanges(), dup = document.querySelector('#pkEd .pk-edrow.pk-dup'), bar = document.querySelector('#pkEd .pk-edbar');
     if (bar) { bar.querySelector('.pk-mute').textContent = dup ? '⚠ Повтор названия в одном направлении' : (n ? 'Изменений: ' + n : 'Изменений нет'); var sb = bar.querySelector('[data-act="edsave"]'); if (sb) sb.disabled = !n || !!dup; }
@@ -956,7 +1000,7 @@ function edSync() {
     var box = document.getElementById('pkEd'); if (!box || !ST.ed) return;
     box.querySelectorAll('.pk-edrow').forEach(function(r) {
         var it = ST.ed.cols[r.getAttribute('data-dir')][+r.getAttribute('data-i')]; if (!it) return;
-        var inp = r.querySelector('input[type=text]'), cb = r.querySelector('input[type=checkbox]');
+        var inp = r.querySelector('input[type=text]'), cb = r.querySelector('input[type=checkbox]:not([data-edd])');
         if (inp) it.name = inp.value; if (cb) it.is_active = cb.checked;
         var pi = r.querySelector('[data-edplan]'); if (pi) it.plan = pi.value.trim();
     });
@@ -985,8 +1029,8 @@ function edRender() {
     var RO = !ST.d.can_edit, Y = ST.year, sh = edShared();
     var h = '<div id="pkEd"><div class="pk-edhint">' + (RO ? 'Просмотр: менять справочник и планы может администратор. ' : 'Карманы и план задаются на каждый год отдельно. Порядок — перетаскиванием за ⋮⋮ или стрелками; переименование переносится в проверки ' + Y + ' года. ')
         + '<b>План</b> — сколько проверок нужно завести в карман за год, <b>факт</b> — проверки ' + Y + ' года с этим карманом (по дате начала, без отменённых). '
-        + '<span class="pk-shb">⇄ общий</span> — такой же карман есть в другом направлении.'
-        + (RO ? '' : ' Кнопка <b>⇄ ' + DMETA['корпоративная'].ic + '/' + DMETA['розничная'].ic + '</b> добавляет такой же карман в другое направление. Корзина неактивна, если карман уже указан в проверках года, — его можно только закрыть, сняв «актив.».') + '</div>';
+        + 'Флажки <b>' + DMETA['корпоративная'].ic + '</b> и <b>' + DMETA['розничная'].ic + '</b> в строке — направления кармана: отмечены оба — карман общий.'
+        + (RO ? '' : ' Отметка добавляет такой же карман в другое направление, снятие убирает его из направления. Снять флажок и удалить карман нельзя, если в этом направлении он уже указан в проверках года, — его можно только закрыть, сняв «актив.».') + '</div>';
     var pp = ST.d.prev_pockets || [];
     if (!RO && ST.d.prev_year && pp.length) {
         var left = edPrevLeft();
@@ -1010,8 +1054,7 @@ function edRender() {
             h += '<div class="' + cls + '"' + (RO ? '' : ' draggable="true"') + ' data-dir="' + e(dr) + '" data-i="' + i + '">'
                + (RO ? '' : '<span class="pk-hd" title="Перетащить">⋮⋮</span>')
                + '<input type="text" maxlength="100" value="' + e(it.name) + '" data-edname' + dis + ' placeholder="Название кармана">'
-               + (!it.del && k && sh[k] ? '<span class="pk-shb" title="Есть и в направлении «' + e(DMETA[other].t) + '»">⇄ общий</span>' : '')
-               + (!RO && !it.del && k && !sh[k] ? '<button class="pk-btn mini" data-act="edcopy" data-dir="' + e(dr) + '" data-i="' + i + '" title="Добавить такой же карман в направление «' + e(DMETA[other].t) + '»">⇄ ' + DMETA[other].ic + '</button>' : '')
+               + edDirsHtml(dr, it, RO)
                + '<span class="pk-cnt" title="Проверок ' + Y + ' года с этим карманом">' + (it.id ? 'факт ' + (it.fact || 0) : (it.prev ? 'из ' + ST.d.prev_year : 'новый')) + '</span>'
                + '<label class="pk-pl" title="План проверок в карман на ' + Y + ' год">план<input type="number" min="0" max="500" step="1" inputmode="numeric" data-edplan value="' + e(it.plan) + '" placeholder="—"' + dis + '></label>'
                + '<span class="pk-pst ' + st.k + '" data-pst title="' + e(st.t) + '">' + e(st.s) + '</span>'
@@ -1024,13 +1067,13 @@ function edRender() {
                                       : '<span class="pk-dis" title="Нельзя удалить: карман указан в проверках ' + Y + ' года (' + (it.tasks || 0) + '). Его можно только закрыть — снять «актив.»"><button class="pk-btn mini" data-act="eddel" data-dir="' + e(dr) + '" data-i="' + i + '" disabled aria-label="Удаление недоступно: карман указан в проверках">🗑</button></span>')))
                + '</div>';
         });
-        if (!RO) h += '<div class="pk-edadd"><input type="text" maxlength="100" data-edadd="' + e(dr) + '" placeholder="Новый карман (Enter — добавить)"><button class="pk-btn mini" data-act="edadd" data-dir="' + e(dr) + '">+ Добавить</button></div>';
         if (!RO) h += unkBlock(dr === 'корпоративная' ? 'corp' : 'retail', 'Нет в справочнике');
         h += '</div>';
     });
     if (!RO && !ST.dir) h += unkBlock('', 'Без направления');
+    if (!RO) h += edNewHtml();
     var n = RO ? 0 : edChanges(), dup = h.indexOf('pk-dup"') > -1;
-    h += '</div><div class="pk-edbar"><span class="pk-mute">' + (RO ? '' : (dup ? '⚠ Повтор названия в одном направлении' : (n ? 'Изменений: ' + n : 'Изменений нет'))) + '</span>'
+    h += '</div><div class="pk-edbar">' + edMsgHtml() + '<span class="pk-mute">' + (RO ? '' : (dup ? '⚠ Повтор названия в одном направлении' : (n ? 'Изменений: ' + n : 'Изменений нет'))) + '</span>'
        + (RO ? '<button class="pk-btn" data-act="edcancel">← К таблицам</button>'
              : '<button class="pk-btn" data-act="edcancel">Отмена</button><button class="pk-btn pri" data-act="edsave"' + (n && !dup ? '' : ' disabled') + '>💾 Сохранить</button>') + '</div></div>';
     return h;
@@ -1047,6 +1090,103 @@ function edAdd(dr, name) {
     if (list.some(function(x) { return !x.del && nkey(x.name) === nkey(name); })) { msg('❌ «' + name + '» уже есть в этом направлении', true); return false; }
     list.push({ id: 0, name: name, orig: '', is_active: true, orig_active: true, plan: '', orig_plan: '', fact: 0, tasks: 0, del: false });
     return true;
+}
+function edOther(dr) { return dr === 'корпоративная' ? 'розничная' : 'корпоративная'; }
+function edFind(dr, k, live) {
+    var L = ST.ed.cols[dr];
+    for (var i = 0; i < L.length; i++) if (nkey(L[i].name) === k && (!live || !L[i].del)) return i;
+    return -1;
+}
+/* Направление кармана флажками (п.59): своё направление строки + наличие такого же кармана в другом.
+   Снять нельзя, если в этом направлении у кармана есть проверки года (как и удалить корзиной). */
+function edDirState(dr, it) {
+    var k = nkey(it.name), od = edOther(dr), oi = k ? edFind(od, k, true) : -1, o = oi > -1 ? ST.ed.cols[od][oi] : null, st = {};
+    st[dr] = { on: !it.del, lock: !!it.tasks, why: it.tasks ? 'Нельзя снять: карман указан в проверках ' + ST.year + ' года (' + it.tasks + ') этого направления' : '' };
+    st[od] = { on: !!o, lock: !!(o && o.tasks), why: o && o.tasks ? 'Нельзя снять: в направлении «' + DMETA[od].t + '» карман указан в проверках ' + ST.year + ' года (' + o.tasks + ')' : '' };
+    st.na = !k || it.del;
+    return st;
+}
+function edDirsHtml(dr, it, RO) {
+    var st = edDirState(dr, it), h = '<span class="pk-dirs" title="Направления кармана">';
+    ['корпоративная', 'розничная'].forEach(function(d) {
+        var c = st[d], dis = RO || st.na || (c.on && c.lock);
+        h += '<label class="pk-dirck ' + DMETA[d].cl + (c.on ? ' pk-on' : '') + '" title="' + e(c.why || (DMETA[d].t + (c.on ? ': снять — убрать карман из направления' : ': отметить — добавить такой же карман'))) + '">'
+           + '<input type="checkbox" data-edd="' + e(d) + '"' + (c.on ? ' checked' : '') + (dis ? ' disabled' : '') + '>' + DMETA[d].ic + '</label>';
+    });
+    return h + '</span>';
+}
+function edDirsApply() {
+    // обновить флажки направлений без перерисовки (при вводе названия)
+    document.querySelectorAll('#pkEd .pk-edrow').forEach(function(r) {
+        var dr = r.getAttribute('data-dir'), it = ST.ed.cols[dr][+r.getAttribute('data-i')]; if (!it) return;
+        var st = edDirState(dr, it), RO = !ST.d.can_edit;
+        r.querySelectorAll('[data-edd]').forEach(function(cb) {
+            var c = st[cb.getAttribute('data-edd')]; cb.checked = c.on; if (cb.parentNode) cb.parentNode.classList.toggle('pk-on', c.on); cb.disabled = RO || st.na || (c.on && c.lock);
+            if (cb.parentNode) cb.parentNode.title = c.why || (DMETA[cb.getAttribute('data-edd')].t + (c.on ? ': снять — убрать карман из направления' : ': отметить — добавить такой же карман'));
+        });
+    });
+}
+function edPut(dr, name) {
+    // добавить карман в направление; удалённый до сохранения такой же — вернуть, а не создавать новый
+    var k = nkey(name), j = edFind(dr, k, false), L = ST.ed.cols[dr];
+    if (j > -1 && !L[j].del) return 0;
+    if (j > -1) { L[j].del = false; return 1; }
+    L.push({ id: 0, name: name, orig: '', is_active: true, orig_active: true, plan: '', orig_plan: '', fact: 0, tasks: 0, del: false });
+    return 1;
+}
+function edDrop(dr, i) { var L = ST.ed.cols[dr]; if (!L[i] || L[i].tasks) return false; if (!L[i].id) L.splice(i, 1); else L[i].del = true; return true; }
+function edAskBoth(name) {
+    return pkAsk('Карман в обоих направлениях?', 'Карман «<b>' + e(name) + '</b>» будет и в ' + DMETA['корпоративная'].ic + ' Корпоративном, и в ' + DMETA['розничная'].ic + ' Розничном направлении: его смогут выбирать проверки обоих направлений, план и факт считаются в каждом направлении отдельно.', 'Да, в оба', 'Отмена');
+}
+function edDirToggle(cb) {
+    var row = cb.closest('.pk-edrow'); if (!row) return;
+    edSync();
+    var dr = row.getAttribute('data-dir'), i = +row.getAttribute('data-i'), it = ST.ed.cols[dr][i], d = cb.getAttribute('data-edd'), on = cb.checked;
+    var name = String(it.name || '').trim().replace(/\s+/g, ' '), k = nkey(name);
+    if (!it || !k) { edRefresh(); return; }
+    if (d === dr) {
+        // своё направление: снять = убрать карман из этого направления (как корзина)
+        if (!on && !edDrop(dr, i)) msg('❌ Нельзя убрать «' + name + '» из направления «' + DMETA[dr].t + '»: карман указан в проверках ' + ST.year + ' года', true);
+        if (on) it.del = false;
+        edRefresh(); return;
+    }
+    if (!on) {
+        var oi = edFind(d, k, true);
+        if (oi > -1 && !edDrop(d, oi)) msg('❌ Нельзя убрать «' + name + '» из направления «' + DMETA[d].t + '»: карман указан в проверках ' + ST.year + ' года', true);
+        edRefresh(); return;
+    }
+    cb.checked = false;
+    edAskBoth(name).then(function(ok) {
+        if (ok) { edPut(d, name); if (ST.dir && ST.dir !== d) msg('✅ «' + name + '» добавлен и в направление «' + DMETA[d].t + '» (сейчас скрыто фильтром направления)'); }
+        edRefresh();
+    });
+}
+function edNewHtml() {
+    var nd = ST.ed.nd || (ST.ed.nd = ST.dir ? [ST.dir] : []), h = '<div class="pk-edadd pk-edadd-one"><input type="text" maxlength="100" data-edadd="new" placeholder="Новый карман (Enter — добавить)" value="' + e(ST.ed.nv || '') + '"><span class="pk-dirs pk-dirs-new">';
+    ['корпоративная', 'розничная'].forEach(function(d) {
+        h += '<label class="pk-dirck ' + DMETA[d].cl + (nd.indexOf(d) > -1 ? ' pk-on' : '') + '" title="Добавить в направление «' + DMETA[d].t + '»"><input type="checkbox" data-ednew="' + e(d) + '"' + (nd.indexOf(d) > -1 ? ' checked' : '') + '>' + DMETA[d].ic + ' ' + DMETA[d].t + '</label>';
+    });
+    return h + '</span><button class="pk-btn mini" data-act="edaddnew">+ Добавить</button></div>';
+}
+function edNewDirs() {
+    var nd = []; document.querySelectorAll('#pkEd [data-ednew]').forEach(function(c) { if (c.parentNode) c.parentNode.classList.toggle('pk-on', c.checked); if (c.checked) nd.push(c.getAttribute('data-ednew')); });
+    ST.ed.nd = nd; return nd;
+}
+function edAddNew() {
+    var inp = document.querySelector('#pkEd [data-edadd="new"]'), name = String(inp && inp.value || '').trim().replace(/\s+/g, ' '), nd = edNewDirs();
+    ST.ed.nv = inp ? inp.value : '';
+    edMsg(null);
+    if (!name) { if (inp) inp.focus(); return; }
+    if (!nd.length) { msg('❌ Отметьте направление нового кармана: ' + DMETA['корпоративная'].ic + ' Корпоративное и/или ' + DMETA['розничная'].ic + ' Розничное', true); return; }
+    var go = function() {
+        var add = [], had = [];
+        nd.forEach(function(d) { (edPut(d, name) ? add : had).push(DMETA[d].t); });
+        if (!add.length) { msg('❌ «' + name + '» уже есть в направлени' + (had.length > 1 ? 'ях' : 'и') + ' «' + had.join('» и «') + '»', true); edRefresh('[data-edadd="new"]'); return; }
+        if (had.length) msg('«' + name + '» уже был в «' + had.join('», «') + '» — добавлен в «' + add.join('», «') + '»');
+        else if (ST.dir && nd.some(function(d) { return d !== ST.dir; })) msg('✅ «' + name + '» добавлен; направление «' + DMETA[edOther(ST.dir)].t + '» сейчас скрыто фильтром');
+        ST.ed.nv = ''; edRefresh('[data-edadd="new"]');
+    };
+    if (nd.length > 1) edAskBoth(name).then(function(ok) { if (ok) go(); else if (inp) inp.focus(); }); else go();
 }
 function edSave() {
     edSync();
@@ -1255,7 +1395,7 @@ function resolveForm(action,source){
  (sel||apply).focus();
 }
 
-function done(r, ok) { if (r && r.success) { if (ok) msg(ok); load(); try { document.dispatchEvent(new CustomEvent('trk:pockets-changed', { detail: { year: ST.year } })); } catch (x) {} } else msg('❌ ' + ((r && r.error) || 'Ошибка'), true); }
+function done(r, ok) { if (r && r.success) { if (ok) toast(ok); load(); try { document.dispatchEvent(new CustomEvent('trk:pockets-changed', { detail: { year: ST.year } })); } catch (x) {} } else msg('❌ ' + ((r && r.error) || 'Ошибка'), true); }
 function newTask(pid) {
     var p = ST.d.pockets.filter(function(x) { return x.id === pid; })[0]; if (!p) return;
     close();
@@ -1287,7 +1427,9 @@ function onClick(ev) {
         edSync();
         var edr = t.getAttribute('data-dir'), ei = +t.getAttribute('data-i'), L = edr ? ST.ed.cols[edr] : null;
         if (a === 'edcancel') { if (edChanges() && !confirm('Отменить несохранённые изменения?')) return; ST.ed = null; render(); return; }
+        if (a === 'edmsgx') { edMsg(null); return; }
         if (a === 'edsave') { edSave(); return; }
+        if (a === 'edaddnew') { edAddNew(); return; }
         if (a === 'edup' && ei > 0) { var x = L.splice(ei, 1)[0]; L.splice(ei - 1, 0, x); }
         if (a === 'eddown' && ei < L.length - 1) { var y = L.splice(ei, 1)[0]; L.splice(ei + 1, 0, y); }
         if (a === 'eddel') { if (!L[ei].id) L.splice(ei, 1); else L[ei].del = true; }
@@ -1302,6 +1444,8 @@ function onClick(ev) {
 }
 function onChange(ev) {
     var t = ev.target;
+    if (ST.ed && t.hasAttribute && t.hasAttribute('data-edd')) { edDirToggle(t); return; }
+    if (ST.ed && t.hasAttribute && t.hasAttribute('data-ednew')) { edNewDirs(); return; }
     if (ST.ed) { if (t.type === 'checkbox') onInput({ target: (t.closest('.pk-edrow') || t).querySelector('[data-edname]') || t }); return; }
     if (t.getAttribute && t.getAttribute('data-act') === 'active') {
         var id = +t.getAttribute('data-id'), p = ST.d.pockets.filter(function(x) { return x.id === id; })[0]; if (!p) return;
