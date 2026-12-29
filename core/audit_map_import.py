@@ -1059,6 +1059,44 @@ def guess_day(v, today=None, past=False):
     return min(cands, key=lambda c: abs((c - td).days)).isoformat()
 
 
+DEADLINE_YEAR_FIX_KEY = 'migr.map_deadline_year_v1'
+
+
+def fix_deadline_year(db, today=None):
+    """Разовая правка данных: у задач карты дата без года («30 ноя») и срок той же даты, но на год позже
+    (2027-11-30 вместо 2026-11-30) — год срока угадан иначе, чем «Дата план. заверш.» в карте. Срок приводится
+    к году карты (guess_day). Не трогаем задачи с продлениями и исходным сроком. Старые значения сохраняются
+    в настройке DEADLINE_YEAR_FIX_KEY (JSON {task_id: old}); повторно не выполняется."""
+    if db.get_setting(DEADLINE_YEAR_FIX_KEY):
+        return {}
+    cols = {r['name'] for r in db.query('PRAGMA table_info(tasks)')}
+    if not {'map_plan_end', 'deadline'} <= cols:
+        return {}
+    ext = set()
+    try:
+        ext = {r['task_id'] for r in db.query('SELECT DISTINCT task_id FROM task_extensions')}
+    except Exception:
+        pass
+    fixed = {}
+    for t in db.query("SELECT * FROM tasks WHERE COALESCE(map_plan_end, '') <> '' AND COALESCE(deadline, '') <> ''"):
+        t = dict(t)
+        raw = t.get('map_plan_end')
+        if parse_day(raw) or t['id'] in ext:
+            continue
+        if str(t.get('initial_deadline') or '').strip() or str(t.get('extended_deadline') or '').strip():
+            continue
+        want = guess_day(raw, today, past=map_closed(t))
+        dl = str(t.get('deadline') or '')[:10]
+        if not want or dl == want or dl[4:] != want[4:]:
+            continue
+        if abs(int(dl[:4]) - int(want[:4])) != 1:
+            continue
+        fixed[t['id']] = dl
+        db.exec('UPDATE tasks SET deadline=? WHERE id=?', (want, t['id']))
+    db.set_setting(DEADLINE_YEAR_FIX_KEY, json.dumps({'fixed': fixed, 'at': _day(today)}, ensure_ascii=False))
+    return fixed
+
+
 def map_overdue(t, today=None):
     """Этап из карты просрочен: дат плана нет, проверка не закрыта, «Окончание этапа» прошло — нагрузки нет."""
     if has_plan(t) or map_closed(t) or (t.get('task_kind') or 'audit') == 'other' or not load_coef(t.get('map_status')):
@@ -1106,9 +1144,31 @@ def bank_coefs(t, ctx):
     if out:
         return out
     other = (t.get('task_kind') or 'audit') == 'other'
+    own = other_bank_loads(t) if other else {}
+    lc = max(0.0, _num(t.get('load_coef')) or 0.0) if other else 0.0
     for b, share in ctx['rel'].get(t['id'], {}).items():
         if share and share > 0:
-            out[b] = share * (1.0 if other else lead_coef(t, b))
+            if other:
+                # п.6: неделя «Прочее» = load_coef × коэф.; своя нагрузка банка -> коэф. = своя / общая
+                out[b] = share * ((own[b] / lc) if (b in own and lc > 0) else 1.0)
+            else:
+                out[b] = share * lead_coef(t, b)
+    return out
+
+
+def other_bank_loads(t):
+    """п.6: {bank_id: нагрузка в неделю} — своя нагрузка банков задачи «Прочее» (bank_loads_json)."""
+    v = t.get('bank_loads')
+    if not isinstance(v, dict):
+        try:
+            v = json.loads(t.get('bank_loads_json') or '{}')
+        except (TypeError, ValueError):
+            v = {}
+    out = {}
+    for k, x in (v.items() if isinstance(v, dict) else []):
+        n = _num(x)
+        if n is not None and n >= 0:
+            out[str(k)] = float(n)
     return out
 
 

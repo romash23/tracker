@@ -665,13 +665,14 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
         <label>⚖️ Нагрузка в неделю <span class="lead-req">*</span></label>
         <input type="number" id="task_load_coef" min="0" step="0.1" inputmode="decimal" placeholder="например: 1.5" autocomplete="off">
         <div class="assignees-hint">Задаётся пользователем, на этапы не делится. Для доп. задачи в проверке добавляется каждому выбранному банку проверки, для остальных — назначенным сотрудникам.</div>
+        <div class="tk-bank-loads" id="taskBankLoads" hidden></div>
     </div>
     <div class="form-group tk-audit-only" id="taskFinalDocGroup">
         <label for="task_final_doc_no">📎 Итоговый документ</label>
         <input type="text" id="task_final_doc_no" maxlength="100" placeholder="Номер документа" autocomplete="off">
     </div>
     <div class="form-row">
-        <div class="form-group"><label for="task_audit_type">🏷 Тип</label>
+        <div class="form-group" hidden aria-hidden="true"><label for="task_audit_type">🏷 Тип</label>
             <select id="task_audit_type" title="Тип задачи определяется автоматически из выбранного вида">
                 <option value="">— не указан —</option>
                 <option value="АП">АП</option>
@@ -680,7 +681,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
                 <option value="Прочее">Прочее</option>
             </select>
         </div>
-        <div class="form-group tk-audit-only"><label>🧭 Направление</label>
+        <div class="form-group"><label>🧭 Направление</label>
             <select id="task_type" hidden>
                 <option value="">— не указан —</option>
                 <option value="розничная">Розничная</option>

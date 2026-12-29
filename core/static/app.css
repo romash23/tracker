@@ -12036,3 +12036,23 @@ body .kp-table.kp-fe-on > tbody > tr > td:first-child { border-left:1px solid va
 .trk-dir-box{min-width:300px;max-width:min(440px,94vw);background:var(--trk-modal-bg,var(--trk-card-bg,#fff));color:var(--trk-text,#111);border:1px solid var(--trk-card-border,rgba(128,128,128,.4));border-radius:12px;padding:14px 16px;box-shadow:0 12px 40px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:8px}
 .trk-dir-t{font-weight:700}.trk-dir-msg{font-size:.9rem}.trk-dir-opt{display:flex;align-items:center;gap:8px;cursor:pointer;padding:2px 0}
 .trk-dir-bar{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:4px}.trk-dir-lead{justify-content:stretch}.trk-dir-lead .btn{flex:1}
+
+/* PATCH p6-other-summary: периоды и вид задачи «Прочее» в сводке */
+#taskSummaryModal .tsum-periods { display: flex; flex-direction: column; gap: 6px; }
+#taskSummaryModal .tsum-period { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 8px; background: var(--bg-secondary, rgba(127,127,127,.08)); border: 1px solid var(--border, rgba(127,127,127,.2)); }
+#taskSummaryModal .tsum-period b { font-weight: 600; flex: 1; }
+#taskSummaryModal .tsum-period-n { min-width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; background: var(--accent, #3b82f6); color: #fff; }
+#taskSummaryModal .tsum-pill--kind { font-weight: 600; }
+
+/* p6: скрытые поля карточки (поле «Тип» у «Прочее») не должны показываться из-за display у .form-group */
+#taskModal .form-group[hidden] { display: none !important; }
+
+/* PATCH p6-bank-loads: своя нагрузка банков задачи «Прочее» */
+#taskModal .tk-bank-loads[hidden] { display: none !important; }
+#taskModal .tk-bank-loads { margin-top: 8px; }
+#taskModal .tk-bl-toggle { background: none; border: 0; padding: 2px 0; color: var(--accent, #2563eb); cursor: pointer; font: inherit; font-size: 13px; }
+#taskModal .tk-bl-toggle:hover { text-decoration: underline; }
+#taskModal .tk-bl-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; margin: 6px 0 4px; }
+#taskModal .tk-bl-row { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 500; text-transform: none; letter-spacing: 0; }
+#taskModal .tk-bl-name { min-width: 42px; font-size: 13px; }
+#taskModal .tk-bl-inp { width: 80px; flex: 0 0 80px; }

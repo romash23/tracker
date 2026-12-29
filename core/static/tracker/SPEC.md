@@ -135,3 +135,10 @@ PATCH PLAN2027 в `tabs.js` не является копией Gantt heatmap API
 
 ## Карманы п.5+8
 #mapPocketsBtn (admin/superadmin) открывает trkOpenPockets поверх карты, planning opener сохранён. #pkUnknown: поштучно добавить/удалить/объединить; #pkResolve (стиль редактора справочника; одна кнопка действия: preview → всплывающее окно последствий pkAsk → resolve; ошибки тоже всплывающим окном; итоговое название при merge = название выбранного кармана справочника, можно изменить, направления по умолчанию из него) с числом задач/планов, явное имя и направления merge. task_pocket select + __manual__, task_pocket_manual; _taskPocketValue сохраняет ручное название без добавления справочника. trk:pockets-changed обновляет tracker без навигации. Bell отдельная секция trkBellPockets.
+
+
+## П.6 (28.12.2026): карточка «Прочее»
+- Просмотр (`openTaskSummary`): плашка «Прочее · подвид», ссылка на проверку-родителя у доп. задачи, секция «📅 Периоды» со списком и числом дней, нагрузка в неделю в шапке банков и у каждого банка (`_tsumBankLoad`: `bank_loads[dep]` или `load_coef`). CSS PATCH `p6-other-summary`.
+- Редактирование: поле «🏷 Тип» скрыто (`#taskModal .form-group[hidden]{display:none!important}`); направление и карман видны и не очищаются у «Прочее» (`applyTaskKindUI` прячет только `task_is_urgent`).
+- Блок `#taskBankLoads` под «Нагрузка в неделю»: кнопка «Своя нагрузка для отдельных банков», по полю на выбранный банк (`.tk-bl-inp`, type=text, inputmode=decimal, запятая = точка, строгий парс; неверное значение — ошибка, без сохранения), пустое поле = общая нагрузка (видна placeholder). CSS PATCH `p6-bank-loads`.
+- Удалена мёртвая ветка редактора баллов «Загрузка ТБ» в `kpOpenEditor` и `kpPoints`.

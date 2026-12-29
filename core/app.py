@@ -1547,6 +1547,8 @@ def create_app():
         for _col, _ddl in (('parent_task_id', "TEXT DEFAULT ''"),
                            ('other_subkind', "TEXT DEFAULT ''"),
                            ('periods_json', "TEXT DEFAULT ''"),
+                           # п.6: своя нагрузка в неделю банка-участника задачи «Прочее» {dep_id: value}
+                           ('bank_loads_json', "TEXT DEFAULT ''"),
                            # Карта проверок: КМ (XX-XXXXX), тип (АП/Другое), номер итогового документа.
                            # final_doc_name/final_doc_path — от прежней загрузки файла, больше не используются.
                            ('km', "TEXT DEFAULT ''"),
@@ -1557,6 +1559,14 @@ def create_app():
             if _col not in cols:
                 db.exec(f"ALTER TABLE tasks ADD COLUMN {_col} {_ddl}")
                 print(f'[INIT] tasks.{_col} добавлено')
+        # п.6: срок задач карты с датой без года — тот же год, что «Дата план. заверш.» (разово, старые в настройке)
+        try:
+            import audit_map_import as _amap_y
+            _fx = _amap_y.fix_deadline_year(db)
+            if _fx:
+                print(f'[INIT] срок: год исправлен у {len(_fx)} задач карты')
+        except Exception as _ey:
+            print(f'[INIT] deadline year fix: {_ey}')
         # PATCH audit_type-unified: единый список типов (АП / Доп. активность / ЦК / Прочее)
         try:
             _fixed = db.exec("UPDATE tasks SET audit_type='Прочее' WHERE audit_type='Другое'")
@@ -2493,6 +2503,7 @@ def create_app():
         for _k in range(1, len(periods)):
             if periods[_k]['start'] <= periods[_k - 1]['end']:
                 return jsonify({'success': False, 'error': 'Периоды задачи пересекаются'}), 400
+        bank_loads = {}
         if task_kind != 'other':
             other_subkind, parent_task_id, periods = '', '', []
         else:
@@ -2530,6 +2541,22 @@ def create_app():
                 return jsonify({'success': False,
                                 'error': 'Назначьте хотя бы одного сотрудника'}), 400
             load_coef = _lc
+            # п.6: по умолчанию у всех участников одна «Нагрузка в неделю»; своя — только для отмеченных банков
+            _bl_raw = body.get('bank_loads') or {}
+            bank_loads = {}
+            if isinstance(_bl_raw, dict):
+                for _bk, _bv in _bl_raw.items():
+                    _bk = str(_bk).strip()
+                    if _bk not in dep_ids or _bv in (None, ''):
+                        continue
+                    try:
+                        _bvf = float(str(_bv).replace(',', '.'))
+                    except (TypeError, ValueError):
+                        return jsonify({'success': False, 'error': 'Нагрузка банка должна быть числом'}), 400
+                    if _bvf < 0 or _bvf > 100:
+                        return jsonify({'success': False, 'error': 'Нагрузка банка — число от 0 до 100'}), 400
+                    if abs(_bvf - _lc) > 1e-9:
+                        bank_loads[_bk] = round(_bvf, 4)
             lead_department = ''
             lead_employee = ''
         else:
@@ -2673,9 +2700,10 @@ def create_app():
             # PATCH tasks-stages: валидация пересечения этапов в db.upsert_task
             return jsonify({'success': False, 'error': str(_ve)}), 400
         try:
-            db.exec('UPDATE tasks SET parent_task_id=?, other_subkind=?, periods_json=? WHERE id=?',
+            db.exec('UPDATE tasks SET parent_task_id=?, other_subkind=?, periods_json=?, bank_loads_json=? WHERE id=?',
                     (parent_task_id, other_subkind,
-                     json.dumps(periods, ensure_ascii=False) if periods else '', task_id))
+                     json.dumps(periods, ensure_ascii=False) if periods else '',
+                     json.dumps(bank_loads, ensure_ascii=False) if bank_loads else '', task_id))
         except Exception as _e:
             print(f'[task_save] subkind/periods failed: {_e}')
         try:
@@ -4885,20 +4913,6 @@ def create_app():
         if shift:
             out['shift'] = shift
         return jsonify(out)
-
-    @app.route('/api/tracker/map/realize_info', methods=['GET'])
-    @login_required
-    def api_map_realize_info():
-        """v1.17: что нужно для перевода проверки в «Реализацию»: банки проверки, поля строки проектов, текущие значения."""
-        tid = request.args.get('id', '').strip()
-        row = db.query_one('SELECT id, lead_department, map_lead_tb, map_participants, map_status, map_points_json, '
-                           'map_project_json FROM tasks WHERE id=?', (tid,)) if tid else None
-        if not row:
-            return jsonify({'success': False, 'error': 'Проверка не найдена'}), 404
-        pts, pj = _amap.points_of(row['map_points_json']), _amap.project_of(row['map_project_json'])
-        return jsonify({'success': True, 'banks': _amap.task_banks(db, tid, row), 'fields': _amap.project_fields(db),
-                        'points': pts, 'project': pj, 'need': _amap.missing_for_rating(db, tid, pts, pj, row),
-                        'needs_statuses': list(_amap.NEEDS_POINTS)})
 
     @app.route('/api/tracker/task/card', methods=['GET'])
     @login_required

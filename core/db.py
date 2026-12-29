@@ -419,6 +419,12 @@ class TrackerDB:
             t['assignees'] = asg_map.get(t['id'], [])
             t['department_ids'] = tdep_map.get(t['id'], [])
             t['department_shares'] = tdep_shares.get(t['id'], {})
+            # п.6: своя нагрузка банков задачи «Прочее» (пусто — у всех общая load_coef)
+            try:
+                _bl = json.loads(t.get('bank_loads_json') or '{}')
+                t['bank_loads'] = _bl if isinstance(_bl, dict) else {}
+            except (TypeError, ValueError):
+                t['bank_loads'] = {}
             # PATCH v1.0.19: links_json -> список {url, description}
             try:
                 _lks = json.loads(t.get('links_json') or '[]')
