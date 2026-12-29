@@ -98,6 +98,16 @@ def _txt(v):
     return re.sub(r'[ \t]+', ' ', str(v)).strip()
 
 
+_MON_ABBR_RU = ('янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек')
+
+
+def _plan_end_txt(v, noyear=False):
+    """Дата планируемого завершения: ячейка-дата, показанная без года, -> «10 янв» (год выберет guess_day)."""
+    if noyear and isinstance(v, datetime):
+        return '%d %s' % (v.day, _MON_ABBR_RU[v.month - 1])
+    return _txt(v)
+
+
 def _num(v):
     if v is None or v == '':
         return None
@@ -288,10 +298,10 @@ def read_rows(raw):
     except Exception as e:
         raise ValueError('Не удалось открыть файл как .xlsx (%s)' % type(e).__name__)
     try:
-        ws = None
+        ws, sname = None, None
         for sn in wb.sheetnames:
             if _norm(sn) == _norm(SHEET):
-                ws = wb[sn]
+                ws, sname = wb[sn], sn
                 break
         if ws is None:
             raise ValueError('В файле нет листа «%s»' % SHEET)
@@ -327,6 +337,15 @@ def read_rows(raw):
                     cmap[key] = j
                     used.add(j)
                     break
+        # Дата в формате без года («10.янв», d-mmm): Excel хранит год ввода (2026), а пользователь его не видит и
+        # не задавал — такую дату считаем «без года», год выберет guess_day (ближайшая дата), как у текста «10 янв».
+        noyear = set()
+        if 'plan_end' in cmap:
+            try:
+                import xlsx_lite
+                noyear = xlsx_lite.noyear_date_rows(io.BytesIO(raw), sname, cmap['plan_end'] + 1)
+            except Exception:
+                noyear = set()
         rows, warns = [], []
         for n, r in enumerate(it, start=hidx + 2):
             r = list(r or ())
@@ -350,7 +369,7 @@ def read_rows(raw):
                          'activity': _txt(g('activity')), 'pocket': _txt(g('pocket')),
                          'responsible': _txt(g('responsible')), 'name': name[:200],
                          'status': canon_status(_txt(g('status'))), 'lead': _txt(g('lead')),
-                         'participants': _txt(g('participants')), 'plan_end': _txt(g('plan_end')),
+                         'participants': _txt(g('participants')), 'plan_end': _plan_end_txt(g('plan_end'), n in noyear),
                          'scores': scores})
         if not rows:
             raise ValueError('На листе «%s» нет строк с проверками' % SHEET)

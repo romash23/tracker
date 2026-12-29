@@ -326,9 +326,39 @@ def _is_date_code(code):
     return bool(re.search(r'[dmyhs]', s)) and not re.fullmatch(r'[#0.,%\s;_\-()e+]*', s)
 
 
+# Встроенные форматы дат без года: 16 «d-mmm», 18–21 и 45–47 — только время
+_NOYEAR_FMT_IDS = {16, 18, 19, 20, 21, 45, 46, 47}
+
+
+def _code_has_year(code):
+    s = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', '', code or '').lower()
+    return 'y' in s or 'e' in s.replace('e+', '').replace('e-', '')
+
+
 class _ReadSheet:
     def __init__(self, wb, path):
         self._wb, self._path = wb, path
+
+    def noyear_date_rows(self, col):
+        """Номера строк, где в столбце col (1-based) дата в формате без года («d-mmm», «dd.mm»).
+        Excel хранит такие даты с годом ввода, а пользователь года не видит."""
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(self._wb._zip.read(self._path))
+        data = root.find(_q('sheetData'))
+        out, expect = set(), 1
+        for row in (data.findall(_q('row')) if data is not None else []):
+            rn = int(row.get('r') or expect)
+            expect = rn + 1
+            for i, c in enumerate(row.findall(_q('c'))):
+                ref = c.get('r')
+                cc = _col_index(ref) if ref else i + 1
+                if cc != col:
+                    continue
+                v = c.find(_q('v'))
+                if (c.get('t') or 'n') == 'n' and v is not None and v.text \
+                        and int(c.get('s') or 0) in self._wb._noyear_styles:
+                    out.add(rn)
+        return out
 
     def iter_rows(self, values_only=True):
         import xml.etree.ElementTree as ET
@@ -406,7 +436,7 @@ class _ReadBook:
                     self._strings.append(t.text or '')
                 else:   # rich text: только видимые runs, без фонетики (rPh)
                     self._strings.append(''.join(x.text or '' for r in si.findall(_q('r')) for x in r.findall(_q('t'))))
-        self._date_styles = set()
+        self._date_styles, self._noyear_styles = set(), set()
         if 'xl/styles.xml' in names:
             st = ET.fromstring(self._zip.read('xl/styles.xml'))
             custom = {}
@@ -416,8 +446,14 @@ class _ReadBook:
             xfs = st.find(_q('cellXfs'))
             for i, xf in enumerate(xfs.findall(_q('xf')) if xfs is not None else []):
                 fid = int(xf.get('numFmtId') or 0)
-                if fid in _DATE_FMT_IDS or (fid in custom and _is_date_code(custom[fid])):
+                if fid in custom and _is_date_code(custom[fid]):
                     self._date_styles.add(i)
+                    if not _code_has_year(custom[fid]):
+                        self._noyear_styles.add(i)
+                elif fid in _DATE_FMT_IDS and fid not in custom:
+                    self._date_styles.add(i)
+                    if fid in _NOYEAR_FMT_IDS:
+                        self._noyear_styles.add(i)
 
     @property
     def sheetnames(self):
@@ -431,6 +467,15 @@ class _ReadBook:
 
     def close(self):
         self._zip.close()
+
+
+def noyear_date_rows(fileobj, sheet_name, col):
+    """Строки листа sheet_name, где в столбце col (1-based) дата показана без года. Работает и при openpyxl."""
+    wb = _ReadBook(fileobj)
+    try:
+        return wb[sheet_name].noyear_date_rows(col)
+    finally:
+        wb.close()
 
 
 def load_workbook(fileobj, read_only=True, data_only=True):
