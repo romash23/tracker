@@ -4522,7 +4522,7 @@ def create_app():
         """План для окна: без служебных map_*-полей, только то, что показываем."""
         out = []
         for it in plan['items']:
-            if it['action'] == 'same':
+            if it['action'] == 'same' and not it.get('conflicts'):
                 continue
             out.append({'row': it['row'], 'name': it['name'], 'action': it['action'],
                         'match': it.get('match', ''), 'fields': sorted(it.get('fields') or {}),

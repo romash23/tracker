@@ -2504,7 +2504,7 @@ function _mapImpPlanHtml(r) {
                 var parts = [];
                 if (it.fields.length) parts.push('заполнить: ' + it.fields.map(function(f) { return MAP_FIELD_LABELS[f] || f; }).join(', '));
                 if (it.add_deps) parts.push('добавить участников: ' + it.add_deps);
-                if (!parts.length) parts.push('обновить данные карты');
+                if (!parts.length) parts.push(it.action === 'same' ? 'без изменений' : 'обновить данные карты');
                 what = '<span class="map-imp-upd">совпала (' + escapeHtml(it.match) + ')</span> '
                     + (it.kind === 'Прочее' ? 'Прочее · ' : '') + escapeHtml(parts.join('; '));
             }

@@ -529,9 +529,23 @@ def build_plan(db, rows):
                               'bank_loads_json': json.dumps(own, ensure_ascii=False, sort_keys=True) if own else ''}
         probe = dict(task or {}, **mp)
         stage = current_stage_key(probe) if kind != 'other' else None
+        stage_conflict = None
         if stage:
             raw_end = mp.get('map_plan_end')
             mp['stage_%s_end' % stage] = parse_day(raw_end) or guess_day(raw_end, past=map_closed(probe))
+            if task is not None and mp['stage_%s_end' % stage]:
+                # Дата файла не должна ломать этапы карточки: при противоречии остаётся дата трекера,
+                # строка показывается в предпросмотре как расхождение (иначе вся загрузка падает с 400).
+                from db import _validate_task_stage_candidate, TASK_STAGE_LABELS
+                ok, err = _validate_task_stage_candidate(dict(task, **mp))
+                if not ok:
+                    mp.pop('stage_%s_end' % stage)
+                    mp.pop('map_plan_end', None)
+                    cur = map_end(task)
+                    st0 = _ru_date(task.get('stage_%s_start' % stage))
+                    why = ('раньше начала этапа %s' % st0) if st0 and 'раньше начала более' in (err or '') else err
+                    stage_conflict = {'field': 'Окончание этапа «%s»' % TASK_STAGE_LABELS.get(stage, stage),
+                                      'tracker': _ru_date(cur) or '—', 'file': '%s — %s' % (raw_end, why)}
         it = {'row': r['row'], 'name': r['name'], 'map': mp, 'kind': kind,
               'subkind': fsub if kind == 'other' and fkind == 'other' else ''}
         if task is None:
@@ -544,7 +558,7 @@ def build_plan(db, rows):
             it.update(action='create', fields=fields, add_deps=sorted(set(dep_ids)))
         else:
             used.add(task['id'])
-            fill, conflicts = {}, []
+            fill, conflicts = {}, ([stage_conflict] if stage_conflict else [])
             for f, v in want.items():
                 cur = str(task.get(f) or '').strip()
                 if not v:
@@ -578,6 +592,13 @@ def build_plan(db, rows):
     return {'items': items, 'warnings': warns, 'summary': summary, 'new_banks': new_banks}
 
 
+def _ru_date(iso):
+    try:
+        return datetime.strptime(str(iso)[:10], '%Y-%m-%d').strftime('%d.%m.%Y')
+    except (TypeError, ValueError):
+        return ''
+
+
 def apply_plan(db, plan, now=None):
     """Выполняет план в одной транзакции. Возвращает {created: [ids], updated: [ids]}."""
     from db import _validate_task_stage_candidate
@@ -605,7 +626,7 @@ def apply_plan(db, plan, now=None):
                             f['lead_department'], f['audit_type'], now] + list(mp.values())
                 ok, err = _validate_task_stage_candidate(dict(zip(cols, vals)))
                 if not ok:
-                    raise ValueError(err)
+                    raise ValueError('Строка %s «%s»: %s' % (it['row'], it['name'], err))
                 tx.exec('INSERT INTO tasks (%s) VALUES (%s)' % (','.join(cols), ','.join('?' * len(cols))), vals)
                 created.append(tid)
             elif it['action'] == 'update':
@@ -618,9 +639,11 @@ def apply_plan(db, plan, now=None):
                 existing = tx.exec('SELECT * FROM tasks WHERE id=?', (tid,)).fetchone()
                 candidate = dict(existing) if existing else {}
                 candidate.update(sets)
-                ok, err = _validate_task_stage_candidate(candidate)
+                # проверяем этапы, только если строка их меняет: старые данные карточки не блокируют загрузку
+                ok, err = (_validate_task_stage_candidate(candidate) if any(k.startswith('stage_') for k in sets)
+                           else (True, None))
                 if not ok:
-                    raise ValueError(err)
+                    raise ValueError('Строка %s «%s»: %s' % (it['row'], it['name'], err))
                 tx.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets),
                         list(sets.values()) + [tid])
                 if other and ('load_coef' in sets or 'bank_loads_json' in sets) and tx.exec(

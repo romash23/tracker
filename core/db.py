@@ -95,7 +95,8 @@ def ensure_stage_end_columns(db):
         for task in db.query("SELECT * FROM tasks WHERE COALESCE(map_plan_end, '')<>''"):
             end = parse_day(task.get('map_plan_end')) or guess_day(task.get('map_plan_end'), past=map_closed(task))
             key = _legacy_map_stage_key(task)
-            if key and end and task.get('stage_%s_end' % key) is None:
+            if key and end and task.get('stage_%s_end' % key) is None \
+                    and _validate_task_stage_candidate(dict(task, **{'stage_%s_end' % key: end}))[0]:
                 db.exec('UPDATE tasks SET "stage_%s_end"=? WHERE id=? AND "stage_%s_end" IS NULL' % (key, key), (end, task['id']))
 # =========================================================================
 
