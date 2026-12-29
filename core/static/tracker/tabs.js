@@ -2439,7 +2439,7 @@ function renderBankStatsPanel(bank){
         });
         if ((orig.task_type || '') !== (p.task_type || '')) L.push('направление: ' + (orig.task_type || '—') + ' → ' + (p.task_type || '—'));
         if ((orig.pocket || '') !== (p.pocket || '')) L.push('карман: ' + (orig.pocket || '—') + ' → ' + (p.pocket || '—'));
-        if ((orig.curator || '') !== (p.curator || '')) L.push('куратор ЦА: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
+        if ((orig.curator || '') !== (p.curator || '')) L.push('ответственные: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
         return L;
     }
     function dashCollectChanges(){
@@ -4399,7 +4399,7 @@ function renderBankStatsPanel(bank){
         });
         if ((orig.task_type || '') !== (p.task_type || '')) L.push('направление: ' + (orig.task_type || '—') + ' → ' + (p.task_type || '—'));
         if ((orig.pocket || '') !== (p.pocket || '')) L.push('карман: ' + (orig.pocket || '—') + ' → ' + (p.pocket || '—'));
-        if ((orig.curator || '') !== (p.curator || '')) L.push('куратор ЦА: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
+        if ((orig.curator || '') !== (p.curator || '')) L.push('ответственные: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
         return L;
     }
     function plan2027CollectChanges(){

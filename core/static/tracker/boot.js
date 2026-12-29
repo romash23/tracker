@@ -52,7 +52,7 @@
         if (!(t.assignees || []).length) r.push('нет участников');
         if (isAudit && !(t.department_ids || []).length) r.push('нет банков-участников');
         var _cur = String(t.curator || '').trim().toLowerCase();
-        if (!_cur || _cur === 'нет' || _cur === '-' || _cur === '—' || _cur === 'не указан') r.push('не указан куратор ЦА');
+        if (!_cur || _cur === 'нет' || _cur === '-' || _cur === '—' || _cur === 'не указан') r.push('не указаны ответственные');
         if (isAudit && !String(t.pocket || '').trim()) r.push('нет кармана');
         if (isAudit && (!t.lead_department || !t.lead_employee)) r.push('нет руководителя');
         var q = (window.trkQuarterValue ? window.trkQuarterValue(t.icon) : '');

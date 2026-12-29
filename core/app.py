@@ -31,6 +31,7 @@ from auth import (PERMISSION_GROUPS, ALL_PERMISSIONS, DEFAULT_USER_PERMISSIONS,
                   login_required, permission_required, is_admin_role)
 from plugins_loader import load_plugins, HookRegistry
 import single_tab
+import responsibles
 
 
 BASE_DIR = Path(__file__).parent
@@ -705,10 +706,10 @@ def _map_inline_value(field, value):
         v = ' '.join(v.split())[:FINAL_DOC_NO_MAX]
     elif field == 'pocket':
         v = v.strip()[:200]
-    elif field == 'curator':
-        v = v.strip()[:100]
+    elif field == 'curator':   # п.4: «Ответственные» — несколько имён через «, », проверка справочника в batch
+        v = responsibles.normalize(v)
         if not v:
-            raise ValueError('Укажите куратора ЦА')
+            raise ValueError('Укажите ответственных')
     elif field == 'task_type':   # п.59: направление К/Р/КР/РК или пусто, как в карточке
         from directions import TASK_TYPES as _dir_types, norm_task_type as _dir_norm
         s = v.strip()
@@ -808,6 +809,11 @@ def map_fields_batch(db, items, raw_tx=None):
                                     % ','.join('?' * len(drs)), (pk, *drs, y)):
                     raise ValueError('«%s»: карман «%s» не найден среди открытых карманов направления «%s» на %d год'
                                      % (title, pk[:60], tt, y))
+            if 'curator' in new:   # п.4: имя вне справочника — только если уже было у задачи (⚠ из Excel)
+                try:
+                    new['curator'] = responsibles.check_save(tx, new['curator'], row.get('curator'))
+                except ValueError as _ce:
+                    raise ValueError('«%s»: %s' % (title, _ce))
             sets = {k: v for k, v in new.items() if str(row.get(k) or '') != v}
             if not sets:
                 continue
@@ -1668,6 +1674,19 @@ def create_app():
     # Одно окно браузера (core/SPEC.md): пинг вкладок этого компьютера, его ждёт run.py после старта.
     single_tab.register(app)
 
+    # п.4: справочник «Ответственные» (сотрудники ЦА + ТБ), окно «👤 Ответственные» карты, ⚠ нет в справочнике
+    def _resp_changed(u, res, changed):
+        for t, a, b in changed:
+            _audit(db, u, 'update', 'task', t['id'], {'name': t.get('name') or '', 'source': 'responsibles',
+                                                      'changes': [{'field': 'curator', 'from': a, 'to': b}]})
+        if changed:
+            try:
+                app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=u,
+                                                   reason='Справочник ответственных: %s' % res.get('action'))
+            except Exception as _e:
+                print(f'[responsibles] on_map_change: {_e}')
+    responsibles.register(app, db, login_required, current_user, _resp_changed)
+
     @app.after_request
     def _inject_ui_skin(resp):
         # Два стиля интерфейса (core/static/UI_SPEC.md, «Два стиля»). В каждую HTML-страницу, включая
@@ -2341,7 +2360,13 @@ def create_app():
                         return jsonify({'success': False, 'error': 'Карман «%s» не найден среди открытых карманов направления «%s» на %d год. Выберите из списка или добавьте его в «🗂 Карманы → 📋 Справочник и планы»' % (pocket, task_type, _py)}), 400
             except Exception as _pe:
                 print(f'[task_save] pocket check: {_pe}')
-        curator = str(body.get('curator', '')).strip()[:100]
+        # п.4: «Ответственные» — несколько имён; новые имена только из справочника (ЦА + сотрудники ТБ),
+        # имена, уже стоящие у задачи (например, из Excel с ⚠), сохраняются как есть
+        try:
+            curator = responsibles.check_save(db, body.get('curator', ''), (_old_row or {}).get('curator', ''),
+                                              required=False)
+        except ValueError as _ce:
+            return jsonify({'success': False, 'error': str(_ce)}), 400
         # Вид задачи: 'audit' (аудиторская проверка) | 'other' (другое) + коэф. нагрузки
         task_kind = str(body.get('task_kind', 'audit')).strip()
         if task_kind not in ('audit', 'other'):
@@ -3529,7 +3554,7 @@ def create_app():
             order = {s['key']: i for i, s in enumerate(t.get('stages') or [])}
         stage_keys.sort(key=lambda kv: order.get(kv[0], 99))
         cols = ['№', 'Проверка', 'Статус', 'Направление', 'Карман', 'Банк-руководитель', 'Банки-участники',
-                'Руководитель проверки', 'Куратор ЦА', 'Начало', 'Окончание', 'Раб. дней'] + \
+                'Руководитель проверки', 'Ответственные', 'Начало', 'Окончание', 'Раб. дней'] + \
                ['Этап: ' + lbl for _, lbl in stage_keys] + ['Документы', 'Срочная']
         title(ws, 'Запланированные проверки (планирование, утверждена, активна): ' + str(len(planned)), len(cols))
         header(ws, 4, cols)
@@ -4535,6 +4560,16 @@ def create_app():
         rows, warns = _amap.read_rows(raw)
         plan = _amap.build_plan(db, rows)
         plan['warnings'] = warns + plan['warnings']
+        # п.4: ответственные из файла вне справочника сохраняются с ⚠ — предупреждаем в предпросмотре
+        kn, rw = responsibles.known(db), []
+        for it in plan['items']:
+            v = (it.get('fields') or {}).get('curator') or (it.get('fill') or {}).get('curator')
+            unk = responsibles.unknown_in(db, v, kn) if v else []
+            if unk:
+                it['resp_unknown'] = unk
+                rw.append('Строка %d: %s нет в справочнике ответственных — сохранится с ⚠, разберите в «👤 Ответственные»'
+                          % (it['row'], ', '.join('«%s»' % n for n in unk)))
+        plan['warnings'] = plan['warnings'] + rw
         return plan
 
     def _amap_public(plan):
@@ -4547,7 +4582,8 @@ def create_app():
                         'match': it.get('match', ''), 'fields': sorted(it.get('fields') or {}),
                         'add_deps': len(it.get('add_deps') or []), 'conflicts': it.get('conflicts') or [],
                         'kind': _amap.KIND_LABEL.get(it.get('kind') or 'audit', ''),
-                        'subkind': _amap.OTHER_SUBKIND_LABEL.get(it.get('subkind') or '', '')})
+                        'subkind': _amap.OTHER_SUBKIND_LABEL.get(it.get('subkind') or '', ''),
+                        'resp_unknown': it.get('resp_unknown') or []})
         return out
 
     # ---- Нагрузка ТБ в реальном времени (Карта проверок): колонки банков и окно «Текущая нагрузка» ----

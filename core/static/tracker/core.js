@@ -571,6 +571,8 @@ function trkRefreshCurrentTab() {
     return p;
 }
 window.__trkRefreshAll = trkRefreshAll;
+// П.4: окно справочника ответственных (responsibles.js, вне этого IIFE) перерисовывает карту после «Добавить».
+window.kpRerender = function() { return kpRerender(); };
 function loadState() {
     return apiJson('/api/tracker/state').then(function(d) {
         if(kp && kp.ldSession) return;
@@ -1101,10 +1103,11 @@ var KP_COLS = [
           var a = String(t.audit_type || '').trim();
           return '<td class="kp-type">' + (a ? escapeHtml(a) : kpMuted()) + (t.map_activity && t.map_activity !== a ? '<div class="kp-sub">' + kpCut(t, 'activity', t.map_activity, { words: 3 }) + '</div>' : '') + '</td>';
       } },
-    { id: 'cur', label: 'Куратор ЦА',
+    { id: 'cur', label: 'Ответственные',
       vals: function(t) { return [(t.curator && t.curator !== 'нет') ? kpFlat(t.curator) : 'не указан']; },
       sort: function(t) { return (t.curator && t.curator !== 'нет') ? kpStrKey(t.curator) : [2, 0]; },
-      cell: function(t) { return '<td class="kp-cur">' + ((t.curator && t.curator !== 'нет') ? escapeHtml(String(t.curator).replace(/ (?=[А-ЯЁA-Z]\.)/g, '\u00a0')) : '<span class="kp-warn">не указан</span>') + '</td>'; } },
+      /* п.4: несколько ответственных; имя вне справочника — ⚠ (разбор в «👤 Ответственные») */
+      cell: function(t) { return '<td class="kp-cur">' + (window.trkRespCellHtml ? window.trkRespCellHtml(t.curator) : ((t.curator && t.curator !== 'нет') ? escapeHtml(t.curator) : '<span class="kp-warn">не указан</span>')) + '</td>'; } },
     /* «Статус АП» — этап из файла карты (tasks.map_status), по нему считается нагрузка ТБ; выбор — только из статусов файла */
     /* v1.17: единственный столбец статуса. Значение — «Статус АП»; цвет плашки и статус трекера (календарь, статистика)
        следуют за ним. У проверок без «Статуса АП» показывается статус трекера. */
@@ -1526,14 +1529,14 @@ function kpLdKey(e) {
 }
 /* ---- п.1 бэклога: правка ячеек карты как в Excel. «▦ Редактировать» открывает сессию: правки копятся черновиком в этом
    окне (изменённые ячейки подсвечены), в базу пишет только «✓ Сохранить» — один запрос /api/tracker/map/fields/batch,
-   всё или ничего, 409 если поле успели изменить другие. Поля: Проверка, Напр., Карман, Куратор ЦА, Комментарий, КМ, Итог. док.
+   всё или ничего, 409 если поле успели изменить другие. Поля: Проверка, Напр., Карман, Ответственные, Комментарий, КМ, Итог. док.
    Напр. — то же окно выбора, что в карточке (чекбоксы, подтверждение, лидер для КР/РК); если карман не подходит новому
    направлению, он очищается в черновике. Руководитель, участники и тип — только в карточке. Права: admin/superadmin. ---- */
 var KP_FE = {
     name: { f: 'name', kind: 'text', max: 200, req: 'Название проверки не может быть пустым' },
     dir: { f: 'task_type', kind: 'dir' },
     pocket: { f: 'pocket', kind: 'select' },
-    cur: { f: 'curator', kind: 'select', req: 'Укажите куратора ЦА' },
+    cur: { f: 'curator', kind: 'resp', req: 'Укажите ответственных (или «нет»)' },
     comment: { f: 'folder', kind: 'area', max: 2000 },
     km: { f: 'km', kind: 'text', max: 8, audit: true },
     fdoc: { f: 'final_doc_no', kind: 'text', max: 100, audit: true }
@@ -1592,7 +1595,7 @@ function kpFeOptions(t, col) {
 }
 function kpFeNorm(m, v) {
     v = String(v == null ? '' : v);
-    if (m.kind === 'select' || m.kind === 'dir') return v;
+    if (m.kind === 'select' || m.kind === 'dir' || m.kind === 'resp') return v;
     if (m.kind === 'area') return v.replace(/\r/g, '').split('\n').map(function(s) { return s.trim(); }).filter(Boolean).join('\n');
     return m.f === 'name' ? v.trim() : v.replace(/\s+/g, ' ').trim();
 }
@@ -1624,6 +1627,7 @@ function kpFeEdit(td, first) {
     var tr = td.closest('tr'), tid = tr && tr.getAttribute('data-id'), col = td.getAttribute('data-fe'), m = KP_FE[col], t = kpFeTask(tid);
     if (!t || !m) return;
     if (m.kind === 'dir') { kpFeDirEdit(td, t); return; }
+    if (m.kind === 'resp') { kpFeRespEdit(td, t); return; }
     var cur = kpFeVal(t, col), done = false, inp, ptr = false;
     if (m.kind === 'select') {
         inp = document.createElement('select');
@@ -1693,6 +1697,20 @@ function kpFeDirEdit(td, t) {
             if (!fits) { kpFeSet(t, 'pocket', ''); notify('Карман «' + pk + '» не относится к направлению «' + trkDirLabel(v) + '»: в черновике он очищен, выберите карман заново'); }
         }
         kpRerender(); kpFeFocus(kpFeCell(tid, 'dir'));
+    });
+}
+/* п.4: «Ответственные» — окно выбора нескольких сотрудников (ЦА и ТБ), значение пишется в черновик */
+function kpFeRespEdit(td, t) {
+    if (!window.trkPickResponsibles || td.classList.contains('kp-fe-editing')) return;
+    td.classList.add('kp-fe-editing');
+    var cur = kpFeVal(t, 'cur'), tid = t.id;
+    window.trkPickResponsibles(cur).then(function(v) {
+        td.classList.remove('kp-fe-editing');
+        if (!kp.fe) return;
+        if (v === null || v === undefined || v === cur) { kpFeFocus(kpFeCell(tid, 'cur') || td); return; }
+        var err = kpFeCheck(KP_FE.cur, v);
+        if (err) { kpFeErrShow('⚠ ' + err); kpFeFocus(kpFeCell(tid, 'cur') || td); return; }
+        kpFeSet(t, 'cur', v); kpRerender(); kpFeFocus(kpFeCell(tid, 'cur'));
     });
 }
 function kpFeKey(e) {
@@ -1845,7 +1863,7 @@ function kpRenderTools(isList) {
         box.innerHTML = '<button type="button" class="kp-tbtn kp-list-only" id="kpColsBtn" aria-haspopup="dialog" aria-expanded="false" title="Какие столбцы показывать и в каком порядке">☰ Колонки <span class="kp-badge" id="kpColsBadge"></span></button>'
             + '<input type="search" id="kpMapSearch" placeholder="Поиск по карте" aria-label="Поиск по карте"><select id="kpMapSort" aria-label="Сортировка карты"><option value="deadline_asc">Окончание этапа ↑</option><option value="deadline_desc">Окончание этапа ↓</option><option value="name_asc">Название А–Я</option><option value="name_desc">Название Я–А</option><option value="status">Статус</option><option value="direction_asc">Направление А–Я</option><option value="direction_desc">Направление Я–А</option><option value="pocket_asc">Карман А–Я</option><option value="pocket_desc">Карман Я–А</option></select>'
             + '<span class="kp-tsep kp-list-only" aria-hidden="true"></span>'
-            + '<button type="button" class="kp-tbtn kp-chip kp-list-only" id="kpFeEditBtn" hidden title="Редактировать ячейки как в Excel: Проверка, Карман, Куратор ЦА, Комментарий, КМ, Итог. док. Enter/F2 или двойной щелчок — правка, Tab и стрелки — переход, Esc — отмена. В базу пишет только «Сохранить»"><span class="kp-chip-ic" aria-hidden="true">▦</span> Редактировать</button>'
+            + '<button type="button" class="kp-tbtn kp-chip kp-list-only" id="kpFeEditBtn" hidden title="Редактировать ячейки как в Excel: Проверка, Карман, Ответственные, Комментарий, КМ, Итог. док. Enter/F2 или двойной щелчок — правка, Tab и стрелки — переход, Esc — отмена. В базу пишет только «Сохранить»"><span class="kp-chip-ic" aria-hidden="true">▦</span> Редактировать</button>'
             + '<button type="button" class="kp-tbtn kp-chip kp-chip-save" id="kpFeSaveBtn" hidden title="Записать все правки одним сохранением">✓ Сохранить</button><button type="button" class="kp-tbtn kp-chip kp-chip-ghost" id="kpFeCancelBtn" hidden title="Отменить все несохранённые правки">✕ Отмена</button>'
             + '<span class="kp-tsep kp-list-only" aria-hidden="true"></span>'
             + '<button type="button" class="kp-tbtn kp-chip kp-list-only" id="kpLoadBtn" aria-pressed="false" title="Показать столбцы банков с нагрузкой ТБ текущего этапа. В режиме «Редактировать» нагрузку правят прямо в ячейках"><span class="kp-chip-ic" aria-hidden="true">▥</span> Банки</button>'
@@ -2494,7 +2512,7 @@ function kpIsPvrPocket(p) {
     var t = String(p || '').replace(/\s+/g, '').toLowerCase();
     return t.indexOf('пвр') !== -1 || t.indexOf('pvr') !== -1;
 }
-var MAP_FIELD_LABELS = { task_type: 'направление', pocket: 'карман', curator: 'куратор ЦА', lead_department: 'руководитель', audit_type: 'тип',
+var MAP_FIELD_LABELS = { task_type: 'направление', pocket: 'карман', curator: 'ответственные', lead_department: 'руководитель', audit_type: 'тип',
     task_kind: 'вид задачи', other_subkind: 'подвид', load_coef: 'нагрузка в неделю', bank_loads_json: 'своя нагрузка банков' };
 function _mapImpStatus(msg, kind) {
     var el = $('mapImportStatus'); if (!el) return;
@@ -2586,6 +2604,7 @@ document.addEventListener('click', function(e) {
     var t = e.target; if (!t || !t.closest) return;
     if (t.closest('#mapExportBtn')) { kpExportXlsx(t.closest('#mapExportBtn')); return; }
     if (t.closest('#mapImportBtn')) { openMapImport(); return; }
+    if (t.closest('#mapRespBtn')) { if (window.trkOpenRespDirectory) window.trkOpenRespDirectory(); return; }
     if (t.closest('#mapImportGo')) { _mapImpApply(); return; }
 });
 document.addEventListener('change', function(e) {
@@ -2633,7 +2652,7 @@ function taskRowMin(t) {
             + escapeHtml(names.slice(0, 3).join(', ')) + (names.length > 3 ? ' +' + (names.length - 3) : '') + '</span>';
     }
     var _curOk = !!(t.curator && t.curator !== 'нет');
-    meta.push('<span class="tsk-row-cur' + (_curOk ? '' : ' tsk-row-cur--none') + '" title="Куратор ЦА: ' + escapeHtml(_curOk ? t.curator : 'не указан') + '">👤 ' + escapeHtml(_curOk ? t.curator : 'не указан') + '</span>');
+    meta.push('<span class="tsk-row-cur' + (_curOk ? '' : ' tsk-row-cur--none') + '" title="Ответственные: ' + escapeHtml(_curOk ? t.curator : 'не указаны') + '">👤 ' + escapeHtml(_curOk ? t.curator : 'не указан') + '</span>');
     if (banks) meta.push('<span class="tsk-row-banks">' + banks + '</span>');
     if (t.start_date || t.deadline) {
         meta.push('<span class="tsk-row-dates">'
@@ -2787,7 +2806,7 @@ function taskCardRowGrid(t) {
     var _pkHtml = _trkPocketBadge(t, { hideEmpty: true });
     var _curOk = !!(t.curator && t.curator !== 'нет');
     var _curTxt = _curOk ? t.curator : 'не указан';
-    var curatorHtml = '<div class="task-card-curator' + (_curOk ? '' : ' task-card-curator--none') + '" title="Куратор ЦА: ' + escapeHtml(_curTxt) + '">👤 ' + escapeHtml(_curTxt) + '</div>';
+    var curatorHtml = '<div class="task-card-curator' + (_curOk ? '' : ' task-card-curator--none') + '" title="Ответственные: ' + escapeHtml(_curTxt) + '">👤 ' + escapeHtml(_curTxt) + '</div>';
 
     var pct = progress();
     var progressHtml = '';
@@ -5286,8 +5305,8 @@ function openTaskSummary(task) {
         if (_ptk) meta += '<span class="tsum-pill" title="Проверка, к которой относится задача">🔗 ' + escapeHtml(_ptk.name) + '</span>';
     }
     meta += (task.curator && task.curator !== 'нет')
-        ? '<span class="tsum-pill" title="Куратор ЦА">👤 ' + escapeHtml(task.curator) + '</span>'
-        : '<span class="tsum-pill tsum-pill--missing" title="Куратор ЦА">👤 куратор не указан</span>';
+        ? '<span class="tsum-pill" title="Ответственные">👤 ' + escapeHtml(task.curator) + '</span>'
+        : '<span class="tsum-pill tsum-pill--missing" title="Ответственные">👤 ответственные не указаны</span>';
     $('tsumMeta').innerHTML = meta;
     function _sec(title, aside, body, cls) {
         return '<section class="tsum-sec' + (cls ? ' ' + cls : '') + '"><h4><span>' + title + '</span>' + (aside ? '<span class="tsum-sec-aside">' + aside + '</span>' : '') + '</h4>' + body + '</section>';
@@ -5404,7 +5423,7 @@ document.addEventListener('keydown', function(e) {
 /* PATCH task-history: хронология проверки (статусы, продления, изменения полей) */
 var _TH_STATUS = { planning: 'Планирование', approved: 'Утверждена', active: 'Активна', done: 'Завершена', cancelled: 'Отменена', archived: 'Завершена' };
 function _thStatus(s) { return (state.taskStatusLabels && state.taskStatusLabels[s]) || _TH_STATUS[s] || s || '—'; }
-var _TH_FIELDS = { name: 'Название', status: 'Статус', curator: 'Куратор ЦА', lead_department: 'Банк-руководитель', lead_employee: 'Руководитель (сотрудник)', task_type: 'Направление', pocket: 'Карман', task_kind: 'Вид задачи', icon: 'Завершение', start_date: 'Дата начала', deadline: 'Дедлайн', is_urgent: 'Срочность', load_coef: 'Коэффициент нагрузки', description: 'Описание', km: 'КМ', audit_type: 'Тип', final_doc_name: 'Итоговый документ (файл)', final_doc_no: 'Итоговый документ', department_ids: 'Банки', assignees: 'Участники' };
+var _TH_FIELDS = { name: 'Название', status: 'Статус', curator: 'Ответственные', lead_department: 'Банк-руководитель', lead_employee: 'Руководитель (сотрудник)', task_type: 'Направление', pocket: 'Карман', task_kind: 'Вид задачи', icon: 'Завершение', start_date: 'Дата начала', deadline: 'Дедлайн', is_urgent: 'Срочность', load_coef: 'Коэффициент нагрузки', description: 'Описание', km: 'КМ', audit_type: 'Тип', final_doc_name: 'Итоговый документ (файл)', final_doc_no: 'Итоговый документ', department_ids: 'Банки', assignees: 'Участники' };
 function _thTs(ts) {
     if (!ts) return '';
     var m = String(ts).match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
@@ -5563,7 +5582,7 @@ function saveTask() {
     var _curatorEl = $('task_curator');
     var _curator = _curatorEl ? (_curatorEl.value || '').trim() : '';
     if (!_curator) {
-        notify('❌ Укажите ответственного (куратора ЦА)', 'error');
+        notify('❌ Укажите ответственных (или «нет»)', 'error');
         if (_curatorEl) { _curatorEl.classList.add('lead-invalid'); _curatorEl.focus(); }
         return;
     }

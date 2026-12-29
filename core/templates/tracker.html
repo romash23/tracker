@@ -281,6 +281,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
             {% if current_user and current_user.role in ('admin', 'superadmin') %}
             <button class="dict-add-btn" id="mapPocketsBtn" type="button" title="Справочник и планы карманов">🗂 Карманы</button>
             <button class="dict-add-btn kp-export-btn" id="mapExportBtn" type="button" title="Скачать карту проверок в Excel: сохранённая в БД версия, без фильтров, все столбцы. Несохранённые правки в файл не попадают">📤 Экспорт в xlsx</button>
+            <button class="dict-add-btn" id="mapRespBtn" type="button" title="Справочник ответственных: сотрудники ЦА, разбор ⚠ «нет в справочнике» (Добавить / Объединить)">👤 Ответственные</button>
             <button class="dict-add-btn" id="mapImportBtn" type="button" title="Загрузить лист «Карта проверок» из banks_by_season.xlsx">📥 Загрузить из таблицы</button>
             {% endif %}
             {% if P.get('action.task.create') %}
@@ -651,14 +652,9 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
     </div>
     <div class="form-row" id="taskCuratorCompletedRow">
         <div class="form-group" id="taskCuratorGroup">
-            <label>👤 Ответственный (куратор ЦА) <span class="lead-req">*</span></label>
-            <select id="task_curator" required>
-                <option value="">— выберите куратора —</option>
-                <option value="Куратор1">Куратор1</option>
-                <option value="Куратор2">Куратор2</option>
-                <option value="Куратор3">Куратор3</option>
-                <option value="нет">нет</option>
-            </select>
+            <label for="taskRespPickQ">👤 Ответственные <span class="lead-req">*</span></label>
+            <input type="hidden" id="task_curator" value="">
+            <div id="taskRespPick" class="resp-pick" title="Сотрудники ЦА и ТБ, можно несколько. «нет» — ответственный не назначен"></div>
         </div>
         <div class="form-group"><label>✅ Админ. завершение</label>
             <input type="date" id="task_completed_at">
@@ -946,7 +942,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
 {% block scripts %}
 <script>window.REESTR_PERMS = {{ perms|tojson }}; window.TRK_ACTIVE_TAB = {{ (active_tab or 'calendar')|tojson }};</script>
 {# Трекер: static/tracker/*.js, порядок загрузки важен (патчи оборачивают функции предыдущих файлов). #}
-{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs', 'date_ru'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
+{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs', 'date_ru', 'responsibles'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
 {% endfor %}
 {% set LP = loaded_plugins or [] %}
 <script>window.REESTR_PLUGINS = {{ LP|tojson }};</script>

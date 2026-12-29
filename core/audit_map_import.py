@@ -21,6 +21,7 @@
     map_scores_json × вес этапа на дату; без карты — доля участия × коэффициент руководителя
     из существующего плана. Статусы завершения/отмены обрабатываются как на Ганте.
 """
+import responsibles as _responsibles
 import directions as _dirs
 from rating_values import normalize_project_value, project_choices, project_field, validate_project_choice
 
@@ -461,6 +462,14 @@ def map_key(name, pocket):
     return norm_name(name) + '|' + norm_name(_pocket(pocket))
 
 
+def _resp(text):
+    """п.4: «Ответственный ЦА» из файла -> «Иванов И., Петрова С.» (разделители «,» «/» «;»)."""
+    try:
+        return _responsibles.normalize(text)
+    except ValueError:
+        return ', '.join(_responsibles.real_names(text))[:_responsibles.MAX_LEN]
+
+
 def build_plan(db, rows):
     ensure_columns(db)
     tasks = db.query('SELECT * FROM tasks')
@@ -524,10 +533,10 @@ def build_plan(db, rows):
         kind = ((task.get('task_kind') or 'audit') if task else (fkind or 'audit'))
         if kind == 'other':
             want = {'task_type': _direction(r['direction']), 'pocket': _pocket(r['pocket']),
-                    'curator': r['responsible'][:100]}
+                    'curator': _resp(r['responsible'])}
         else:
             want = {'task_type': _direction(r['direction']), 'pocket': _pocket(r['pocket']),
-                    'curator': r['responsible'][:100], 'lead_department': lead_id or '', 'audit_type': audit_type}
+                    'curator': _resp(r['responsible']), 'lead_department': lead_id or '', 'audit_type': audit_type}
         mp = {'map_no': r['no'][:20], 'map_key': key, 'map_activity': r['activity'][:200],
               'map_status': r['status'][:100], 'map_lead_tb': r['lead'][:200],
               'map_participants': r['participants'][:500], 'map_plan_end': r['plan_end'][:50],
@@ -584,6 +593,8 @@ def build_plan(db, rows):
                     continue
                 if not cur or (f == 'curator' and cur == 'нет'):
                     fill[f] = v
+                elif f == 'curator' and _responsibles.same(cur, v):
+                    continue        # п.4: тот же набор ответственных («/» и «,», порядок не важны)
                 elif cur != v:
                     conflicts.append({'field': f, 'tracker': cur, 'file': v})
             if fkind and fkind != kind:

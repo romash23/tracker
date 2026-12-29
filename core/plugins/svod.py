@@ -352,7 +352,7 @@ def _server_problems(r, today):
         if r.get('deviation'):
             p.append('просрочена на ' + str(r['deviation']) + ' дн.')
         if (r.get('curator') or '').strip().lower() in _NO_CUR:
-            p.append('не указан куратор ЦА')
+            p.append('не указаны ответственные')
         if not r.get('banks'):
             p.append('нет банков')
         if not r.get('lead'):
@@ -708,7 +708,7 @@ def _xlsx(res, scope_label):
         ['Просрочено сейчас', k['overdue']]], [32, 14])
     sheet(wb.create_sheet(), 'Проверки',
           ['Проверка', 'Статус', 'Направление', 'Карман', 'Банк-руководитель', 'Банки', 'Начало', 'Дедлайн',
-           'Завершена', 'Текущий этап', 'Отклонение, дн.', 'Продлений', 'Куратор ЦА'],
+           'Завершена', 'Текущий этап', 'Отклонение, дн.', 'Продлений', 'Ответственные'],
           [[r['name'], r['status_label'], r['task_type'], r['pocket'], r['lead'], ', '.join(r['banks']), r['start'],
             r['deadline'], r['completed_at'], r['stage'], r['deviation'], r['extensions'], r['curator']]
            for r in res['tasks']], [34, 14, 14, 12, 20, 34, 11, 11, 11, 20, 12, 10, 16])
