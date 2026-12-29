@@ -30,6 +30,7 @@ from auth import (PERMISSION_GROUPS, ALL_PERMISSIONS, DEFAULT_USER_PERMISSIONS,
                   login_user, logout_user, current_user, ensure_csrf, check_csrf,
                   login_required, permission_required, is_admin_role)
 from plugins_loader import load_plugins, HookRegistry
+import single_tab
 
 
 BASE_DIR = Path(__file__).parent
@@ -1651,6 +1652,9 @@ def create_app():
                                              'обновление установится автоматически.'}), 409
         return None
 
+    # Одно окно браузера (core/SPEC.md): пинг вкладок этого компьютера, его ждёт run.py после старта.
+    single_tab.register(app)
+
     @app.after_request
     def _inject_ui_skin(resp):
         # Два стиля интерфейса (core/static/UI_SPEC.md, «Два стиля»). В каждую HTML-страницу, включая
@@ -1666,7 +1670,8 @@ def create_app():
                     tag = ('<script src="/static/ui_skin.js?v=%s"></script>'
                            '<link rel="stylesheet" href="/static/ui_skin_tokens.css?v=%s">'
                            '<link rel="stylesheet" href="/static/icons.css?v=%s">'
-                           '<script src="/static/icons.js?v=%s" defer></script>' % (v, v, v, v))
+                           '<script src="/static/icons.js?v=%s" defer></script>' % (v, v, v, v)
+                           + single_tab.script_tag(request.remote_addr, v))
                     resp.set_data(body.replace('</head>', tag + '</head>', 1))
                     _mv = _outdated_min_version()
                     if _mv:

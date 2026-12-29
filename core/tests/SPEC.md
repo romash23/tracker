@@ -84,3 +84,7 @@
 
 ## Карманы п.5+8
 test_pockets_resolve.py: disposable SQLite backup, роли, CSRF, preview conflicts, rollback/audit, delete всех годов, add directions, merge всего кармана/планы/replay. browser_pockets_resolve.py: live Flask, 1440 classic light/new dark, modal на карте, кнопки, preview/merge/delete/add, manual input, permissions, source SHA, JS/console, screenshots; noshot.
+
+## Одно окно браузера (29.12.2026)
+- `test_single_tab.py` — пинг `/api/app/tab-ping` без входа: с 127.x/::1 вкладка «жива», с сетевого адреса не учитывается, `alive` гаснет через 10 с; `tab_ping.js` только в страницах для этого компьютера; `probe()` различает свободный порт, трекер (с вкладкой и без), старую версию без `tab-alive` и чужую программу; `open_unless_tab` ждёт порт, при пинге окно не открывает.
+- `browser_single_tab.py <out> [OLD_REF]` — настоящий `run.py` в копии core и Chromium, браузер подменён командой `BROWSER`, пишущей URL в файл: первый запуск открывает одно окно; перезапуск при открытой вкладке — окна нет; повторный запуск при работающем сервере — второй сервер не стартует; вкладка закрыта — открывается одна; порт занят чужой программой — код 1. С `OLD_REF` тот же перезапуск на старом коде открывает окно (баг воспроизводится).
