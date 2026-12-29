@@ -146,6 +146,7 @@ async def main():
    # ✏️ переименование CA0 → обновление задачи
    await pg.locator('#employeesList .dict-ca-item',has_text=CA0).locator('[data-act="edit"]').click();await pg.wait_for_selector('#employeeModal.active')
    m3=await pg.evaluate(MODE);ck(T+'_edit_mode',m3['title']=='Редактировать сотрудника ЦА' and m3['sel']=='__ca__' and m3['selDisabled'] and m3['opts']==['__ca__'] and m3['hint'] and m3['save'],m3)
+   tx3=await pg.evaluate("()=>({lab:document.querySelector('#emp_name').closest('.form-group').querySelector('label').innerText.trim(),hint:document.getElementById('empCaHint').innerText.trim()})");ck(T+'_edit_fill_hints',tx3['lab'].endswith('*') and 'Достаточно имени' in tx3['hint'],tx3)
    await pg.fill('#emp_name',CA0N);await pg.locator('#saveEmployeeBtn').click()
    await pg.wait_for_function("()=>!document.getElementById('employeeModal').classList.contains('active')");msg=await notif(pg)
    ck(T+'_rename_tasks',cur('rs_t1')==CA0N and ca_row(CA0N) and not ca_row(CA0),cur('rs_t1'))
@@ -156,6 +157,7 @@ async def main():
    m4=await pg.evaluate(MODE);ck(T+'_readonly_card',m4['title']=='Карточка сотрудника ЦА' and not m4['save'] and m4['nameDisabled'] and m4['hint'],m4)
    fd=await pg.evaluate(FLD,'emp_name');fr=await pg.evaluate(FLD,'emp_role');fs=await pg.evaluate(FLD,'emp_department_select');report['measure'][T+'_ro_fld']=[fe,fd,fr,fs]
    ck(T+'_readonly_looks_disabled',fd and float(fd['op'])<=0.75 and float(fr['op'])<=0.75 and fd['cursor']!='text' and not fr['ph'].startswith('Выберите') and fs['arrow']=='none',[fd,fr,fs])
+   tx4=await pg.evaluate("()=>({lab:document.querySelector('#emp_name').closest('.form-group').querySelector('label').innerText.trim(),hint:document.getElementById('empCaHint').innerText.trim()})");ck(T+'_readonly_no_fill_hints',tx4['lab'].casefold()=='имя' and 'Достаточно имени' not in tx4['hint'] and 'руководят' in tx4['hint'],tx4)
    await shot(pg,'modal_ca_card_'+T,'#employeeModal .modal-content')
    await pg.locator('#employeeModal [data-close="employeeModal"]').click();await pg.wait_for_timeout(200)
    # 🗑: занятого нельзя, свободного можно

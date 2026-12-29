@@ -12145,6 +12145,7 @@ body:not(.trk-theme-light) .dict-item-meta .badge-ca { background: rgba(139,123,
 /* Карточка сотрудника ЦА «только просмотр»: поля выглядят неактивными */
 #employeeModal.emp-ro input:disabled, #employeeModal.emp-ro select:disabled { opacity: .62; cursor: default; box-shadow: none; }
 #employeeModal.emp-ro select:disabled { -webkit-appearance: none; appearance: none; background-image: none; }
+#employeeModal.emp-ro .emp-req, #employeeModal.emp-ro .emp-ca-fill { display: none; }   /* подсказки заполнения не нужны в карточке «только просмотр» */
 /* Справочник сотрудников: шапки групп в тёмной теме (токены --uix-* светлые) */
 body:not(.trk-theme-light) .dict-emp-grouphead { background: rgba(255,255,255,.06); }
 body:not(.trk-theme-light) .dict-emp-grouphead:hover { background: rgba(255,255,255,.11); }

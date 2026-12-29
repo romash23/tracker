@@ -481,7 +481,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
 <div class="modal" id="employeeModal"><div class="modal-content">
     <h2 id="employeeModalTitle">Новый сотрудник</h2>
     <input type="hidden" id="emp_id">
-    <div class="form-group"><label>Имя *</label><input type="text" id="emp_name" maxlength="100"></div>
+    <div class="form-group"><label>Имя <span class="emp-req">*</span></label><input type="text" id="emp_name" maxlength="100"></div>
     <div class="form-row">
         <div class="form-group"><label>Цвет</label>
             <input type="color" id="emp_color" value="#00897b" style="height:38px;padding:2px;">
@@ -495,7 +495,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
         </div>
     </div>
     <div class="form-group"><label>🏢 Отдел</label><select id="emp_department_select"><option value="">— не указан —</option></select></div>
-    <div class="emp-ca-hint" id="empCaHint" hidden>🏛 Сотрудники ЦА не участвуют в задачах и нагрузке банков — они руководят: их назначают «Ответственными» в карте и карточке задачи. Достаточно имени и должности.</div>
+    <div class="emp-ca-hint" id="empCaHint" hidden>🏛 Сотрудники ЦА не участвуют в задачах и нагрузке банков — они руководят: их назначают «Ответственными» в карте и карточке задачи.<span class="emp-ca-fill"> Достаточно имени и должности.</span></div>
     <div class="form-group"><label>📅 Дата выхода на работу</label><input type="date" id="emp_hired_date"></div>
     <div class="form-group"><label>🧭 Направление *</label><select id="emp_direction"><option value="">— выберите —</option><option value="corp">Корпоративная</option><option value="retail">Розничная</option><option value="mixed">½ Корп + ½ Розн</option></select></div>
     <div class="form-row">
