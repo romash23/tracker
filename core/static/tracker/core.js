@@ -1525,10 +1525,12 @@ function kpLdKey(e) {
 }
 /* ---- п.1 бэклога: правка ячеек карты как в Excel. «▦ Редактировать» открывает сессию: правки копятся черновиком в этом
    окне (изменённые ячейки подсвечены), в базу пишет только «✓ Сохранить» — один запрос /api/tracker/map/fields/batch,
-   всё или ничего, 409 если поле успели изменить другие. Поля: Проверка, Карман, Куратор ЦА, Комментарий, КМ, Итог. док.
-   Руководитель, участники и тип — только в карточке. Права: admin/superadmin. ---- */
+   всё или ничего, 409 если поле успели изменить другие. Поля: Проверка, Напр., Карман, Куратор ЦА, Комментарий, КМ, Итог. док.
+   Напр. — то же окно выбора, что в карточке (чекбоксы, подтверждение, лидер для КР/РК); если карман не подходит новому
+   направлению, он очищается в черновике. Руководитель, участники и тип — только в карточке. Права: admin/superadmin. ---- */
 var KP_FE = {
     name: { f: 'name', kind: 'text', max: 200, req: 'Название проверки не может быть пустым' },
+    dir: { f: 'task_type', kind: 'dir' },
     pocket: { f: 'pocket', kind: 'select' },
     cur: { f: 'curator', kind: 'select', req: 'Укажите куратора ЦА' },
     comment: { f: 'folder', kind: 'area', max: 2000 },
@@ -1577,7 +1579,7 @@ function kpFeOptions(t, col) {
     if (col === 'pocket') {
         var y = String(t.start_date || '').slice(0, 4);
         out.push(['', '— вне кармана —']);
-        (window.trkPocketsFor ? window.trkPocketsFor(t.task_type || '', /^\d{4}$/.test(y) ? y : '') : []).forEach(function(p) { out.push([p.name, p.name]); });
+        (window.trkPocketsFor ? window.trkPocketsFor(kpFeVal(t, 'dir'), /^\d{4}$/.test(y) ? y : '') : []).forEach(function(p) { out.push([p.name, p.name]); });
     } else {
         var sel = $('task_curator');
         if (sel && window.trkSyncCuratorOptions) window.trkSyncCuratorOptions(sel);
@@ -1589,7 +1591,7 @@ function kpFeOptions(t, col) {
 }
 function kpFeNorm(m, v) {
     v = String(v == null ? '' : v);
-    if (m.kind === 'select') return v;
+    if (m.kind === 'select' || m.kind === 'dir') return v;
     if (m.kind === 'area') return v.replace(/\r/g, '').split('\n').map(function(s) { return s.trim(); }).filter(Boolean).join('\n');
     return m.f === 'name' ? v.trim() : v.replace(/\s+/g, ' ').trim();
 }
@@ -1620,6 +1622,7 @@ function kpFeEdit(td, first) {
     if (!kp.fe || kp.feSaving || !td || td.querySelector('.kp-fe-inp')) return;
     var tr = td.closest('tr'), tid = tr && tr.getAttribute('data-id'), col = td.getAttribute('data-fe'), m = KP_FE[col], t = kpFeTask(tid);
     if (!t || !m) return;
+    if (m.kind === 'dir') { kpFeDirEdit(td, t); return; }
     var cur = kpFeVal(t, col), done = false, inp, ptr = false;
     if (m.kind === 'select') {
         inp = document.createElement('select');
@@ -1673,6 +1676,24 @@ function kpFeEdit(td, first) {
     inp.addEventListener('input', function() { if (inp.classList.contains('bad') && !kpFeCheck(m, value())) { inp.classList.remove('bad'); inp.removeAttribute('aria-invalid'); inp.title = ''; kpFeErrHide(); } });
     inp.addEventListener('blur', function() { setTimeout(function() { if (!done && document.activeElement !== inp && inp.isConnected) commit(0, 0); }, 0); });
 }
+function kpFeDirEdit(td, t) {
+    if (!window.trkPickDirection || td.classList.contains('kp-fe-editing')) return;
+    td.classList.add('kp-fe-editing');
+    var cur = kpFeVal(t, 'dir'), tid = t.id;
+    window.trkPickDirection(cur, td).then(function(v) {
+        td.classList.remove('kp-fe-editing');
+        if (!kp.fe) return;
+        if (v === null || v === undefined || v === cur) { kpFeFocus(kpFeCell(tid, 'dir') || td); return; }
+        kpFeSet(t, 'dir', v);
+        var pk = kpFeVal(t, 'pocket');
+        if (pk && kpFeEditable(t, 'pocket')) {
+            var y = String(t.start_date || '').slice(0, 4);
+            var fits = (window.trkPocketsFor ? window.trkPocketsFor(v, /^\d{4}$/.test(y) ? y : '') : []).some(function(p) { return p.name === pk; });
+            if (!fits) { kpFeSet(t, 'pocket', ''); notify('Карман «' + pk + '» не относится к направлению «' + trkDirLabel(v) + '»: в черновике он очищен, выберите карман заново'); }
+        }
+        kpRerender(); kpFeFocus(kpFeCell(tid, 'dir'));
+    });
+}
 function kpFeKey(e) {
     var td = e.target.closest && e.target.closest('td[data-fe]');
     if (!td || e.target !== td || !kp.fe || kp.feSaving) return;
@@ -1683,10 +1704,11 @@ function kpFeKey(e) {
     var col = td.getAttribute('data-fe'), m = KP_FE[col], t = kpFeTask(td.closest('tr').getAttribute('data-id'));
     if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault(); if (!t) return;
+        if (m.kind === 'dir') { kpFeEdit(td); return; }   // пустое направление — через окно с подтверждением
         if (m.req) { notify('⚠ ' + m.req, 'error'); return; }
         kpFeSet(t, col, ''); kpRerender(); kpFeFocus(kpFeCell(t.id, col)); return;
     }
-    if (m.kind !== 'select' && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); kpFeEdit(td, e.key); }
+    if ((m.kind === 'text' || m.kind === 'area') && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); kpFeEdit(td, e.key); }
 }
 function kpFeBegin() {
     if (!kpEdCan() || kp.fe) return;

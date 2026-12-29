@@ -184,3 +184,142 @@ def test_open_waits_for_listen():
                                     wait=0.1, listen_timeout=0.6, log=lambda *_: None)
     th.join(2)
     assert calls == []
+
+
+# --- Окно браузера на передний план, focus и build в ответе пинга ---
+
+def test_ping_keeps_title_and_returns_build(app):
+    c = app.test_client()
+    d = c.get(single_tab.PING_PATH + '?t=' + 'Трекер задач').get_json()
+    st = app.config['TAB_PING_STATE']
+    assert st['title'] == 'Трекер задач'
+    assert d['build'] == st['build'] and len(d['build']) == 12
+    assert d['focus'] is False
+    assert c.get(single_tab.ALIVE_PATH).get_json()['title'] == 'Трекер задач'
+
+
+def test_network_ping_does_not_set_title(app):
+    c = app.test_client()
+    c.get(single_tab.PING_PATH + '?t=Чужая', environ_base=NET)
+    assert app.config['TAB_PING_STATE']['title'] == ''
+
+
+def test_focus_request_only_from_this_computer(app):
+    c = app.test_client()
+    c.get(single_tab.ALIVE_PATH + '?focus=1', environ_base=NET)
+    assert c.get(single_tab.PING_PATH).get_json()['focus'] is False
+    c.get(single_tab.ALIVE_PATH + '?focus=1')
+    assert c.get(single_tab.PING_PATH).get_json()['focus'] is True
+
+
+def test_focus_expires(app, monkeypatch):
+    c = app.test_client()
+    single_tab.request_focus(app.config['TAB_PING_STATE'])
+    real = time.monotonic
+    monkeypatch.setattr(single_tab.time, 'monotonic', lambda: real() + single_tab.FOCUS_WINDOW + 1)
+    assert c.get(single_tab.PING_PATH).get_json()['focus'] is False
+
+
+def test_script_tag_carries_build(app):
+    html = app.test_client().get('/login').get_data(as_text=True)
+    b = app.config['TAB_PING_STATE']['build']
+    assert ('src="/static/tab_ping.js?v=%s" data-build="%s"' % (b, b)) in html
+
+
+def test_build_changes_with_ui_files(tmp_path):
+    (tmp_path / 'static').mkdir()
+    f = tmp_path / 'static' / 'a.js'
+    f.write_text('1')
+    b1 = single_tab.compute_build(tmp_path)
+    assert single_tab.compute_build(tmp_path) == b1
+    (tmp_path / 'db.sqlite').write_text('x')          # вне static/templates/plugins — не влияет
+    assert single_tab.compute_build(tmp_path) == b1
+    os.utime(f, ns=(f.stat().st_atime_ns, f.stat().st_mtime_ns + 10 ** 9))
+    assert single_tab.compute_build(tmp_path) == b1   # тот же файл с новым mtime (копия, checkout) — не обновление
+    f.write_text('2')
+    assert single_tab.compute_build(tmp_path) != b1   # git pull поменял содержимое
+
+
+WINS = [(1, 'Проводник', 'explorer.exe'), (2, 'Почта - Google Chrome', 'chrome.exe'),
+        (3, 'Трекер задач и ещё 2 страницы - Личный: Microsoft Edge', 'msedge.exe'),
+        (4, 'Трекер задач - Visual Studio Code', 'Code.exe')]
+
+
+@pytest.mark.parametrize('wins,title,exp', [
+    (WINS, 'Трекер задач', (3, True)),
+    (WINS, 'Карта проверок', (2, False)),        # вкладка не активна — верхнее окно браузера
+    (WINS, '', (2, False)),
+    (WINS[:1] + WINS[3:], 'Трекер задач', (None, False)),   # VS Code с похожим заголовком — не браузер
+])
+def test_pick_window(wins, title, exp):
+    assert single_tab.pick_window(wins, title) == exp
+
+
+class FakeWin:
+    def __init__(self, wins, ok=True):
+        self.wins, self.ok, self.calls = wins, ok, []
+
+    def windows(self):
+        return self.wins
+
+    def foreground(self, h):
+        self.calls.append(('fg', h))
+        return self.ok
+
+    def flash(self, h):
+        self.calls.append(('flash', h))
+
+
+@pytest.mark.parametrize('wins,ok,title,res,calls', [
+    (WINS, True, 'Трекер задач', 'tab', [('fg', 3)]),
+    (WINS, True, 'Другое', 'browser', [('fg', 2)]),
+    (WINS, False, 'Трекер задач', 'denied', [('fg', 3), ('flash', 3)]),
+    (WINS[:1], True, 'Трекер задач', 'none', []),
+])
+def test_raise_browser(wins, ok, title, res, calls):
+    api = FakeWin(wins, ok)
+    assert single_tab.raise_browser(title, api) == res
+    assert api.calls == calls
+
+
+def test_raise_browser_never_raises():
+    class Broken:
+        def windows(self):
+            raise OSError('access denied')
+    assert single_tab.raise_browser('x', Broken()) == 'unsupported'
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='проверка не-Windows ветки')
+def test_raise_browser_unsupported_off_windows():
+    assert single_tab.raise_browser('Трекер задач') == 'unsupported'
+
+
+def test_bring_forward_sets_focus_and_logs():
+    state, logs = {'seen': 1.0, 'title': 'Трекер задач', 'focus_until': 0.0}, []
+    res = single_tab.bring_forward(state, logs.append, FakeWin(WINS))
+    assert res == 'tab' and state['focus_until'] > time.monotonic()
+    assert logs and 'уже открыта' in logs[0]
+
+
+def test_open_unless_tab_calls_on_seen():
+    s = _listener()
+    calls, seen = [], []
+    try:
+        th = single_tab.open_unless_tab({'seen': 1.0}, '127.0.0.1', s.getsockname()[1], 'http://x/', calls.append,
+                                        wait=0.3, listen_timeout=2, log=lambda *_: None,
+                                        on_seen=lambda: seen.append(1))
+        th.join(3)
+    finally:
+        s.close()
+    assert calls == [] and seen == [1]
+
+
+def test_focus_running(app):
+    srv = _serve_flask(app)
+    port = srv.server_port
+    try:
+        app.test_client().get(single_tab.PING_PATH + '?t=Трекер задач')
+        assert single_tab.focus_running('127.0.0.1', port) == 'Трекер задач'
+        assert app.config['TAB_PING_STATE']['focus_until'] > time.monotonic()
+    finally:
+        srv.shutdown()

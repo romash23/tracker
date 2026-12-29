@@ -32,6 +32,12 @@ def _load_config():
         sys.exit(1)
 
 
+class _NoRaise:
+    """open_browser: false — окно браузера не трогаем, только сообщение в консоли."""
+    def windows(self):
+        return []
+
+
 def main():
     cfg = _load_config()
     host = cfg.get('host', '0.0.0.0')
@@ -48,7 +54,9 @@ def main():
     if kind != 'free':
         print(f'[i] Трекер уже запущен: {url}')
         if alive:
-            print('    Вкладка трекера уже открыта в браузере, переключитесь на неё.')
+            # Вкладка открыта: новую не открываем, а поднимаем окно браузера (core/SPEC.md).
+            single_tab.show_tab(single_tab.focus_running(host, port) if want_browser else '',
+                                indent='    ', api=None if want_browser else _NoRaise())
         elif want_browser:
             print('    Открываю вкладку в браузере.')
             webbrowser.open(url)
@@ -74,7 +82,9 @@ def main():
 
     if want_browser:
         # Вкладка от прошлого запуска переподключается за ~1 с; браузер открывается, только если её нет.
-        single_tab.open_unless_tab(app.config['TAB_PING_STATE'], host, port, url, webbrowser.open)
+        state = app.config['TAB_PING_STATE']
+        single_tab.open_unless_tab(state, host, port, url, webbrowser.open,
+                                   on_seen=lambda: single_tab.bring_forward(state))
 
     app.run(host=host, port=port, debug=debug, threaded=True, use_reloader=False)
 

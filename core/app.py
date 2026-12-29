@@ -678,7 +678,7 @@ def _task_diff(old, new):
 
 # П.1 бэклога: правка ячеек «Карты проверок» как в Excel (черновик в браузере, одно сохранение).
 # Руководитель, участники и тип меняются только в карточке: от них зависят нагрузка и вид задачи.
-MAP_INLINE_FIELDS = ('name', 'folder', 'km', 'final_doc_no', 'pocket', 'curator')
+MAP_INLINE_FIELDS = ('name', 'folder', 'km', 'final_doc_no', 'pocket', 'curator', 'task_type')
 
 
 class MapFieldsConflict(Exception):
@@ -709,6 +709,12 @@ def _map_inline_value(field, value):
         v = v.strip()[:100]
         if not v:
             raise ValueError('Укажите куратора ЦА')
+    elif field == 'task_type':   # п.59: направление К/Р/КР/РК или пусто, как в карточке
+        from directions import TASK_TYPES as _dir_types, norm_task_type as _dir_norm
+        s = v.strip()
+        v = s if s in _dir_types else _dir_norm(s)
+        if s and not v:
+            raise ValueError('Неизвестное направление «%s»' % s[:40])
     return v
 
 
@@ -781,20 +787,27 @@ def map_fields_batch(db, items, raw_tx=None):
                 raise ValueError('«%s»: КМ и итоговый документ есть только у аудиторских проверок' % title)
             if 'folder' in new:
                 new['folder'] = _folder_dated(row.get('folder'), new['folder'])
-            pk = new.get('pocket')
-            if pk is not None and pk != str(row.get('pocket') or '').strip():
-                if row.get('task_kind') == 'other' and row.get('other_subkind') == 'audit_extra':
-                    raise ValueError('«%s»: карман доп. активности берётся из родительской проверки' % title)
-                if pk:
-                    tt = row.get('task_type') or ''
-                    if not tt:
-                        raise ValueError('«%s»: сначала укажите направление в карточке, затем карман' % title)
-                    y = str(row.get('start_date') or '')[:4]
-                    y = int(y) if y.isdigit() else datetime.now().year
-                    if not tx.query_one('SELECT id FROM pockets WHERE name=? AND direction=? AND is_active=1 AND year=?',
-                                        (pk, tt, y)):
-                        raise ValueError('«%s»: карман «%s» не найден среди открытых карманов направления «%s» на %d год'
-                                         % (title, pk[:60], tt, y))
+            # Карман — из справочника направления задачи (КР/РК — оба направления, как в карточке). Проверяется,
+            # если меняется карман или направление (тогда — оставшийся карман для нового направления).
+            old_pk, old_tt = str(row.get('pocket') or '').strip(), row.get('task_type') or ''
+            pk = new['pocket'] if 'pocket' in new else old_pk
+            tt = new['task_type'] if 'task_type' in new else old_tt
+            pk_changed = 'pocket' in new and new['pocket'] != old_pk
+            tt_changed = 'task_type' in new and new['task_type'] != old_tt
+            extra = row.get('task_kind') == 'other' and row.get('other_subkind') == 'audit_extra'
+            if pk_changed and extra:
+                raise ValueError('«%s»: карман доп. активности берётся из родительской проверки' % title)
+            if pk and (pk_changed or (tt_changed and not extra)):
+                if not tt:
+                    raise ValueError('«%s»: сначала укажите направление, затем карман' % title)
+                from directions import dirs_of as _dir_of
+                drs = _dir_of(tt)
+                y = str(row.get('start_date') or '')[:4]
+                y = int(y) if y.isdigit() else datetime.now().year
+                if not tx.query_one('SELECT id FROM pockets WHERE name=? AND direction IN (%s) AND is_active=1 AND year=?'
+                                    % ','.join('?' * len(drs)), (pk, *drs, y)):
+                    raise ValueError('«%s»: карман «%s» не найден среди открытых карманов направления «%s» на %d год'
+                                     % (title, pk[:60], tt, y))
             sets = {k: v for k, v in new.items() if str(row.get(k) or '') != v}
             if not sets:
                 continue
@@ -1671,7 +1684,8 @@ def create_app():
                            '<link rel="stylesheet" href="/static/ui_skin_tokens.css?v=%s">'
                            '<link rel="stylesheet" href="/static/icons.css?v=%s">'
                            '<script src="/static/icons.js?v=%s" defer></script>' % (v, v, v, v)
-                           + single_tab.script_tag(request.remote_addr, v))
+                           + single_tab.script_tag(request.remote_addr, v,
+                                                    app.config['TAB_PING_STATE'].get('build', '')))
                     resp.set_data(body.replace('</head>', tag + '</head>', 1))
                     _mv = _outdated_min_version()
                     if _mv:

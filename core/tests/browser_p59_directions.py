@@ -58,10 +58,12 @@ async def main():
     pg=await b.new_page(viewport={'width':1440,'height':900})
     pg.on('pageerror',lambda e:report['errors'].append(str(e)))
     pg.on('console',lambda m:m.type=='error' and report['console_errors'].append(m.text))
+    skin,th=theme.split('_')   # ключи как в ui_skin.js / core.js: reestr_ui_skin, reestr_tracker_theme
+    await pg.add_init_script("try{localStorage.setItem('reestr_ui_skin',%s);localStorage.setItem('reestr_tracker_theme',%s)}catch(e){}"%(json.dumps(skin),json.dumps(th)))
     await pg.goto(BASE+'/__test_login?u=p15_ad')
-    if theme=='new_dark':
-     await pg.add_init_script("try{localStorage.setItem('trk-skin','new');localStorage.setItem('trk-theme','dark');localStorage.setItem('theme','dark')}catch(e){}")
     await pg.goto(BASE+'/?open_task='+TID);await pg.wait_for_selector('#task_type_btn',state='visible',timeout=20000);await ready(pg)
+    cur=await pg.evaluate("()=>({light:document.body.classList.contains('light-theme')||document.documentElement.dataset.theme==='light'||document.body.classList.contains('trk-theme-light'),bg:getComputedStyle(document.body).backgroundColor,cls:document.body.className})")
+    ck(theme+'_theme_applied',(th=='light')==bool(cur['light']) or (th=='dark' and not cur['light']),cur)
     ck(theme+'_btn_label',(await pg.locator('#task_type_btn').inner_text()).strip()=='Корпоративное')
     await pg.click('#task_type_btn');await pg.wait_for_selector('.trk-dir-ov')
     await pg.check('.trk-dir-ov input[data-d="розничная"]')

@@ -4,6 +4,8 @@
 переменной BROWSER, которая пишет URL в файл: так видно, открывал ли run.py окно.
 Сценарии:
   fresh      — первый запуск без вкладки: окно открывается один раз;
+  update     — перезапуск с изменёнными файлами интерфейса: окно не открывается, во вкладке плашка
+               «Трекер обновлён», кнопка «Обновить» перезагружает страницу; неактивная вкладка получает 🔔;
   restart    — вкладка открыта, сервер перезапущен: окно НЕ открывается, вкладка пингует новый сервер;
   second     — сервер работает, вкладка открыта, run.py ещё раз: второй сервер не стартует, окна нет;
   no_tab     — сервер работает, вкладка закрыта: run.py ещё раз открывает окно и выходит;
@@ -151,7 +153,12 @@ def main():
             worker: window.__trkTabPing instanceof Worker,
             tags: document.querySelectorAll('script[src^="/static/tab_ping.js"]').length})""")
         page.screenshot(path=str(OUT / 'tab_login.png'))
-        record('tab_open', info['worker'] and info['tags'] == 1 and alive(port) is True,
+        page.wait_for_timeout(3500)
+        info.update(page.evaluate("""() => ({build: document.querySelector('script[src^="/static/tab_ping.js"]')
+                .getAttribute('data-build'), reply: window.__trkTabPingLast || null,
+            banner: !!document.getElementById('trkTabUpdated')})"""))
+        record('tab_open', info['worker'] and info['tags'] == 1 and alive(port) is True and not info['banner']
+               and info['reply'] and info['reply'].get('build') == info['build'] and len(info['build']) == 12,
                page=info, alive=alive(port), errors=list(errors))
 
         # restart: вкладка открыта, сервер перезапущен
@@ -165,8 +172,11 @@ def main():
             if t_alive is None and alive(port):
                 t_alive = time.monotonic() - t_listen
             time.sleep(0.05)
+        after = page.evaluate("""() => ({att: window.__trkTabAttention || 0,
+            banner: !!document.getElementById('trkTabUpdated'), title: document.title})""")
         record('restart', len(opened()) == before and t_alive is not None
-               and 'уже открыта' in log_text('restart'),
+               and 'уже открыта' in log_text('restart') and after['att'] >= 1 and not after['banner']
+               and not after['title'].startswith('\U0001F514'), page_after=after,
                new_opens=opened()[before:], ping_after_listen_s=t_alive and round(t_alive, 2),
                console_line=[l for l in log_text('restart').splitlines() if 'Вкладка' in l])
 
@@ -178,6 +188,54 @@ def main():
                and 'уже запущен' in p.stdout and 'уже открыта' in p.stdout,
                rc=p.returncode, seconds=round(time.monotonic() - t0, 2), first_server_alive=srv.poll() is None,
                stdout=p.stdout.strip().splitlines())
+
+        # second: вкладка получила focus (повторный запуск попросил её показаться)
+        att2, t0 = after['att'], time.monotonic()
+        while att2 <= after['att'] and time.monotonic() - t0 < 6:   # ответ с focus приходит со следующим пингом (≤3 с)
+            page.wait_for_timeout(200)
+            att2 = page.evaluate('window.__trkTabAttention || 0')
+        record('second_focus', att2 > after['att'], attention_before=after['att'], attention_after=att2,
+               waited_s=round(time.monotonic() - t0, 2), last_reply=page.evaluate('window.__trkTabPingLast || null'))
+
+        # update: файлы интерфейса изменились (git pull), сервер перезапущен
+        hidden = ctx.new_page()
+        hidden.add_init_script("Object.defineProperty(Document.prototype, 'hidden', "
+                               "{get: function () { return true; }, configurable: true})")
+        hidden.goto(url, wait_until='domcontentloaded')
+        hidden.wait_for_timeout(1500)
+        title0 = hidden.title()
+        before = len(opened())
+        stop(srv)
+        css = core / 'static' / 'app.css'
+        css.write_text(css.read_text(encoding='utf-8') + '\n/* update test */\n', encoding='utf-8')
+        time.sleep(2.0)
+        srv = start(core, 'update')
+        wait_listen(port)
+        try:
+            page.wait_for_selector('#trkTabUpdated', timeout=10000)
+        except Exception:
+            pass
+        time.sleep(1.0)
+        ban = page.evaluate("""() => { const b = document.getElementById('trkTabUpdated');
+            if (!b) return null; const r = b.getBoundingClientRect();
+            return {text: b.innerText, x: r.x, y: r.y, w: r.width, h: r.height, vw: innerWidth,
+                    btn: [...b.querySelectorAll('button')].map(x => x.textContent)}; }""")
+        page.screenshot(path=str(OUT / 'update_banner.png'))
+        htitle = hidden.title()
+        record('update_banner', ban is not None and 'Трекер обновлён' in ban['text'] and 'Обновить' in ban['btn']
+               and ban['x'] >= 0 and ban['x'] + ban['w'] <= ban['vw'] and len(opened()) == before,
+               banner=ban, new_opens=opened()[before:])
+        record('update_hidden_bell', htitle.startswith('\U0001F514') and htitle.endswith(title0),
+               title_before=title0, title_after=htitle)
+        page.click('#trkTabUpdated button:has-text("Обновить")')
+        page.wait_for_load_state('domcontentloaded')
+        page.wait_for_timeout(4000)
+        rel = page.evaluate("""() => ({banner: !!document.getElementById('trkTabUpdated'),
+            build: document.querySelector('script[src^="/static/tab_ping.js"]').getAttribute('data-build'),
+            reply: (window.__trkTabPingLast || {}).build})""")
+        record('update_reload', not rel['banner'] and rel['build'] == rel['reply'] and rel['build'] != info['build'],
+               after_reload=rel, old_build=info['build'])
+        hidden.close()
 
         # no_tab: вкладку закрыли, сервер работает
         page.close()
