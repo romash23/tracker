@@ -2471,7 +2471,8 @@ function kpIsPvrPocket(p) {
     var t = String(p || '').replace(/\s+/g, '').toLowerCase();
     return t.indexOf('пвр') !== -1 || t.indexOf('pvr') !== -1;
 }
-var MAP_FIELD_LABELS = { task_type: 'направление', pocket: 'карман', curator: 'куратор ЦА', lead_department: 'руководитель', audit_type: 'тип' };
+var MAP_FIELD_LABELS = { task_type: 'направление', pocket: 'карман', curator: 'куратор ЦА', lead_department: 'руководитель', audit_type: 'тип',
+    task_kind: 'вид задачи', other_subkind: 'подвид', load_coef: 'нагрузка в неделю', bank_loads_json: 'своя нагрузка банков' };
 function _mapImpStatus(msg, kind) {
     var el = $('mapImportStatus'); if (!el) return;
     el.textContent = msg || ''; el.className = 'map-imp-status' + (kind ? ' ' + kind : '');
@@ -2497,13 +2498,15 @@ function _mapImpPlanHtml(r) {
         h += '<table class="map-imp-tbl"><thead><tr><th>Стр.</th><th>Проверка</th><th>Что произойдёт</th></tr></thead><tbody>';
         items.forEach(function(it) {
             var what;
-            if (it.action === 'create') what = '<span class="map-imp-new">новая</span>';
+            if (it.action === 'create') what = '<span class="map-imp-new">новая</span>'
+                + (it.kind === 'Прочее' ? ' · Прочее' + (it.subkind ? ' (' + escapeHtml(it.subkind) + ')' : '') : '');
             else {
                 var parts = [];
                 if (it.fields.length) parts.push('заполнить: ' + it.fields.map(function(f) { return MAP_FIELD_LABELS[f] || f; }).join(', '));
                 if (it.add_deps) parts.push('добавить участников: ' + it.add_deps);
                 if (!parts.length) parts.push('обновить данные карты');
-                what = '<span class="map-imp-upd">совпала (' + escapeHtml(it.match) + ')</span> ' + escapeHtml(parts.join('; '));
+                what = '<span class="map-imp-upd">совпала (' + escapeHtml(it.match) + ')</span> '
+                    + (it.kind === 'Прочее' ? 'Прочее · ' : '') + escapeHtml(parts.join('; '));
             }
             (it.conflicts || []).forEach(function(c) {
                 what += '<div class="map-imp-conf">' + escapeHtml(MAP_FIELD_LABELS[c.field] || c.field) + ': в трекере «' + escapeHtml(c.tracker) + '», в файле «' + escapeHtml(c.file) + '», остаётся как в трекере</div>';

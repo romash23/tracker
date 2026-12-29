@@ -4520,7 +4520,9 @@ def create_app():
                 continue
             out.append({'row': it['row'], 'name': it['name'], 'action': it['action'],
                         'match': it.get('match', ''), 'fields': sorted(it.get('fields') or {}),
-                        'add_deps': len(it.get('add_deps') or []), 'conflicts': it.get('conflicts') or []})
+                        'add_deps': len(it.get('add_deps') or []), 'conflicts': it.get('conflicts') or [],
+                        'kind': _amap.KIND_LABEL.get(it.get('kind') or 'audit', ''),
+                        'subkind': _amap.OTHER_SUBKIND_LABEL.get(it.get('subkind') or '', '')})
         return out
 
     # ---- Нагрузка ТБ в реальном времени (Карта проверок): колонки банков и окно «Текущая нагрузка» ----

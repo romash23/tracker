@@ -253,7 +253,8 @@ def test_other_period_load_and_gap(db, task):
     db.exec('UPDATE tasks SET task_kind=?,load_coef=?,periods_json=? WHERE id=?',
             ('other', 2, json.dumps([{'start':'2026-12-16','end':'2026-12-20'},
                                     {'start':'2027-01-06','end':'2027-01-12'}]), tid))
-    assert amap.live_load(db, '2026-12-16')['tasks'][tid]['banks'][banks[0]]['load'] == 1
+    # п.6: нагрузка «Прочее» = load_coef на каждого банка-участника, без деления
+    assert amap.live_load(db, '2026-12-16')['tasks'][tid]['banks'][banks[0]]['load'] == 2
     assert amap.set_live_load(db, tid, banks[0], 3, 'reg', '2026-12-16')[0] == ['2026-12-14']
     with pytest.raises(ValueError):
         amap.set_live_load(db, tid, banks[0], 3, 'reg', '2026-12-23')

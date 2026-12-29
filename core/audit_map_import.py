@@ -375,6 +375,65 @@ def _status(v):
     return 'active'
 
 
+# п.12: «Тип активности» файла -> вид задачи трекера и подвид «Прочее»
+_KIND_AUDIT = ('ап', 'аудиторская проверка')
+_SUBKIND_BY_ACTIVITY = {'доп. активность в рамках кармана': 'audit_extra', 'цк': 'ck'}
+OTHER_SUBKIND_LABEL = {'audit_extra': 'Доп. задача в проверке', 'ck': 'Задача по ЦК', 'other': 'Другое'}
+_SUBKIND_AUDIT_TYPE = {'audit_extra': 'Доп. активность в рамках кармана', 'ck': 'ЦК', 'other': 'Прочее'}
+KIND_LABEL = {'audit': 'АП', 'other': 'Прочее'}
+
+
+def activity_kind(v):
+    """«Тип активности» -> (task_kind, other_subkind). АП/«Аудиторская проверка» -> audit; пусто -> (None, '');
+    «Доп. активность в рамках кармана» -> other/audit_extra, «ЦК» -> other/ck, любой другой текст -> other/other."""
+    s = _norm(v)
+    if not s:
+        return None, ''
+    if s in _KIND_AUDIT:
+        return 'audit', ''
+    return 'other', _SUBKIND_BY_ACTIVITY.get(s, 'other')
+
+
+def other_map_status(v):
+    """Статус файла для «Прочее»: План/В работе/Оценка/Завершено/Отмена как есть; статусы АП
+    (Подготовка, Проверка, Реализация и прочие) -> «В работе»; пусто -> ''."""
+    s = canon_status(v)
+    if not s:
+        return ''
+    if s in OTHER_STATUSES:
+        return s
+    if _norm(s) in STATUS_DONE:
+        return 'Завершено'
+    if _norm(s) in STATUS_CANCEL:
+        return 'Отмена'
+    return 'В работе'
+
+
+def other_loads_from_scores(scores, bank_id, dep_ids, row):
+    """Числа в столбцах банков у «Прочее» = нагрузка банка в неделю (без коэффициента статуса).
+    Общая «Нагрузка в неделю» = самое частое число (при равенстве — первое по файлу), отличные — своя нагрузка банка.
+    Нет чисел -> (None, {}, warns)."""
+    vals, warns = {}, []
+    for b, v in (scores or {}).items():
+        d = bank_id.get(b)
+        if not d or d not in dep_ids:
+            warns.append('Строка %d, %s: банк не участник задачи, нагрузка не учтена' % (row, b))
+            continue
+        if not (0 < v <= 100):
+            warns.append('Строка %d, %s: нагрузка %s вне диапазона 0–100, не учтена' % (row, b, v))
+            continue
+        vals[d] = round(float(v), 4)
+    if not vals:
+        return None, {}, warns
+    cnt = {}
+    for v in vals.values():
+        cnt[v] = cnt.get(v, 0) + 1
+    best = max(cnt.values())
+    general = next(v for v in vals.values() if cnt[v] == best)
+    own = {d: v for d, v in vals.items() if abs(v - general) >= 0.005}
+    return general, own, warns
+
+
 def map_key(name, pocket):
     return norm_name(name) + '|' + norm_name(_pocket(pocket))
 
@@ -437,20 +496,48 @@ def build_plan(db, rows):
         lead_id = bank_id.get(lead_ab[0]) if lead_ab else ''
         dep_ids = [bank_id[a] for a in ([lead_ab[0]] if lead_ab else []) + part_ab if a in bank_id]
         audit_type = 'АП' if _norm(r['activity']) in ('ап', 'аудиторская проверка') else ('Прочее' if r['activity'] else '')
-        want = {'task_type': _direction(r['direction']), 'pocket': _pocket(r['pocket']),
-                'curator': r['responsible'][:100], 'lead_department': lead_id or '', 'audit_type': audit_type}
+        # п.12: вид задачи — из «Типа активности» для новой; у существующей вид не меняется (расхождение — конфликт)
+        fkind, fsub = activity_kind(r['activity'])
+        kind = ((task.get('task_kind') or 'audit') if task else (fkind or 'audit'))
+        if kind == 'other':
+            want = {'task_type': _direction(r['direction']), 'pocket': _pocket(r['pocket']),
+                    'curator': r['responsible'][:100]}
+        else:
+            want = {'task_type': _direction(r['direction']), 'pocket': _pocket(r['pocket']),
+                    'curator': r['responsible'][:100], 'lead_department': lead_id or '', 'audit_type': audit_type}
         mp = {'map_no': r['no'][:20], 'map_key': key, 'map_activity': r['activity'][:200],
               'map_status': r['status'][:100], 'map_lead_tb': r['lead'][:200],
               'map_participants': r['participants'][:500], 'map_plan_end': r['plan_end'][:50],
               'map_scores_json': json.dumps(r['scores'], ensure_ascii=False) if r['scores'] else ''}
+        other_load = None
+        if kind == 'other':
+            ms = other_map_status(r['status'])
+            if ms:
+                mp['map_status'] = ms
+            elif task:
+                mp.pop('map_status')        # пустой статус в файле не стирает статус задачи
+            else:
+                mp['map_status'] = 'План'
+            gen, own, lw = other_loads_from_scores(r['scores'], bank_id, set(dep_ids), r['row'])
+            warns.extend(lw)
+            if gen is not None:
+                other_load = {'load_coef': gen,
+                              'bank_loads_json': json.dumps(own, ensure_ascii=False, sort_keys=True) if own else ''}
         probe = dict(task or {}, **mp)
-        stage = current_stage_key(probe)
+        stage = current_stage_key(probe) if kind != 'other' else None
         if stage:
             raw_end = mp.get('map_plan_end')
             mp['stage_%s_end' % stage] = parse_day(raw_end) or guess_day(raw_end, past=map_closed(probe))
-        it = {'row': r['row'], 'name': r['name'], 'map': mp}
+        it = {'row': r['row'], 'name': r['name'], 'map': mp, 'kind': kind,
+              'subkind': fsub if kind == 'other' and fkind == 'other' else ''}
         if task is None:
-            it.update(action='create', fields=dict(want, status=_status(r['status'])), add_deps=sorted(set(dep_ids)))
+            if kind == 'other':
+                fields = dict(want, status=other_tracker_status(mp['map_status']), other_subkind=it['subkind'] or 'other',
+                              load_coef=(other_load or {}).get('load_coef', 0.0),
+                              bank_loads_json=(other_load or {}).get('bank_loads_json', ''))
+            else:
+                fields = dict(want, status=_status(r['status']))
+            it.update(action='create', fields=fields, add_deps=sorted(set(dep_ids)))
         else:
             used.add(task['id'])
             fill, conflicts = {}, []
@@ -462,6 +549,18 @@ def build_plan(db, rows):
                     fill[f] = v
                 elif cur != v:
                     conflicts.append({'field': f, 'tracker': cur, 'file': v})
+            if fkind and fkind != kind:
+                conflicts.append({'field': 'task_kind', 'tracker': KIND_LABEL.get(kind, kind),
+                                  'file': KIND_LABEL.get(fkind, fkind)})
+            if kind == 'other':
+                if it['subkind'] and not str(task.get('other_subkind') or '').strip():
+                    fill['other_subkind'] = it['subkind']
+                if other_load:
+                    cur_lc = _num(task.get('load_coef'))
+                    if cur_lc is None or abs(cur_lc - other_load['load_coef']) >= 0.005:
+                        fill['load_coef'] = other_load['load_coef']
+                    if str(task.get('bank_loads_json') or '') != other_load['bank_loads_json']:
+                        fill['bank_loads_json'] = other_load['bank_loads_json']
             have = tdeps.get(task['id'], set())
             add = sorted(set(dep_ids) - have)
             map_changed = any(str(task.get(k) or '') != str(v) for k, v in mp.items())
@@ -485,13 +584,21 @@ def apply_plan(db, plan, now=None):
             tb_banks.insert_bank(tx, b['id'], b['name'])
         for it in plan['items']:
             mp = dict(it['map'], map_synced_at=now)
+            other = it.get('kind') == 'other'
             if it['action'] == 'create':
                 tid = 'map_' + secrets.token_hex(5)
                 f = it['fields']
                 cols = ['id', 'name', 'icon', 'status', 'task_type', 'pocket', 'curator', 'task_kind',
                         'lead_department', 'audit_type', 'created_at'] + list(mp)
-                vals = [tid, it['name'], '📋', f['status'], f['task_type'], f['pocket'], f['curator'], 'audit',
-                        f['lead_department'], f['audit_type'], now] + list(mp.values())
+                if other:
+                    # п.12: «Прочее» без руководителя и этапов; родитель у «Доп. задачи в проверке» выбирается вручную
+                    vals = [tid, it['name'], '📋', f['status'], f['task_type'], f['pocket'], f['curator'], 'other',
+                            '', _SUBKIND_AUDIT_TYPE.get(f['other_subkind'], 'Прочее'), now] + list(mp.values())
+                    cols += ['other_subkind', 'load_coef', 'bank_loads_json']
+                    vals += [f['other_subkind'], f['load_coef'], f['bank_loads_json']]
+                else:
+                    vals = [tid, it['name'], '📋', f['status'], f['task_type'], f['pocket'], f['curator'], 'audit',
+                            f['lead_department'], f['audit_type'], now] + list(mp.values())
                 ok, err = _validate_task_stage_candidate(dict(zip(cols, vals)))
                 if not ok:
                     raise ValueError(err)
@@ -501,7 +608,9 @@ def apply_plan(db, plan, now=None):
                 tid = it['task_id']
                 sets = dict(it['fields'], **mp)
                 if mp.get('map_status'):  # v1.17: статус трекера следует за «Статусом АП»
-                    sets['status'] = _status(mp['map_status'])
+                    sets['status'] = other_tracker_status(mp['map_status']) if other else _status(mp['map_status'])
+                if other and sets.get('other_subkind'):
+                    sets['audit_type'] = _SUBKIND_AUDIT_TYPE.get(sets['other_subkind'], 'Прочее')
                 existing = tx.exec('SELECT * FROM tasks WHERE id=?', (tid,)).fetchone()
                 candidate = dict(existing) if existing else {}
                 candidate.update(sets)
@@ -510,13 +619,18 @@ def apply_plan(db, plan, now=None):
                     raise ValueError(err)
                 tx.exec('UPDATE tasks SET %s WHERE id=?' % ', '.join('%s=?' % k for k in sets),
                         list(sets.values()) + [tid])
+                if other and ('load_coef' in sets or 'bank_loads_json' in sets) and tx.exec(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gantt_task_load_overrides'").fetchone():
+                    # нагрузка «Прочее» — одна на все периоды: ручные недельные правки снимаются, как при правке в карте
+                    tx.exec('DELETE FROM gantt_task_load_overrides WHERE task_id=?', (tid,))
                 updated.append(tid)
             else:
                 continue
             for d in it['add_deps']:
                 tx.exec('INSERT OR IGNORE INTO task_departments (task_id, department_id, share) VALUES (?,?,100)',
                         (tid, d))
-    remember_statuses(db, [(it.get('map') or {}).get('map_status') for it in plan['items']])
+    remember_statuses(db, [(it.get('map') or {}).get('map_status') for it in plan['items']
+                           if it.get('kind', 'audit') != 'other'])
     return {'created': created, 'updated': updated, 'new_banks': [b['name'] for b in plan.get('new_banks') or []]}
 
 
