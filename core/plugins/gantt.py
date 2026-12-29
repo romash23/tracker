@@ -1035,6 +1035,12 @@ body.gg-filling, body.gg-filling * { cursor: crosshair !important; user-select: 
 /* Таблица проверок в 2 раза ниже (компактно) */
 #ganttBox .gg-mode-week .gg-row, #ganttBox .gg-mode-week .gg-track, #ganttBox .gg-mode-month .gg-row, #ganttBox .gg-mode-month .gg-track { height: 35px; }
 #ganttBox .gg-mode-day .gg-row, #ganttBox .gg-mode-day .gg-track { height: 22px; }
+/* П.7 (29.12.2026): таблица «Банки» резиновая по высоте. ggFitHeights() подбирает высоту строки (--gg-brow)
+   так, чтобы все банки и строка «Итого» помещались в окно, и по ней — размер чисел нагрузки (--gg-bfont). */
+#banksBox .gg-body > .gg-row, #banksBox .gg-body > .gg-row > .gg-track { height: var(--gg-brow, 60px); }
+#banksBox .gg-load-cell { top: var(--gg-bpad, 6px); bottom: var(--gg-bpad, 6px); font-size: var(--gg-bfont, 0.95rem); line-height: 1; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+#banksBox .gg-load-total .gg-load-cell { font-size: var(--gg-bfont-tot, var(--gg-bfont, 0.95rem)); }
+#banksBox .gg-load-cell.gg-man::after { font-size: 9px; letter-spacing: 0; }
 #ganttBox .gg-mode-day .gg-bar { height: 16px; border-radius: 5px; padding: 0 8px; font-size: 0.72rem; }
 #ganttBox .gg-wk-cell, #ganttBox .gg-mo-cell { top: 3px; bottom: 3px; }
 #ganttBox .gg-wk-cell .gg-wk-load-c { bottom: auto; top: 50%; transform: translateY(-50%); font-size: 0.66rem; }
@@ -1786,6 +1792,18 @@ function render(d) {
     }
     ggFitCols();
     setupSlider();
+    ggFitHeightsAfterRender();
+}
+/* П.7: подгонка высоты может убрать/добавить вертикальную полосу прокрутки и изменить ширину области —
+   тогда недели/месяцы пересчитываются один раз заново. */
+var ggFitPass = false;
+function ggFitHeightsAfterRender() {
+    var bb = document.getElementById('banksBox'), w0 = bb ? bb.clientWidth : 0;
+    ggFitHeights();
+    var v = (document.getElementById('fView') || {}).value;
+    if (!ggFitPass && bb && Math.abs(bb.clientWidth - w0) > 2 && (v === 'week' || v === 'month')) {
+        ggFitPass = true; try { ggRerender(); } finally { ggFitPass = false; }
+    } else { ggFitCols(); }
 }
 
 /* 25.12.2026: на краю области прокрутки шкала не обрезает колонку. Если шкала не влезает, ширина Ганта
@@ -1817,6 +1835,55 @@ function ggZoomOf(el) {
     var z = 1;
     for (var e = el; e && e.nodeType === 1; e = e.parentElement) { var v = parseFloat(getComputedStyle(e).zoom); if (v > 0) z *= v; }
     return z;
+}
+/* П.7: высота таблиц под окно. «Банки»: строка от GG_BROW_MIN до GG_BROW_MAX px так, чтобы все банки
+   и «Итого» были видны без прокрутки внутри таблицы; если окно ниже — минимальная строка и прокрутка.
+   «Проверки»: высота области = окно (под «Банками» — всё окно, в режиме «Проверки» — от верха таблицы до низа окна). */
+var GG_BROW_MIN = 34, GG_BROW_MAX = 64, GG_FIT_GAP = 14;
+function ggFitHeights() {
+    var vh = window.innerHeight, sy = window.scrollY || 0;
+    var bb = document.getElementById('banksBox'), gb = document.getElementById('ganttBox');
+    if (bb && bb.offsetParent !== null && bb.querySelector('.gg-load-tbl')) {
+        var z = ggZoomOf(bb), rows = bb.querySelectorAll('.gg-body > .gg-row');
+        var hdr = bb.querySelector('.gg-header'), hh = hdr ? hdr.offsetHeight : 70;
+        var top = bb.getBoundingClientRect().top + sy;
+        var chrome = bb.offsetHeight - bb.clientHeight;
+        var avail = (vh - Math.min(top, vh * 0.6) - GG_FIT_GAP) / z;
+        var n = Math.max(1, rows.length);
+        var rh = Math.floor((avail - chrome - hh - 2) / n);
+        var fits = rh >= GG_BROW_MIN;
+        rh = Math.max(GG_BROW_MIN, Math.min(GG_BROW_MAX, rh));
+        var pad = rh >= 46 ? 6 : (rh >= 38 ? 4 : 3);
+        bb.style.setProperty('--gg-brow', rh + 'px');
+        bb.style.setProperty('--gg-bpad', pad + 'px');
+        bb.style.maxHeight = fits ? 'none' : (Math.max(hh + chrome + GG_BROW_MIN * 4, (vh - GG_FIT_GAP) / z)) + 'px';
+        /* шрифт: по высоте ячейки, но число должно влезать по ширине (самое длинное в строках банков / в «Итого») */
+        var cell = bb.querySelector('.gg-load-cell'), cw = cell ? cell.offsetWidth : 40, ch = rh - 2 * pad;
+        /* ширина самого длинного числа меряется реальным шрифтом ячейки (canvas, кегль 10px), без оценки «0.6 на символ» */
+        var cv = ggFitHeights._cv || (ggFitHeights._cv = document.createElement('canvas').getContext('2d'));
+        function w10(sel) {
+            var cs0 = bb.querySelector(sel), m = 1;
+            if (!cs0) return m;
+            var st = getComputedStyle(cs0);
+            cv.font = (st.fontWeight || '400') + ' 10px ' + st.fontFamily;
+            var seen = {};
+            Array.prototype.forEach.call(bb.querySelectorAll(sel), function(c) {
+                var t = (c.firstChild && c.firstChild.nodeType === 3) ? c.firstChild.nodeValue : '';
+                if (!t || seen[t]) return; seen[t] = 1;
+                var w = cv.measureText(t).width; if (w > m) m = w;
+            });
+            return m;
+        }
+        function fnt(w) { var byH = ch * 0.52, byW = (cw - 6) * 10 / (w * 0.99); return Math.max(12, Math.min(20, Math.floor(Math.min(byH, byW) * 2) / 2)); }
+        bb.style.setProperty('--gg-bfont', fnt(w10('.gg-row:not(.gg-load-total) .gg-load-cell')) + 'px');
+        bb.style.setProperty('--gg-bfont-tot', fnt(w10('.gg-load-total .gg-load-cell')) + 'px');
+    }
+    if (gb && gb.offsetParent !== null) {
+        var zg = ggZoomOf(gb), tg = gb.getBoundingClientRect().top + sy;
+        var below = !!(bb && bb.offsetParent !== null);
+        var hg = below ? (vh - GG_FIT_GAP) / zg : (vh - Math.min(tg, vh * 0.6) - GG_FIT_GAP) / zg;
+        gb.style.maxHeight = Math.max(300, Math.floor(hg)) + 'px';
+    }
 }
 var ggQuantT = null;
 function ggQuantize(el) {
@@ -2086,7 +2153,8 @@ function ggFitMonthW(n) {
     if (!w) { var par = (gb && gb.parentElement) || document.body; w = par.clientWidth || window.innerWidth; }
     var nameW = window.innerWidth <= 700 ? 220 : NAME_W;
     var avail = w - nameW - 4;
-    return Math.max(64, Math.floor(avail / Math.max(1, n)));
+    /* П.7: дробная ширина (сотые px) — ось занимает всю ширину, без пустой полосы справа */
+    return Math.max(64, Math.floor(avail / Math.max(1, n) * 100) / 100);
 }
 /* П.14: недели растягиваются на ширину окна (не уже WEEK_W_MIN и не шире недели в режиме «Дни»). */
 function ggFitWeekW(n) {
@@ -2094,7 +2162,7 @@ function ggFitWeekW(n) {
     var w = Math.max(gb ? gb.clientWidth : 0, bb ? bb.clientWidth : 0);
     if (!w) { var par = (gb && gb.parentElement) || document.body; w = par.clientWidth || window.innerWidth; }
     var nameW = window.innerWidth <= 700 ? 220 : NAME_W;
-    var fit = Math.floor((w - nameW - 4) / Math.max(1, n));
+    var fit = Math.floor((w - nameW - 4) / Math.max(1, n) * 100) / 100; /* П.7: дробная ширина — без пустой полосы справа */
     return Math.min(7 * DAY_W, Math.max(WEEK_W_MIN, fit));
 }
 /* Колбаска проверки для «Недель» и «Месяцев»: сплошная полоса от первой до последней
@@ -3150,7 +3218,7 @@ function ggSetShow(v) {
     if (banks) banks.scrollLeft = pos;
     /* скрытая при рендере таблица не мерилась: недели/месяцы подгоняем заново, иначе — только край по колонке */
     var _gv = (document.getElementById('fView') || {}).value;
-    if (window.__ggLastData && (_gv === 'week' || _gv === 'month')) ggRerender(); else ggFitCols();
+    if (window.__ggLastData && (_gv === 'week' || _gv === 'month')) ggRerender(); else { ggFitCols(); ggFitHeights(); }
     setupSlider();
 }
 document.getElementById('ggTypeSeg').addEventListener('click', function(ev) {
@@ -3172,11 +3240,16 @@ document.getElementById('ggHcSeg').addEventListener('click', function(ev) {
 });
 document.getElementById('ggXlsBtn').addEventListener('click', ggExportXls);
 (function() {
-    var tm = null, lastW = window.innerWidth;
+    var tm = null, lastW = window.innerWidth, lastH = window.innerHeight;
     window.addEventListener('resize', function() {
         if (tm) clearTimeout(tm);
         tm = setTimeout(function() {
-            if (Math.abs(window.innerWidth - lastW) < 8) return;
+            if (Math.abs(window.innerWidth - lastW) < 8) {
+                /* П.7: изменилась только высота окна — подгоняем высоту таблиц */
+                if (Math.abs(window.innerHeight - lastH) >= 8 && window.__ggLastData) { lastH = window.innerHeight; ggFitHeights(); }
+                return;
+            }
+            lastH = window.innerHeight;
             lastW = window.innerWidth;
             var v = document.getElementById('fView');
             if (v && (v.value === 'month' || v.value === 'week') && window.__ggLastData) ggRerender();
