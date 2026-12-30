@@ -3003,6 +3003,69 @@ def create_app():
         app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=_u, reason='Удаление проверки', task_id=tid)
         return jsonify({'success': True, 'logs_deleted': len(_logs) if _logs else 0})
 
+    # 2.0.3: удаление выделенных задач карты одной кнопкой — одной транзакцией, всё или ничего.
+    # check=true — только сведения об отметках (для одного окна подтверждения), ничего не удаляет.
+    # Без force задачи с отметками не удаляются (409 tasks_have_logs), как у одиночного удаления.
+    @app.route('/api/tracker/tasks/delete', methods=['POST'])
+    @login_required
+    @permission_required('action.task.delete')
+    def api_tasks_delete_many():
+        if (current_user(db) or {}).get('role') not in ('admin', 'superadmin'):
+            return jsonify({'success': False, 'error': 'Удаление доступно только администратору'}), 403
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        raw = body.get('ids')
+        if not isinstance(raw, list) or not raw or len(raw) > 5000:
+            return jsonify({'success': False, 'error': 'Не выбраны задачи'}), 400
+        ids = []
+        for x in raw:
+            if isinstance(x, bool) or not isinstance(x, (str, int)):
+                return jsonify({'success': False, 'error': 'Неверный id задачи'}), 400
+            v = str(x).strip()
+            if not v:
+                return jsonify({'success': False, 'error': 'Неверный id задачи'}), 400
+            if v not in ids:
+                ids.append(v)
+        force = body.get('force') is True or body.get('force') == 1
+        check = body.get('check') is True
+
+        def _chunks(seq, n=400):
+            for i in range(0, len(seq), n):
+                yield seq[i:i + n]
+        names, logs = {}, {}
+        for part in _chunks(ids):
+            ph = ','.join('?' * len(part))
+            for r in db.query('SELECT id, name FROM tasks WHERE id IN (%s)' % ph, tuple(part)):
+                names[r['id']] = r.get('name') or ''
+            for r in db.query('SELECT task_id, COUNT(*) AS n FROM work_logs WHERE task_id IN (%s) GROUP BY task_id' % ph,
+                              tuple(part)):
+                logs[r['task_id']] = int(r['n'] or 0)
+        missing = [i for i in ids if i not in names]
+        if missing:
+            return jsonify({'success': False, 'error': 'Часть выбранных задач уже удалена. Обновите страницу.',
+                            'missing': missing}), 404
+        info = {'count': len(ids), 'logs_count': sum(logs.values()),
+                'tasks_with_logs': [{'id': t, 'name': names[t], 'logs_count': logs[t]} for t in ids if t in logs]}
+        if check:
+            return jsonify(dict(info, success=True, check=True))
+        if logs and not force:
+            return jsonify(dict(info, success=False, error='tasks_have_logs',
+                                message='По части задач есть отметки выполнения')), 409
+        with db.transaction() as tx:
+            for tid in ids:
+                for table in ('task_tags', 'task_assignees', 'task_departments', 'work_logs'):
+                    tx.exec('DELETE FROM %s WHERE task_id=?' % table, (tid,))
+                tx.exec('DELETE FROM tasks WHERE id=?', (tid,))
+        _u = current_user(db)
+        for tid in ids:
+            det = {'name': names[tid], 'bulk': len(ids)}
+            if logs.get(tid):
+                det['logs_deleted'] = logs[tid]
+            _audit(db, _u, 'delete', 'task', tid, det)
+        app.config['PLUGIN_REGISTRY'].emit('on_map_change', user=_u, reason='Удаление проверок (%d)' % len(ids),
+                                           task_id=ids[0])
+        return jsonify({'success': True, 'deleted': len(ids), 'logs_deleted': info['logs_count']})
+
     # ============================================================
     # v1.2.7 — API: TASK MERGE
     # ============================================================

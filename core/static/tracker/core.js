@@ -5819,7 +5819,87 @@ function saveTask() {
         notify('❌ ' + (_msg || 'Ошибка'), 'error');
     });
 }
+/* 2.0.3: выделенные галочками задачи карты удаляются вместе — кнопкой 🗑 в любой выделенной строке
+   или «🗑 Удалить выбранные» на панели выбора. Одно окно подтверждения, один запрос, всё или ничего. */
+function trkSelectedTaskIds() {
+    var out = [];
+    document.querySelectorAll('#tasksFullList .task-merge-cb:checked').forEach(function(cb) {
+        var v = cb.getAttribute('data-task-id');
+        if (v && out.indexOf(v) === -1) out.push(v);
+    });
+    return out;
+}
+function trkCanDeleteTasks() {
+    return hasPerm('action.task.delete') && !!(state.currentUser && /^(admin|superadmin)$/.test(state.currentUser.role));
+}
+function deleteTasksBulk(ids) {
+    var tasks = ids.map(function(id) { return state.tasks.find(function(x) { return x.id === id; }); }).filter(Boolean);
+    if (!tasks.length) return Promise.resolve();
+    ids = tasks.map(function(t) { return t.id; });
+    var post = function(extra) {
+        return apiJson('/api/tracker/tasks/delete', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(Object.assign({ ids: ids }, extra))
+        });
+    };
+    return post({ check: true }).then(function(info) {
+        var n = tasks.length, list = tasks.slice(0, 12).map(function(t) { return '• ' + t.name; }).join('\n');
+        if (n > 12) list += '\n… и ещё ' + (n - 12);
+        var msg = 'Удалить выбранные задачи: ' + n + '?\n\n' + list;
+        var wl = (info && info.tasks_with_logs) || [];
+        if (wl.length) msg += '\n\n⚠ У ' + wl.length + ' из них есть отметки выполнения (всего ' + info.logs_count
+            + '). Они будут удалены вместе с задачами.';
+        msg += '\n\nОтменить удаление нельзя.';
+        if (!confirm(msg)) return null;
+        return post({ force: wl.length > 0 });
+    }).then(function(d) {
+        if (!d) return;
+        if (!d.success) throw new Error(d.error || 'Ошибка');
+        notify('🗑 Удалено задач: ' + d.deleted, 'success');
+        return trkRefreshAll();
+    }).catch(function(err) { notify('❌ ' + (err.message || 'Ошибка'), 'error'); });
+}
+function trkBulkBarSync() {
+    var bar = document.getElementById('taskMergeBar');
+    if (!bar) return;
+    var can = trkCanDeleteTasks();
+    var del = document.getElementById('taskBulkDelBtn'), all = document.getElementById('taskSelectAllBtn');
+    if (can && !del) {
+        all = document.createElement('button');
+        all.type = 'button'; all.id = 'taskSelectAllBtn'; all.className = 'btn btn-secondary';
+        all.title = 'Отметить все задачи, которые сейчас видны (с учётом фильтров)';
+        all.addEventListener('click', function() {
+            document.querySelectorAll('#tasksFullList .task-merge-cb').forEach(function(cb) {
+                if (cb.checked) return;
+                cb.checked = true;
+                cb.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+        });
+        del = document.createElement('button');
+        del.type = 'button'; del.id = 'taskBulkDelBtn'; del.className = 'btn btn-danger task-bulk-del';
+        del.addEventListener('click', function() { deleteTasksBulk(trkSelectedTaskIds()); });
+        var clr = document.getElementById('taskMergeClear');
+        bar.insertBefore(all, clr || null);
+        bar.insertBefore(del, clr || null);
+    }
+    if (!del) return;
+    var ids = trkSelectedTaskIds(), total = document.querySelectorAll('#tasksFullList .task-merge-cb').length;
+    // Панель видна уже с одной галочкой: «Выбрать все» и «Удалить» нужны и тогда; «Объединить» — только с двух.
+    if (ids.length >= 1) bar.style.display = '';
+    var mb = document.getElementById('taskMergeBtn');
+    if (mb) mb.style.display = ids.length >= 2 ? '' : 'none';
+    del.textContent = '🗑 Удалить выбранные (' + ids.length + ')';
+    if (all) { all.textContent = '☑ Выбрать все (' + total + ')'; all.disabled = ids.length >= total; }
+}
+document.addEventListener('change', function(e) {
+    if (e.target && e.target.classList && e.target.classList.contains('task-merge-cb')) setTimeout(trkBulkBarSync, 0);
+});
+document.addEventListener('click', function(e) {
+    if (e.target && e.target.id === 'taskMergeClear') setTimeout(trkBulkBarSync, 0);
+});
 function deleteTask(id) {
+    var sel = trkSelectedTaskIds();
+    if (sel.length > 1 && sel.indexOf(id) !== -1) return deleteTasksBulk(sel);
     var task = state.tasks.find(function(x) { return x.id === id; });
     if (!task) return;
     if (!confirm('Удалить задачу «' + task.name + '»?')) return;

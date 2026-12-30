@@ -1961,7 +1961,7 @@ function _attach(card){
     cb.type = 'checkbox';
     cb.className = 'task-merge-cb';
     cb.setAttribute('data-task-id', id);
-    cb.title = 'Выбрать для объединения';
+    cb.title = 'Выбрать: объединить или удалить вместе с другими';
     cb.addEventListener('click', function(e){ e.stopPropagation(); });
     cb.addEventListener('change', function(){
         if (this.checked) card.classList.add('task-card--merge-selected');

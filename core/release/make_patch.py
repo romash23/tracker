@@ -35,11 +35,17 @@ import patches as pt  # noqa: E402
 import build_release as br  # noqa: E402
 
 
+# Служебные файлы Git трекеру не нужны, и в копиях пользователей их часто нет
+# (скопировали папку без скрытых файлов). Патч, который их меняет, на такой копии
+# не встанет, поэтому в патчи они не входят. В полном архиве остаются.
+GIT_ONLY = {'.gitignore', '.gitattributes'}
+
+
 def release_path(rel):
     """Путь, который входит в релиз (тот же фильтр, что у build_release)."""
-    if rel == pt.RELEASE_REL or br.build_excluded(rel):
+    if rel == pt.RELEASE_REL or br.build_excluded(rel) or rel in GIT_ONLY:
         return False
-    return Path(rel).suffix.lower() in br.BUILD_SOURCE_SUFFIXES or rel in {'.gitignore', '.gitattributes'}
+    return Path(rel).suffix.lower() in br.BUILD_SOURCE_SUFFIXES
 
 
 def _json_ok(rel, b):

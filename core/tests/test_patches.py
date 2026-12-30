@@ -274,6 +274,9 @@ def test_make_patch_from_git_and_install(tmp_path):
     make_copy(client, files0, '2.0.0')
     (repo / 'core' / 'app.py').write_bytes(v1_files()['core/app.py'])
     (repo / 'core' / 'new_mod.py').write_bytes(v1_files()['core/new_mod.py'])
+    # служебный файл Git в патч не попадает: в копиях пользователей его может не быть
+    (repo / '.gitattributes').write_text('* text=auto eol=lf\n', encoding='utf-8')
+    (client / '.gitattributes').unlink()
     g('rm', '-q', 'core/old.py')
     g('add', '-A')
     g('commit', '-qm', 'Карта: новая кнопка')

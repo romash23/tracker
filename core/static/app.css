@@ -12204,3 +12204,13 @@ body:not(.trk-theme-light) .upd-ok{background:#14532d;color:#dcfce7}
 body:not(.trk-theme-light) .upd-warn{background:#78350f;color:#fef3c7}
 body:not(.trk-theme-light) .upd-err{background:#7f1d1d;color:#fee2e2}
 body:not(.trk-theme-light) .upd-busy{background:#312e81;color:#e0e7ff}
+
+/* 2.0.3: панель выбора задач — свои цвета, читаемые в любой теме и скине */
+#taskMergeBar.task-merge-bar { background: #1c2a21; border: 1px solid rgba(74,222,128,0.55); background-image: none; }
+#taskMergeBar.task-merge-bar span { color: #e5e7eb; }
+#taskMergeBar.task-merge-bar b { color: #86efac; }
+#taskMergeBar #taskMergeBtn { background: #15803d !important; background-image: none !important; color: #fff !important; border-color: #15803d !important; }
+#taskMergeBar .task-bulk-del { background: #b91c1c !important; background-image: none !important; color: #fff !important; border-color: #b91c1c !important; }
+body.trk-theme-light #taskMergeBar.task-merge-bar { background: #eef7f0; border-color: #86d19f; }
+body.trk-theme-light #taskMergeBar.task-merge-bar span { color: #1f2937; }
+body.trk-theme-light #taskMergeBar.task-merge-bar b { color: #166534; }
