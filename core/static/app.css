@@ -11080,6 +11080,22 @@ body:not(.trk-theme-light) .dash-help-btn:hover{background:rgba(167,139,250,.12)
 .dash-help-ok{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;border:0;border-radius:9px;padding:8px 18px;font-weight:600;cursor:pointer}
 body:not(.trk-theme-light) .dash-help-box{background:#1b1b22;color:var(--ui-text, #e5e7eb);box-shadow:0 18px 50px rgba(0,0,0,.6)}
 body:not(.trk-theme-light) .dash-help-lead,body:not(.trk-theme-light) .dash-help-foot,body:not(.trk-theme-light) .dash-help-x{color:#a1a1aa}
+/* Карта проверок: «Как пользоваться» (стиль песочницы, окно шире, разделы) */
+#panel-tasks .sum-toolbar .kp-help-btn{flex:0 0 auto;margin:0 0 0 6px;padding:4px 10px;font-size:12px;line-height:1.3;white-space:nowrap;border-radius:9px}
+html[data-ui-skin="new"] #panel-tasks .sum-toolbar .kp-help-btn{border-radius:var(--ui-radius-pill,999px)}  /* как кнопка песочницы в новом скине */
+.dash-help-box.map-help-box{width:min(720px,100%)}
+.map-help-box h4{margin:12px 0 6px;font-size:14px;color:var(--uix-1a1d1a, #1f2937)}
+.map-help-box .map-help-body>.dash-help-lead{margin-bottom:4px}
+.map-help-box .dash-help-list{list-style:disc;margin:0 0 6px;font-size:13.5px;line-height:1.45}
+.map-help-box .dash-help-list li{margin-bottom:5px}
+.map-help-box .map-help-body{margin-bottom:14px}
+.map-help-new{display:inline-block;margin-left:2px;padding:0 6px;border-radius:999px;font-size:10.5px;font-weight:700;line-height:16px;vertical-align:1px;background:#ede9fe;color:#5b21b6}
+.map-help-soon{padding:0 4px;border-radius:4px;background:#fdf1d6;color:#7a5200}
+.map-help-od{padding:0 4px;border-radius:4px;background:#fde2e2;color:#b42318}
+body:not(.trk-theme-light) .map-help-box h4{color:var(--ui-text, #e5e7eb)}
+body:not(.trk-theme-light) .map-help-new{background:rgba(167,139,250,.22);color:#ddd6fe}
+body:not(.trk-theme-light) .map-help-soon{background:rgba(234,179,8,.2);color:#fde68a}
+body:not(.trk-theme-light) .map-help-od{background:rgba(239,68,68,.2);color:#fecaca}
 
 
 /* PATCH: карман в карте проверок (список + плитка) */

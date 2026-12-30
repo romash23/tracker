@@ -276,6 +276,7 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
                 <button type="button" data-view="list" title="Список: одна задача в строке">📋 Список</button>
                 <button type="button" data-view="tile" title="Плитка">▢ Плитка</button>
             </div>
+            <button class="btn dash-help-btn kp-help-btn" id="mapHelpBtn" type="button" title="Как пользоваться картой проверок" data-role="{{ current_user.role if current_user else 'guest' }}" data-edit="{{ '1' if P.get('action.task.edit') else '' }}">❔ Как пользоваться</button>
             <div class="kp-tools" id="kpTools" aria-label="Таблица карты проверок"></div>
             <span class="kp-tools-gap"></span>
             {% if current_user and current_user.role in ('admin', 'superadmin') %}

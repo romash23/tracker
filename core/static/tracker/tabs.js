@@ -4966,6 +4966,93 @@ document.addEventListener('click', function(e) {
 })();
 
 
+/* ===== Карта проверок: «Как пользоваться» (окно в стиле песочницы, «Не показывать при входе») ===== */
+(function(){
+    if (window.__trkTaskEditor || window.parent !== window) return;
+    var KEY = 'map.help.hide', shown = false;
+    function hidden(){ try { return localStorage.getItem(KEY) === '1'; } catch(e){ return false; } }
+    function btn(){ return document.getElementById('mapHelpBtn'); }
+    function role(){ var b = btn(); return (b && b.getAttribute('data-role')) || 'guest'; }
+    function canEdit(){ var b = btn(); return !!(b && b.getAttribute('data-edit')); }
+    function close(){
+        var ov = document.getElementById('mapHelpOv'); if (!ov) return;
+        var cb = ov.querySelector('#mapHelpHide');
+        try { if (cb && cb.checked) localStorage.setItem(KEY, '1'); else localStorage.removeItem(KEY); } catch(e){}
+        ov.remove(); document.removeEventListener('keydown', onKey, true);
+    }
+    function onKey(e){ if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+    var NEW = ' <span class="map-help-new">новое</span>';
+    function body(){
+        var adm = /^(admin|superadmin)$/.test(role()), guest = role() === 'guest', ed = adm || canEdit();
+        var h = [];
+        h.push('<p class="dash-help-lead">Карта — общий список проверок (АП) и задач «Прочее». Видно, на каком этапе проверка, когда этап закончится и какую нагрузку она даёт банкам. Завершённые и отменённые уходят во вкладку «Завершённые».</p>');
+        h.push('<h4>Что в таблице</h4><ul class="dash-help-list">');
+        h.push('<li><b>Статус АП</b> — этап проверки: План → Подготовка → Проверка → Реализация → Оценка → Завершено (или Отмена). Статус сам переходит по этапам плана из карточки. Нагрузку ТБ дают Подготовка (×0,7), Проверка (×1) и Реализация (×0,5).</li>');
+        h.push('<li><b>Дата план. заверш.</b>' + NEW + ' — окончание текущего этапа. <span class="map-help-soon">Жёлтая</span> — осталось 7 дней или меньше, <span class="map-help-od">красная</span> — этап просрочен, а статус не обновлён. Просроченный этап нагрузку не даёт.</li>');
+        h.push('<li><b>Прочее</b>' + NEW + ' — задачи вне АП (доп. задачи кармана, задачи по ЦК, другое). Подвид — мелким шрифтом под «Прочее» в столбце «Тип». Этапов нет: статус План / В работе / Оценка / Завершено / Отмена, нагрузку банков задают в карточке.</li>');
+        h.push('<li><b>Ответственные</b>' + NEW + ' — сотрудники ЦА, можно несколько. ⚠ — имени нет в справочнике.</li>');
+        h.push('<li><b>Напр.</b> — К, Р или КР / РК — проверка обоих направлений, первая буква — направление лидера.</li>');
+        h.push('<li>Клик по строке открывает карточку проверки.</li></ul>');
+        h.push('<h4>Панель над таблицей</h4><ul class="dash-help-list">');
+        h.push('<li><b>Список / Плитка</b> — вид карты. Панель, фильтры и правка работают в «Списке».</li>');
+        h.push('<li><b>Шапка столбца как в Excel</b>' + NEW + ': сортировка и фильтр по значениям с поиском, ширина — перетаскиванием края заголовка. <b>☰&nbsp;Колонки</b> — какие столбцы показывать и в каком порядке. <b>✕&nbsp;Сбросить фильтры</b> появляется, когда что-то отфильтровано.</li>');
+        h.push('<li><b>Всего ОАМ / Корпоративное / Розничное с ПВР / без ПВР</b> — быстрый отбор по направлению.</li>');
+        h.push('<li><b>▥&nbsp;Банки</b>' + NEW + ' — столбцы банков с нагрузкой текущего этапа. Цвет — загрузка банка относительно его норматива, красный — выше нормы. <b>⚖&nbsp;Нагрузка ТБ</b> — сводка по всем ТБ.</li></ul>');
+        h.push('<h4>Что можно править</h4><ul class="dash-help-list">');
+        if (guest) h.push('<li>Гостю карта доступна только для просмотра.</li>');
+        else {
+            if (ed) h.push('<li><b>Статус АП и дату окончания этапа</b> — клик по плашке или дате: окно со статусом, датой и причиной переноса. Изменение сразу правит план в карточке и на Ганте.</li>');
+            if (adm) h.push('<li><b>▦&nbsp;Редактировать</b>' + NEW + ' — правка ячеек как в Excel: Проверка, Напр., Карман, Ответственные, Комментарий, КМ, Итог. док., а в режиме «Банки» — нагрузка ТБ. Enter, F2 или двойной щелчок — правка, Tab и стрелки — переход, Esc — отмена. В базу всё уходит одной кнопкой <b>✓&nbsp;Сохранить</b>, <b>✕&nbsp;Отмена</b> сбрасывает правки. Если ту же ячейку успел изменить другой пользователь, сохранение не пройдёт — обновите страницу.</li>');
+            h.push('<li>Этапы, банки-участники, руководитель и документы правятся в карточке проверки.</li>');
+        }
+        h.push('</ul>');
+        if (adm) {
+            h.push('<h4>Кнопки администратора</h4><ul class="dash-help-list">');
+            h.push('<li><b>📥&nbsp;Загрузить из таблицы</b> — лист «Карта проверок» из xlsx. Сначала предпросмотр: что создастся, обновится и где расхождения; запись — только после «Загрузить». АП и «Прочее» создаются раздельно.' + NEW + '</li>');
+            h.push('<li><b>📤&nbsp;Экспорт в xlsx</b>' + NEW + ' — сохранённая версия карты: все столбцы, без фильтров.</li>');
+            h.push('<li><b>👤&nbsp;Ответственные</b>' + NEW + ' — справочник сотрудников ЦА и разбор ⚠: «Добавить» в справочник или «Объединить» с существующим именем.</li>');
+            h.push('<li><b>🗂&nbsp;Карманы</b>' + NEW + ' — справочник и планы карманов, направление 🏢/👥 флажками, объединение карманов.</li></ul>');
+        }
+        return h.join('');
+    }
+    function open(){
+        if (document.getElementById('mapHelpOv')) return;
+        shown = true;
+        var ov = document.createElement('div');
+        ov.id = 'mapHelpOv'; ov.className = 'dash-help-ov';
+        ov.innerHTML = '<div class="dash-help-box map-help-box" role="dialog" aria-modal="true" aria-labelledby="mapHelpTitle">'
+          + '<button class="dash-help-x" type="button" title="Закрыть">×</button>'
+          + '<h3 id="mapHelpTitle">🗺️ Карта проверок — как пользоваться</h3>'
+          + '<div class="map-help-body">' + body() + '</div>'
+          + '<div class="dash-help-foot"><label><input type="checkbox" id="mapHelpHide"' + (hidden() ? ' checked' : '') + '> Не показывать при входе</label>'
+          + '<button class="btn dash-help-ok" type="button">Понятно</button></div>'
+          + '</div>';
+        document.body.appendChild(ov);
+        ov.addEventListener('mousedown', function(e){ if (e.target === ov) close(); });
+        ov.querySelector('.dash-help-x').addEventListener('click', close);
+        ov.querySelector('.dash-help-ok').addEventListener('click', close);
+        document.addEventListener('keydown', onKey, true);
+        setTimeout(function(){ var b = ov.querySelector('.dash-help-ok'); if (b) b.focus(); }, 30);
+    }
+    window.openMapHelp = open;
+    /* при входе на карту — один раз за открытие страницы; не поверх карточки из ссылки ?open_task= */
+    function autoShow(){
+        if (shown || hidden() || !btn()) return;
+        if (/[?&]open_task=/.test(location.search)) return;
+        var p = document.getElementById('panel-tasks');
+        if (!p || !p.classList.contains('active')) return;
+        if (document.querySelector('.modal.active, .modal.show, .dash-help-ov')) return;
+        open();
+    }
+    document.addEventListener('click', function(e){
+        if (!e.target || !e.target.closest) return;
+        if (e.target.closest('#mapHelpBtn')) { e.preventDefault(); open(); return; }
+        if (e.target.closest('.tracker-tab[data-tab="tasks"]')) setTimeout(autoShow, 350);
+    }, true);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(autoShow, 900); });
+    else setTimeout(autoShow, 900);
+})();
+
 
 /* Same-origin standalone editor: retain the complete tracker runtime and real form. */
 (function() {
