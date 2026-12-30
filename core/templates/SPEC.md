@@ -38,3 +38,6 @@ Jinja создаёт DOM и globals → JS находит panel/data attributes 
 
 ## Карточка: сроки этапов
 Подсказка tasksStagesGroup описывает независимые start/end, end-only, дату карты текущего этапа и неизменный исходный deadline. Не утверждает, что deadline ограничивает последний этап.
+
+## 2.0.4: импорт сотрудников XLSX
+Кнопка importEmployeesBtn рядом с заголовком сотрудников: нужны оба права create/edit. employeeImportFile → подтверждение → POST /api/tracker/employees/import, FormData file. employeeImportStatus показывает итог/ошибки через textContent. После успеха loadState обновляет справочники; отмена ничего не записывает.

@@ -163,3 +163,6 @@ PATCH PLAN2027 в `tabs.js` не является копией Gantt heatmap API
 - tabs.js, блок «Карта проверок: Как пользоваться»: окно #mapHelpOv на классах песочницы dash-help-* + .map-help-box (ширина до 720px, разделы h4, метка .map-help-new «новое»). Разделы: что в таблице, панель, что можно править (гость — только просмотр; правка статуса — action.task.edit; ▦ Редактировать — admin/superadmin), кнопки администратора (только admin/superadmin).
 - Показ при входе на карту: один раз за открытие страницы (при загрузке с активной картой или по клику на вкладку), не при ?open_task=, не в iframe/standalone editor. Галочка «Не показывать при входе» — localStorage map.help.hide=1; кнопка открывает окно всегда. Закрытие: ×, «Понятно», Esc, клик по затемнению.
 - При изменении функций карты обновлять текст в body() этого блока.
+
+## 2.0.4: импорт сотрудников XLSX
+Кнопка importEmployeesBtn рядом с заголовком сотрудников: нужны оба права create/edit. employeeImportFile → подтверждение → POST /api/tracker/employees/import, FormData file. employeeImportStatus показывает итог/ошибки через textContent. После успеха loadState обновляет справочники; отмена ничего не записывает.

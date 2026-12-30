@@ -4399,6 +4399,25 @@ function deleteEmployee(id) {
 }
 on('saveEmployeeBtn', 'click', saveEmployee);
 on('addEmployeeBtn', 'click', function() { openEmployeeModal(null); });
+// 2.0.4: import employees, only four XLSX columns; no implicit deletes.
+on('importEmployeesBtn', 'click', function() {
+    var input = $('employeeImportFile'); if (input) { input.value = ''; input.click(); }
+});
+on('employeeImportFile', 'change', function() {
+    var file = this.files && this.files[0], btn = $('importEmployeesBtn'), status = $('employeeImportStatus');
+    if (!file) return;
+    function show(text, error) { if (status) { status.hidden = false; status.textContent = text; status.classList.toggle('is-error', !!error); } }
+    if (!/\.xlsx$/i.test(file.name)) { show('Выберите файл .xlsx', true); this.value = ''; return; }
+    if (!window.confirm('Импортировать сотрудников из «' + file.name + '»? Лист1: ТБ, Отдел, ФИО, Должность. Совпадения по ФИО и ТБ будут обновлены, новые сотрудники добавлены. Остальные поля и сотрудники не удаляются.')) { this.value = ''; return; }
+    var fd = new FormData(); fd.append('file', file);
+    btn.disabled = true; show('Импорт сотрудников…', false);
+    fetch('/api/tracker/employees/import', {method: 'POST', body: fd, credentials: 'same-origin', headers: CSRF ? {'X-CSRF-Token': CSRF} : {}})
+    .then(function(r) { return r.json().then(function(j) { if (!r.ok || !j.success) throw new Error((j.errors || [j.error || 'Ошибка импорта']).join('\n')); return j; }); })
+    .then(function(j) { show('Импорт завершён. Добавлено: ' + j.created + '. Обновлено: ' + j.updated + '. Без изменений: ' + j.unchanged + '.', false); return loadState(); })
+    .catch(function(e) { show(e.message || 'Не удалось импортировать сотрудников', true); })
+    .finally(function() { btn.disabled = false; $('employeeImportFile').value = ''; });
+});
+
 
 /* ============================================================
    КОМАНДЫ CRUD

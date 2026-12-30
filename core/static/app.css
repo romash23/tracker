@@ -12214,3 +12214,10 @@ body:not(.trk-theme-light) .upd-busy{background:#312e81;color:#e0e7ff}
 body.trk-theme-light #taskMergeBar.task-merge-bar { background: #eef7f0; border-color: #86d19f; }
 body.trk-theme-light #taskMergeBar.task-merge-bar span { color: #1f2937; }
 body.trk-theme-light #taskMergeBar.task-merge-bar b { color: #166534; }
+
+/* 2.0.4 employee XLSX import */
+.dict-section-head .employee-import-btn{font-size:12px;width:auto;min-width:68px;flex-shrink:0;white-space:nowrap;padding:5px 8px;}
+.employee-import-status{padding:8px 10px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere;background:#173c2b;color:#dcfce7;border:1px solid #4ade80;border-radius:8px;font-size:12px;}
+.employee-import-status.is-error{background:#451a1a;color:#fee2e2;border-color:#f87171;}
+body.trk-theme-light .employee-import-status{background:#eef7f0;color:#14532d;border-color:#86b995;}
+body.trk-theme-light .employee-import-status.is-error{background:#fef2f2;color:#991b1b;border-color:#f87171;}

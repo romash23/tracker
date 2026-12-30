@@ -92,3 +92,13 @@ test_pockets_resolve.py: disposable SQLite backup, роли, CSRF, preview confl
 ## Ответственные (п.4, 29.12.2026)
 - `test_responsibles.py` — нормализация «/» «,» «;», заполнение `ca_staff` из задач (без заглушек и ТБ), `check_save`, правка карты, `resolve_add`/`merge`/`rename`/`delete`/`add`, 403 для user, импорт с ⚠.
 - `browser_responsibles.py` — карточка (выбор нескольких, ⚠), ячейка карты, окно справочника «Добавить / Объединить», светлая и тёмная тема.
+
+## Импорт сотрудников (2.0.4)
+- `test_employee_import.py` использует disposable tmp_path SQLite fixture `test_responsibles.env` (CONFIG_PATH/TrackerDB monkeypatch, плагины отключены), исходная БД не открывается. Проверяет лист/шапку/дополнительные поля, К/Р и банковские алиасы, сохранение всех неимпортируемых полей и связей, повтор и одинаковые/конфликтующие дубли, неоднозначность, отсутствие обязательных значений, лимиты, rollback при сбое audit, оба permission до парсинга, guest/login/CSRF.
+- Запуск из workspace: `PYTHONPATH=output/pylib:output/repo/core python -m pytest output/repo/core/tests/test_employee_import.py -q` (добавьте core/tests для regression suites).
+
+## Импорт сотрудников: браузерная приёмка 2.0.4
+- `browser_employee_import.py`: disposable copy CORE → OUT/live_app, read-only backup `output/p7g/probe/task_tracker.db` (или новая БД), реальные login/Flask/templates/API, без подмены импорта и DOM.
+- Native file chooser + confirm, XLSX «Лист1» с произвольным порядком обязательных колонок/лишним столбцом и игнорируемым листом; существующий банк выбирается запросом БД. Создание, повтор без записей, обновление должности/направления с сохранением всех остальных полей (id/цвет/даты), 400 с номером строки без частичных записей, отмена без POST/записей, guest без кнопки. Проверяется обновление state/DOM и видимые счётчики/ошибка.
+- classic/light и new/dark 1440: скриншоты успеха/ошибки, кнопка рядом с заголовком/добавлением, без пересечений; new/dark 390: без горизонтального overflow. Pageerrors и неожиданные console warnings/errors/HTTP errors запрещены; исключён только ожидаемый сетевой console 400 данного endpoint. Исходная БД проверяется SHA256.
+- Запуск: `TRACKER_WORKSPACE=<workspace> python core/tests/browser_employee_import.py`. Опционально `TRACKER_TEST_SOURCE_DB`, `TRACKER_TEST_OUTPUT`, `STAGE_CORE`. По умолчанию артефакты `output/v204/ui`, `result.json`; ненулевой exit при провале. Тест не меняет main UI/backend.

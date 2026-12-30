@@ -1925,6 +1925,32 @@ def create_app():
     # ============================================================
     # API: EMPLOYEES
     # ============================================================
+    @app.route('/api/tracker/employees/import', methods=['POST'])
+    @login_required
+    @permission_required('action.employee.create')
+    @permission_required('action.employee.edit')
+    def api_employees_import():
+        import employee_import
+        from werkzeug.exceptions import RequestEntityTooLarge
+
+        # Both permissions are checked by decorators before accessing the upload.
+        # Bound the multipart request as well as the actual XLSX bytes.
+        request.max_content_length = employee_import.MAX_BYTES + 1024 * 1024
+        try:
+            upload = request.files.get('file')
+            if upload is None:
+                return jsonify(success=False, error='Загрузите файл .xlsx (поле file)'), 400
+            raw = upload.stream.read(employee_import.MAX_BYTES + 1)
+            counts = employee_import.import_employees(db, raw, current_user(db))
+        except employee_import.ImportError as exc:
+            return jsonify(success=False, error=str(exc), errors=exc.errors[:100]), 400
+        except RequestEntityTooLarge:
+            return jsonify(success=False, error='Размер файла превышает 5 МБ'), 413
+        except Exception:
+            app.logger.exception('Employee import failed; transaction rolled back')
+            return jsonify(success=False, error='Не удалось сохранить импорт сотрудников; изменения отменены'), 500
+        return jsonify(success=True, **counts)
+
     @app.route('/api/tracker/employee/save', methods=['POST'])
     @login_required
     def api_employee_save():

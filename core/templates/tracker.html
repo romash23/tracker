@@ -450,7 +450,9 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
                     <span class="dict-section-title">👤 Сотрудники</span>
                     <span class="dict-count" id="employeesCount">0</span>
                     {% if P.get('action.employee.create') %}<button class="dict-add-btn" id="addEmployeeBtn">➕</button>{% endif %}
+                    {% if P.get('action.employee.create') and P.get('action.employee.edit') %}<button type="button" class="dict-add-btn employee-import-btn" id="importEmployeesBtn" title="Импорт сотрудников из XLSX: Лист1, ТБ, Отдел, ФИО, Должность">📥 XLSX</button><input type="file" id="employeeImportFile" accept=".xlsx" hidden>{% endif %}
                 </div>
+                <div id="employeeImportStatus" class="employee-import-status" role="status" aria-live="polite" hidden></div>
                 <div class="dict-list" id="employeesList" style="max-height:85vh;"><div class="dict-empty">Загрузка...</div></div>
             </div>
             <div class="dict-section">
