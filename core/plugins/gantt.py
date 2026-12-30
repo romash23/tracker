@@ -46,7 +46,7 @@ def _heatmap_compute(data, d1, d2, mode):
     def lead_coef(t, bank_id):
         if (t.get('lead_department') or '') != bank_id:
             return 1.0
-        tp = t.get('task_type') or ''
+        tp = __import__('directions').lead_dir(t.get('task_type'))  # p59: КР/РК — по лидеру
         if tp == 'розничная':
             return 2.0
         if tp == 'корпоративная':
@@ -69,7 +69,11 @@ def _heatmap_compute(data, d1, d2, mode):
     def _ov(a, b, ps, pe):
         return a is not None and b is not None and a <= pe and b >= ps
 
-    _today_iso = date.today().strftime('%Y-%m-%d')
+    import audit_map_import as _amap
+    _today_iso = _amap.samara_today().isoformat()
+    # load_all already supplies participating banks; shares do not scale other loads.
+    _other_ctx = {'rel': {t['id']: {b: 1.0 for b in (t.get('department_ids') or [])}
+                          for t in tasks}}
 
     def _zeroed(t, ps):
         # Завершённые/отменённые не дают нагрузку (как в «Текущей загрузке»)
@@ -89,23 +93,18 @@ def _heatmap_compute(data, d1, d2, mode):
                 continue
             a = _d(s['start'])
             b = _d(s.get('end') or t.get('deadline') or s['start'])
+            if a is not None and b is not None and b < a:
+                continue  # v1.25: этап 0 дней (начало = начало следующего) — на нагрузку не влияет
             if _ov(a, b, ps, pe):
                 w = max(w, float(s.get('weight') or 0))
         return w
 
     def other_active(t, ps, pe):
-        if _zeroed(t, ps):
-            return False
-        _prs = _g_periods(t)
-        if _prs:
-            return any(_ov(_d(p['start']), _d(p.get('end') or p['start']), ps, pe) for p in _prs)
-        a = _d(t.get('start_date'))
-        b = _d(t.get('deadline'))
-        if a is None:
-            a = ps
-        if b is None:
-            b = pe
-        return _ov(a, b, ps, pe)
+        return (not _amap.map_closed(t) and _amap.other_status(t) == 'В работе'
+                and _amap._other_active(t, ps.isoformat(), pe.isoformat()))
+
+    def other_load(t, dep):
+        return _amap.bank_coefs(t, _other_ctx).get(dep, 0.0)
 
     def _day_meta(e, day):
         wd = day.weekday()
@@ -160,7 +159,7 @@ def _heatmap_compute(data, d1, d2, mode):
                     continue
                 if _is_extra(t):
                     if other_active(t, ps, pe):
-                        bl += float(t.get('load_coef') or 0)
+                        bl += other_load(t, dep)
                     continue
                 if (t.get('task_kind') or 'audit') != 'audit':
                     continue
@@ -205,18 +204,19 @@ def _heatmap_compute(data, d1, d2, mode):
                         if w <= 0:
                             continue
                         contrib = w * lead_coef(t, dep)
-                        if t.get('task_type') == 'розничная' and eff_dr > 0:
+                        _ld = __import__('directions').lead_dir(t.get('task_type'))
+                        if _ld == 'розничная' and eff_dr > 0:
                             emp_tasks.add(t['id'])
-                        elif t.get('task_type') == 'корпоративная' and eff_dc > 0:
+                        elif _ld == 'корпоративная' and eff_dc > 0:
                             emp_tasks.add(t['id'])
-                        if t.get('task_type') == 'розничная':
+                        if _ld == 'розничная':
                             lr += contrib
-                        elif t.get('task_type') == 'корпоративная':
+                        elif _ld == 'корпоративная':
                             lc += contrib
                     elif _is_extra(t) and not (t.get('assignees') or []):
                         if not other_active(t, ps, pe):
                             continue
-                        lcf = float(t.get('load_coef') or 0)
+                        lcf = other_load(t, dep)
                         if t.get('task_type') == 'корпоративная':
                             xc += lcf
                             if eff_dc > 0:
@@ -227,7 +227,7 @@ def _heatmap_compute(data, d1, d2, mode):
                                 emp_tasks.add(t['id'])
                     else:
                         if e['id'] in (t.get('assignees') or []) and other_active(t, ps, pe):
-                            v_ = float(t.get('load_coef') or 0) * emp_av
+                            v_ = other_load(t, dep) * emp_av
                             oth += v_
                             emp_tasks.add(t['id'])
                             if _is_extra(t):
@@ -362,6 +362,7 @@ body {
 .ms-dd-group { display: inline-flex; flex-direction: column; gap: 2px; }
 .ms-dd-label { font-size: 0.62rem; letter-spacing: .04em; text-transform: uppercase; color: var(--pg-muted, var(--uix-6e6e6e, #6b7280)); font-weight: 700; padding-left: 2px; display: block; margin-bottom: 2px; }
 .head input[type="date"],
+.head input.gg-date-txt,
 .head select {
     padding: 6px 10px;
     border-radius: 8px;
@@ -372,6 +373,13 @@ body {
     font-size: 0.82rem;
 }
 .head input:focus, .head select:focus { outline: none; border-color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
+/* П.13: поля С/По — текст дд.мм.гггг независимо от языка браузера; календарь — скрытый нативный input[type=date] */
+.gg-date { position: relative; display: inline-flex; align-items: center; }
+.head input.gg-date-txt { width: 118px; padding-right: 28px; font-variant-numeric: tabular-nums; box-sizing: border-box; }
+.head input.gg-date-txt.gg-date-bad { border-color: #ef4444 !important; }
+.head input.gg-date-native { position: absolute !important; left: 0; bottom: 0; width: 1px !important; height: 1px !important; padding: 0 !important; border: 0 !important; opacity: 0 !important; pointer-events: none; }
+.gg-date-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: transparent; border: 0; padding: 2px; cursor: pointer; font-size: .8rem; line-height: 1; opacity: .7; }
+.gg-date-btn:hover, .gg-date-btn:focus-visible { opacity: 1; }
 .head button.apply {
     padding: 6px 16px;
     border-radius: 8px;
@@ -861,29 +869,15 @@ body.trk-theme-light .gg-bank-cell.gg-offday {
 .gg-modal-title { font-size: 1.05rem; font-weight: 800; }
 .gg-modal-close { border:1px solid var(--pg-input-border, var(--uix-ra-181-235-123-0p26, rgba(245,215,110,0.26))); background: var(--pg-input-bg, var(--uix-232723, #232323)); color: var(--pg-text, var(--uix-ededed, #e8e8e8)); border-radius: 8px; padding: 6px 10px; cursor:pointer; }
 .gg-modal-body { padding: 16px 18px 18px; display:flex; flex-direction:column; gap:16px; }
-.gg-form-grid { display:grid; grid-template-columns: repeat(12, minmax(0,1fr)); gap: 12px; }
-.gg-field { display:flex; flex-direction:column; gap:6px; }
-.gg-field label { font-size:0.76rem; text-transform:uppercase; letter-spacing:0.5px; color: var(--pg-meta, #a0a0a0); font-weight:700; }
-.gg-span-2 { grid-column: span 2; } .gg-span-3 { grid-column: span 3; } .gg-span-4 { grid-column: span 4; } .gg-span-6 { grid-column: span 6; } .gg-span-10 { grid-column: span 10; } .gg-span-12 { grid-column: span 12; }
-.gg-field input[type="text"], .gg-field input[type="date"], .gg-field select { padding: 8px 10px; border-radius: 8px; border:1px solid var(--pg-input-border, var(--uix-ra-181-235-123-0p26, rgba(245,215,110,0.26))); background: var(--pg-input-bg, var(--uix-232723, #232323)); color: var(--pg-text, var(--uix-ededed, #e8e8e8)); font-family: inherit; font-size: 0.92rem; }
-.gg-field input[readonly] { opacity: 0.85; cursor: default; }
-.gg-box { border:1px solid var(--pg-card-border-soft, var(--uix-ra-181-235-123-0p12, rgba(245,215,110,0.12))); border-radius: 12px; padding: 12px; background: rgba(255,255,255,0.02); }
-.gg-box-title { font-size:0.82rem; font-weight:800; margin:0 0 10px; color: var(--pg-accent, var(--uix-b5eb7b, #f5d76e)); }
-.gg-help { color: var(--pg-meta, #a0a0a0); font-size:0.78rem; font-style: italic; margin-top:4px; }
-.gg-check-grid { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px 12px; }
-.gg-check { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:8px; background: rgba(255,255,255,0.03); }
-.gg-check input { margin:0; }
-.gg-stage-grid { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:12px; }
 .gg-modal-actions { display:flex; justify-content:flex-end; gap:10px; padding-top: 4px; }
 .gg-btn { border:1px solid var(--pg-input-border, var(--uix-ra-181-235-123-0p26, rgba(245,215,110,0.26))); background: var(--pg-input-bg, var(--uix-232723, #232323)); color: var(--pg-text, var(--uix-ededed, #e8e8e8)); border-radius: 8px; padding: 8px 12px; cursor:pointer; font-family:inherit; }
 .gg-btn-primary { border:none; background: linear-gradient(135deg, var(--pg-accent, var(--uix-b5eb7b, #f5d76e)), var(--pg-accent-2, var(--uix-8fcb55, #e6a81a))); color:#0a0a0a; font-weight:800; }
-.gg-error { display:none; color:#ffb3b3; background: var(--uix-ra-229-57-53-0p12, rgba(231,76,60,0.12)); border:1px solid var(--uix-ra-229-57-53-0p24, rgba(231,76,60,0.24)); border-radius:10px; padding:10px 12px; }
-.gg-error.open { display:block; }
-.gg-saving { opacity: 0.7; pointer-events:none; }
 body.trk-theme-light .gg-modal { background:#fbfcfb; color:#13351a; border-color:#cfe1cf; }
-body.trk-theme-light .gg-box { background:#f6faf6; }
-body.trk-theme-light .gg-check { background:#eef5ee; }
-@media (max-width: 980px) { .gg-check-grid, .gg-stage-grid { grid-template-columns: repeat(2, minmax(0,1fr)); } .gg-span-2,.gg-span-3,.gg-span-4,.gg-span-6,.gg-span-10 { grid-column: span 12; } }
+.gg-shared-editor { position: fixed; inset: 0; z-index: 10000; background: rgba(0,0,0,.48); }
+.gg-shared-editor iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+.gg-editor-close { position: absolute; top: 12px; right: 12px; z-index: 1; min-width: 44px; min-height: 44px; border: 1px solid #6b7280; border-radius: 8px; background: #fff; color: #17212b; font: 16px sans-serif; cursor: pointer; }
+.gg-editor-close:focus-visible { outline: 3px solid #49a8ff; outline-offset: 3px; }
+.gg-editor-close[hidden] { display: none; }
 /* Тепловая заливка по величине нагрузки */
 .gg-bank-cell.lvl0 { background: transparent; border-color: transparent; color: var(--pg-meta,var(--uix-a0a0a0, #888)); }
 .gg-bank-cell.lvl1 { background: rgba(129,199,132,0.28); color:#dfeede; }  /* <2 — светло-зелёный */
@@ -917,7 +911,7 @@ body.gg-show-tasks #banksLegend { display: none !important; }
 .gg-load-tbl .gg-load-cell.gg-sel { outline: 3px solid #ffffff; outline-offset: 1px; z-index: 4; box-shadow: 0 0 0 5px #1e88e5; }
 body.trk-theme-light .gg-load-tbl .gg-load-cell.gg-sel { outline-color: #0d2a5c; box-shadow: 0 0 0 5px #64b5f6; }
 .gg-load-tbl .gg-now-col { position: absolute; top: 0; bottom: 0; background: transparent; border-left: 2px solid var(--uix-4cc46f, #2ecc71); border-right: 2px solid var(--uix-4cc46f, #2ecc71); z-index: 2; pointer-events: none; }
-.gg-wk-week { position: relative; }
+.gg-wk-week { position: relative; flex: 0 0 auto; } /* П.14: ширина = WEEK_W, не сжимается flex-ом на длинных периодах */
 .gg-load-tbl .gg-wk-week.today { justify-content: flex-end; padding-bottom: 3px; }
 .gg-wk-week .gg-now-tag { position: absolute; top: 1px; left: 50%; transform: translateX(-50%); font-size: 0.56rem; font-weight: 800; text-transform: uppercase; letter-spacing: .4px; color: #fff; background: #1e9e55; border-radius: 5px; padding: 0 4px; line-height: 1.25; white-space: nowrap; }
 .gg-wk-week.gg-wk-off { background-image: repeating-linear-gradient(-45deg, rgba(140,140,140,0.22) 0 4px, transparent 4px 9px); }
@@ -1039,8 +1033,14 @@ body.gg-filling, body.gg-filling * { cursor: crosshair !important; user-select: 
 .gg-flash.bad { color: #7f1d1d; border-color: var(--uix-e53935, #c62828); }
 
 /* Таблица проверок в 2 раза ниже (компактно) */
-#ganttBox .gg-mode-week .gg-row, #ganttBox .gg-mode-week .gg-track { height: 35px; }
+#ganttBox .gg-mode-week .gg-row, #ganttBox .gg-mode-week .gg-track, #ganttBox .gg-mode-month .gg-row, #ganttBox .gg-mode-month .gg-track { height: 35px; }
 #ganttBox .gg-mode-day .gg-row, #ganttBox .gg-mode-day .gg-track { height: 22px; }
+/* П.7 (29.12.2026): таблица «Банки» резиновая по высоте. ggFitHeights() подбирает высоту строки (--gg-brow)
+   так, чтобы все банки и строка «Итого» помещались в окно, и по ней — размер чисел нагрузки (--gg-bfont). */
+#banksBox .gg-body > .gg-row, #banksBox .gg-body > .gg-row > .gg-track { height: var(--gg-brow, 60px); }
+#banksBox .gg-load-cell { top: var(--gg-bpad, 6px); bottom: var(--gg-bpad, 6px); font-size: var(--gg-bfont, 0.95rem); line-height: 1; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+#banksBox .gg-load-total .gg-load-cell { font-size: var(--gg-bfont-tot, var(--gg-bfont, 0.95rem)); }
+#banksBox .gg-load-cell.gg-man::after { font-size: 9px; letter-spacing: 0; }
 #ganttBox .gg-mode-day .gg-bar { height: 16px; border-radius: 5px; padding: 0 8px; font-size: 0.72rem; }
 #ganttBox .gg-wk-cell, #ganttBox .gg-mo-cell { top: 3px; bottom: 3px; }
 #ganttBox .gg-wk-cell .gg-wk-load-c { bottom: auto; top: 50%; transform: translateY(-50%); font-size: 0.66rem; }
@@ -1050,19 +1050,44 @@ body.gg-filling, body.gg-filling * { cursor: crosshair !important; user-select: 
 #ganttBox .gg-mode-day .gg-task-name { font-size: 0.76rem; }
 #tasksTitle { margin-top: 10px; }
 /* Колбаски проверок в «Неделях» и «Месяцах»: без цифр, блоки по неделям */
-#ganttBox .gg-sau { position: absolute; top: 50%; transform: translateY(-50%); height: 18px; border-radius: 7px; overflow: hidden; display: flex; z-index: 2; cursor: default;
+#ganttBox .gg-sau { position: absolute; top: 50%; transform: translateY(-50%); height: 80%; border-radius: 7px; overflow: hidden; display: flex; z-index: 2; cursor: default;
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 1px 4px rgba(0,0,0,0.3); }
 body.gg-can-ov #ganttBox .gg-sau { cursor: cell; }
-/* Блоки разделены настоящими просветами: светлая подложка колбаски видна в зазорах */
-#ganttBox .gg-sau { background: #15181a; gap: 2px; padding: 1px; }
+/* Полоса — 80% высоты строки. Тёмная подложка видна по краю (контур) и в просветах:
+   2 px между днями/неделями/месяцами, 1 px между неделями внутри месяца. */
+#ganttBox .gg-sau { background: #15181a; gap: 2px; padding: 1px; box-sizing: border-box; }
 body.trk-theme-light #ganttBox .gg-sau { background: #8a9096; box-shadow: 0 0 0 1px rgba(0,0,0,0.12), 0 1px 3px rgba(0,0,0,0.18); }
-#ganttBox .gg-sau-col { display: flex; height: 100%; gap: 1px; min-width: 0; }
-#ganttBox .gg-sau-col > i { flex: 1 1 0; min-width: 0; height: 100%; display: block; position: relative; }
+#ganttBox .gg-sau-col { display: flex; height: 100%; gap: 1px; min-width: 0; min-height: 0; }
+#ganttBox .gg-sau-col > i { flex: 1 1 0; min-width: 0; min-height: 0; height: 100%; display: block; position: relative; }
 #ganttBox .gg-sau-col > i:first-child { border-top-left-radius: 0; }
-#ganttBox .gg-sau.gg-sau-day { height: 14px; border-radius: 5px; }
-#ganttBox .gg-sau-col > i.gg-sau-off { opacity: 0.45; }
+#ganttBox .gg-sau.gg-sau-day { height: 80%; border-radius: 5px; }
+/* Выходные и праздники (режим «Дни»): фон остаётся цветом этапа, сверху светло-серая штриховка. */
+#ganttBox .gg-sau-col > i.gg-sau-off::before { content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(-45deg, rgba(176,182,188,0.7) 0 2px, transparent 2px 6px); }
 #ganttBox .gg-sau-col > i.gg-sau-gap { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.35) 0 4px, rgba(160,160,160,0.15) 4px 8px); }
 .gg-sau-gapchip { background: repeating-linear-gradient(135deg, rgba(160,160,160,0.55) 0 3px, rgba(160,160,160,0.2) 3px 6px) !important; }
+#ganttBox .gg-nodate { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); font-size: 11px; line-height: 16px; padding: 0 8px; border: 1px dashed var(--uix-a0a0a0, #95a5a6); border-radius: 9px; color: var(--uix-a0a0a0, #7f8c8d); white-space: nowrap; cursor: help; }
+#ganttBox .gg-nodate.gg-nodate-late { border-color: var(--uix-f0625f, #e53935); color: var(--uix-f0625f, #c62828); }
+#ganttBox .gg-nodate { z-index: 4; background: rgba(22,27,34,0.94); color: #c3cbd3; border-color: #8b96a1; font-weight: 500; }
+#ganttBox .gg-nodate.gg-nodate-late { color: #ff8a80; border-color: #ff6b61; }
+body.trk-theme-light #ganttBox .gg-nodate { background: rgba(255,255,255,0.96); color: #56616c; border-color: #8a96a0; }
+body.trk-theme-light #ganttBox .gg-nodate.gg-nodate-late { color: #c62828; border-color: #e53935; }
+/* Тёмная тема: светлая штриховка на светлых этапах (серая там темнее заливки) */
+body:not(.trk-theme-light) #ganttBox .gg-sau-col > i.gg-sau-off.gg-sau-lt::before { background: repeating-linear-gradient(-45deg, rgba(255,255,255,0.78) 0 2px, transparent 2px 6px); }
+/* Тёмная тема: контур и просветы светлее фона строки, иначе на тёмном фоне обводка не видна */
+body:not(.trk-theme-light) #ganttBox .gg-sau { background: #56606b; box-shadow: 0 0 0 1px rgba(214,221,228,0.45), 0 1px 4px rgba(0,0,0,0.35); }
+/* Полоса уходит за край периода: прямой край и стрелка */
+#ganttBox .gg-sau.gg-sau-cutl { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+#ganttBox .gg-sau.gg-sau-cutr { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#ganttBox .gg-sau.gg-sau-cutl::before, #ganttBox .gg-sau.gg-sau-cutr::after { position: absolute; top: 0; bottom: 0; width: 12px; z-index: 3; pointer-events: none;
+    display: flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; font-weight: 700; color: #1f2328; text-shadow: 0 0 2px rgba(255,255,255,0.9); }
+#ganttBox .gg-sau.gg-sau-cutl::before { content: '‹'; left: 0; background: linear-gradient(90deg, rgba(0,0,0,0.28), rgba(0,0,0,0)); }
+#ganttBox .gg-sau.gg-sau-cutr::after { content: '›'; right: 0; background: linear-gradient(270deg, rgba(0,0,0,0.28), rgba(0,0,0,0)); }
+#ganttBox .gg-nodate.gg-nodate-closed { border-style: dotted; font-style: italic; }
+/* Линия «сегодня» полупрозрачная */
+.gantt-inner .gg-today-line { opacity: 0.45; }
+/* Легенда этапов: отступ от последней строки, без второй рамки внутри общей */
+#ganttBox .gg-stage-legend { margin-top: 10px; border: 0; border-top: 1px solid var(--pg-card-border, rgba(128,128,128,0.25)); border-radius: 0; background: transparent; padding: 10px 14px 6px; }
 #ganttBox .gg-sau-col > i.gg-man { box-shadow: inset 0 0 0 2px #3949ab; }
 #ganttBox .gg-sau-col > i.gg-man::after { content: '✎'; position: absolute; right: 1px; top: 50%; transform: translateY(-50%); font-size: 8px; line-height: 1; color: #fff; text-shadow: 0 0 2px #1a237e; }
 
@@ -1074,8 +1099,6 @@ body.gg-lp-open .wrap { margin-right: calc(410px / 0.85); transition: margin-rig
 @media (max-width: 1100px) { body.gg-lp-open .wrap, body.gg-lp-open > .page, body.gg-lp-open .gg-page { margin-right: 0; } }
 .gg-today-line { z-index: 3; pointer-events: none; }
 .gg-mode-week .gg-today-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--uix-4cc46f, #2ecc71); box-shadow: 0 0 6px var(--uix-ra-76-196-111-0p55, rgba(46,204,113,0.55)); }
-#ganttBox .gg-sau-col > i.gg-sau-os { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,0.55) 0 2px, transparent 2px 5px); }
-.lg-chip.gg-sau-oschip { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,0.55) 0 2px, transparent 2px 5px) !important; }
 .gg-skel { padding: 10px 12px; }
 .gg-skel-row { display: flex; align-items: center; gap: 12px; height: 34px; border-bottom: 1px solid rgba(128,128,128,0.12); }
 .gg-skel-row i { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, rgba(128,128,128,0.16) 25%, rgba(128,128,128,0.30) 50%, rgba(128,128,128,0.16) 75%); background-size: 400% 100%; animation: ggSkel 1.3s ease-in-out infinite; }
@@ -1157,8 +1180,8 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
                 <div class="ms-dd-panel" id="fDeptPanel"></div>
             </div>
             <select id="fTeam"><option value="">Все команды</option></select>
-            <label>С <input type="date" id="fFrom"></label>
-            <label>По <input type="date" id="fTo"></label>
+            <label>С <span class="gg-date"><input type="text" id="fFromTxt" class="gg-date-txt" placeholder="дд.мм.гггг" inputmode="numeric" maxlength="10" autocomplete="off" aria-label="Начало периода, дд.мм.гггг"><input type="date" id="fFrom" class="gg-date-native" tabindex="-1" aria-hidden="true"><button type="button" class="gg-date-btn" data-for="fFrom" title="Выбрать дату в календаре" aria-label="Календарь">📅</button></span></label>
+            <label>По <span class="gg-date"><input type="text" id="fToTxt" class="gg-date-txt" placeholder="дд.мм.гггг" inputmode="numeric" maxlength="10" autocomplete="off" aria-label="Конец периода, дд.мм.гггг"><input type="date" id="fTo" class="gg-date-native" tabindex="-1" aria-hidden="true"><button type="button" class="gg-date-btn" data-for="fTo" title="Выбрать дату в календаре" aria-label="Календарь">📅</button></span></label>
             <select id="fView" style="display:none;" aria-hidden="true">
                 <option value="week">Недели</option>
                 <option value="day">Дни</option>
@@ -1194,10 +1217,13 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
                 <button type="button" data-v="norm" title="Ёмкость = экспертный коэффициент × нормативная численность"><span class="gg-l">Нормативная</span><span class="gg-s">Норм.</span></button>
                 <button type="button" data-v="fact" title="Ёмкость = экспертный коэффициент × фактическая численность (работающие сотрудники)"><span class="gg-l">Фактическая</span><span class="gg-s">Факт.</span></button>
             </div>
-            <div class="gg-seg gg-seg-multi" id="ggStatusSeg" role="group" aria-label="Статус" title="Можно выбрать несколько статусов">
-                <button type="button" data-v="planning"><span class="gg-l">Планирование</span><span class="gg-s">План.</span></button>
-                <button type="button" data-v="approved"><span class="gg-l">Утверждена</span><span class="gg-s">Утв.</span></button>
-                <button type="button" data-v="active">Активна</button>
+            <div class="gg-seg gg-seg-multi" id="ggStatusSeg" role="group" aria-label="Статус" title="«Статус АП», как в карте проверок. Можно выбрать несколько; «Завершено» в Ганте не показывается">
+                <button type="button" data-v="План">План</button>
+                <button type="button" data-v="Подготовка"><span class="gg-l">Подготовка</span><span class="gg-s">Подгот.</span></button>
+                <button type="button" data-v="Проверка"><span class="gg-l">Проверка</span><span class="gg-s">Провер.</span></button>
+                <button type="button" data-v="Реализация"><span class="gg-l">Реализация</span><span class="gg-s">Реализ.</span></button>
+                <button type="button" data-v="Оценка">Оценка</button>
+                <button type="button" data-v="Отмена" title="Отменённые проверки нагрузки не дают; по умолчанию скрыты">Отмена</button>
             </div>
             <button type="button" class="gg-xls-btn" id="ggXlsBtn" title="Выгрузить таблицу в Excel">⬇ Excel</button>
         </div>
@@ -1235,53 +1261,16 @@ body:not(.trk-theme-light) .gg-cf-no { background: transparent; color: #8fd19e; 
         <div class="it"><span class="sw archived"></span>Архив</div>
         <div class="it" style="margin-left:auto;font-style:italic;">Сегодняшний день выделен зелёным</div>
     </div>
-    <div class="gg-modal-mask" id="ggTaskMask">
-    <div class="gg-modal" role="dialog" aria-modal="true" aria-labelledby="ggTaskTitle">
-        <div class="gg-modal-head">
-            <div class="gg-modal-title" id="ggTaskTitle">Редактирование проверки</div>
-            <button type="button" class="gg-modal-close" id="ggTaskClose">✕</button>
-        </div>
-        <div class="gg-modal-body" id="ggTaskBody">
-            <div class="gg-error" id="ggTaskErr"></div>
-            <div class="gg-form-grid">
-                <div class="gg-field gg-span-2"><label>Иконка</label><input type="text" id="ggFIcon" maxlength="8"></div>
-                <div class="gg-field gg-span-10"><label>Название</label><input type="text" id="ggFName" readonly></div>
-                <div class="gg-field gg-span-3"><label>Направление</label><select id="ggFType"><option value="">Выберите направление</option><option value="розничная">Розничная</option><option value="корпоративная">Корпоративная</option></select></div>
-                <div class="gg-field gg-span-3"><label>Карман</label><select id="ggFPocket"><option value="">— вне кармана —</option></select></div>
-            </div>
-            <div class="gg-help" id="ggFPocketHint"></div>
-            <div class="gg-box">
-                <div class="gg-box-title">Этапы задачи</div>
-                <div class="gg-stage-grid" id="ggStages"></div>
-                <div class="gg-help">Указывается только дата начала этапа. Конец подтягивается автоматически на сервере; у последнего этапа — дедлайн задачи.</div>
-            </div>
-            <div class="gg-box">
-                <div class="gg-box-title">Отделы / тер банки</div>
-                <div class="gg-check-grid" id="ggDeptChecks"></div>
-            </div>
-            <div class="gg-box">
-                <div class="gg-box-title">Назначено</div>
-                <div class="gg-check-grid" id="ggAssignChecks"></div>
-            </div>
-            <div class="gg-box">
-                <div class="gg-box-title">Руководитель проверки</div>
-                <div class="gg-form-grid">
-                    <div class="gg-field gg-span-6"><label>Банк-руководитель *</label><select id="ggFLeadDept"></select></div>
-                    <div class="gg-field gg-span-6"><label>Сотрудник</label><select id="ggFLeadEmp"></select></div>
-                </div>
-            </div>
-            <div class="gg-modal-actions">
-                <button type="button" class="gg-btn" id="ggTaskCancel">Отмена</button>
-                <button type="button" class="gg-btn gg-btn-primary" id="ggTaskSave">Сохранить</button>
-            </div>
-        </div>
-    </div>
-</div>
+
 </div>
 
 <script>
 (function(){
 'use strict';
+
+/* Единая палитра карты: дни, недели, месяцы, легенда и Excel. */
+/* Группы как в карте (цвет статуса), внутри группы — свой оттенок у каждого этапа. */
+var GG_STAGE_COLORS = {'подготовка':'#dbe7f3','проверка_нжя':'#fde68a','проверка_соглЦА':'#f6c945','ос_проф':'#c6efce','реализация_возражения':'#a6e1b3','реализация_согласования':'#86d197','запас':'#4ade80','оценка_тб':'#16a34a'};
 
 var DAY_W = 44;
 var ROW_H = 42;
@@ -1292,6 +1281,60 @@ function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
         return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
     });
+}
+/* П.13: дата для показа — дд.мм.гггг; разбор ввода дд.мм.гггг (также д.м.гг) -> ISO или null */
+function ggRuDate(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '';
+    var p = iso.split('-'); return p[2] + '.' + p[1] + '.' + p[0];
+}
+function ggParseRu(s) {
+    var m = String(s || '').trim().match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{2}|\d{4})$/);
+    if (!m) return null;
+    var d = +m[1], mo = +m[2], y = +m[3]; if (y < 100) y += 2000;
+    var dt = new Date(y, mo - 1, d);
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+    return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+}
+function ggDateSync() {
+    ['fFrom', 'fTo'].forEach(function(id) {
+        var n = document.getElementById(id), t = document.getElementById(id + 'Txt');
+        if (n && t && document.activeElement !== t) { t.value = ggRuDate(n.value); t.classList.remove('gg-date-bad'); }
+    });
+}
+function ggDateInit() {
+    ['fFrom', 'fTo'].forEach(function(id) {
+        var n = document.getElementById(id), t = document.getElementById(id + 'Txt');
+        var b = document.querySelector('.gg-date-btn[data-for="' + id + '"]');
+        if (!n || !t) return;
+        var fromNative = function() { t.value = ggRuDate(n.value); t.classList.remove('gg-date-bad'); t.title = ''; };
+        n.addEventListener('change', fromNative); n.addEventListener('input', fromNative);
+        t.addEventListener('input', function() {
+            var v = t.value.replace(/[^\d.]/g, '');
+            if (!/^\d{1,2}(\.\d{0,2}(\.\d{0,4})?)?$/.test(v)) {
+                var dg = v.replace(/\D/g, '').slice(0, 8);
+                v = dg.slice(0, 2) + (dg.length > 2 ? '.' + dg.slice(2, 4) : '') + (dg.length > 4 ? '.' + dg.slice(4) : '');
+            }
+            if (v !== t.value) t.value = v;
+            t.classList.remove('gg-date-bad'); t.title = '';
+        });
+        var commit = function() {
+            if (!t.value.trim()) { fromNative(); return true; }
+            var iso = ggParseRu(t.value);
+            if (!iso) { t.classList.add('gg-date-bad'); t.title = 'Введите дату в формате дд.мм.гггг'; return false; }
+            t.value = ggRuDate(iso); t.classList.remove('gg-date-bad'); t.title = '';
+            if (n.value !== iso) { n.value = iso; n.dispatchEvent(new Event('change', { bubbles: true })); }
+            return true;
+        };
+        t.addEventListener('change', commit); t.addEventListener('blur', commit);
+        t.addEventListener('keydown', function(ev) {
+            if (ev.key === 'Enter') { ev.preventDefault(); if (commit()) { var a = document.getElementById('fApply'); if (a) a.click(); } }
+        });
+        if (b) b.addEventListener('click', function() {
+            try { if (typeof n.showPicker === 'function') { n.showPicker(); return; } } catch (e) {}
+            n.style.pointerEvents = 'auto'; n.focus(); n.click(); n.style.pointerEvents = '';
+        });
+    });
+    ggDateSync();
 }
 function fmtD(iso) {
     if (!iso) return '';
@@ -1309,13 +1352,15 @@ function isoAddDays(iso, n) {
     return y + '-' + m + '-' + dd;
 }
 
-/* Инициализация диапазона — полгода от понедельника текущей недели */
+/* Инициализация диапазона (недельный режим по умолчанию): 180 дней от понедельника текущей недели,
+   конец округляется вверх до воскресенья — 26 полных недель */
 function initDates() {
     var t = new Date();
     var wd = t.getDay();
     var diff = (wd === 0) ? -6 : (1 - wd);
     var mon = new Date(t.getTime() + diff * 86400000);
-    var end = new Date(mon.getFullYear(), mon.getMonth() + 6, mon.getDate());
+    var end = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 179);
+    while (end.getDay() !== 0) end.setDate(end.getDate() + 1);
     // PATCH v1.0.5: toISOString даёт UTC-сдвиг; пишем вручную
     var iso = function(d) {
         var y = d.getFullYear();
@@ -1327,7 +1372,8 @@ function initDates() {
     document.getElementById('fTo').value = iso(end);
 }
 
-var WEEK_W = 46;         /* ширина недельной колонки (уже, подпись в 2 строки) */
+var WEEK_W_MIN = 46;     /* минимальная ширина недельной колонки (подпись в 2 строки) */
+var WEEK_W = WEEK_W_MIN; /* П.14: фактическая ширина — растягивается на свободное место, см. ggFitWeekW */
 var MONTH_COLORS = ['#3b5ba5','#2e8b7a','#a5683b','#6a4ba5','#a53b5b','#5b8b2e','#8b7a2e','#2e6aa5','#a53b8b','#4ba58b','#a5a53b','#7a2ea5'];
 var MONTH_NAMES = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
 
@@ -1360,11 +1406,12 @@ function buildWeeks(days) {
 /* Этап, активный в понедельник недели: stage.start <= mon <= stage.end */
 function stageAtMonday(stages, mon) {
     if (!stages) return null;
-    for (var i = 0; i < stages.length; i++) {
+    /* v1.26: при пересечении — крайний этап (как на сервере); этап из карты считается с понедельника своей недели */
+    for (var i = stages.length - 1; i >= 0; i--) {
         var st = stages[i];
         if (!st.start) continue;
-        var end = st.end || st.start;
-        if (st.start <= mon && mon <= end) return st;
+        var end = st.end || st.start, beg = st.week_start || st.start;
+        if (beg <= mon && mon <= end) return st;
     }
     return null;
 }
@@ -1374,15 +1421,19 @@ function stageAtMonday(stages, mon) {
    розничная -> x2, корпоративная -> x1.5, иначе (или рядовой банк) -> x1. */
 function leadCoef(task, bankId) {
     if (!task || !bankId) return 1;
+    /* v1.26: коэффициент банка приходит с сервера (audit_map_import.bank_coefs) — тот же, что в карте и рейтинге */
+    if (task.bank_coefs && typeof task.bank_coefs === 'object') return +task.bank_coefs[bankId] || 0;
     if ((task.lead_department || '') !== bankId) return 1;
     var tp = task.task_type || '';
+    if (tp === 'РК') tp = 'розничная'; else if (tp === 'КР') tp = 'корпоративная';
     if (tp === 'розничная') return 2;
     if (tp === 'корпоративная') return 1.5;
     return 1;
 }
 /* Нагрузка задачи в неделю для КОНКРЕТНОГО банка (с учётом коэффициента). */
-function taskBankLoadAtMonday(task, bankId, mon) {
+function taskBankLoadAtMonday(task, bankId, mon, span) {
     if (ggZeroAt(task, mon)) return 0;
+    if (task.task_kind === 'other') return ggOtherActiveAt(task, mon, span) ? (+(task.other_loads || {})[bankId] || 0) : 0;
     var _ov = ggTovGet(task.id, bankId, mondayOf(mon));
     if (_ov != null) return _ov;
     var st = stageAtMonday(task.stages, mon);
@@ -1403,6 +1454,7 @@ function ggTovAny(tid, mon) { return !!ggTaskOvAny[tid + '|' + mon]; }
 /* Расчётная нагрузка проверки на банк в неделю (без ручной правки) */
 /* Задачи «Другое»: несколько периодов (10.11–22.11 + 01.12–20.12); span — длина окна в днях */
 function ggOtherActiveAt(t, day, span) {
+    if (t.ap_status !== 'В работе') return false;
     var end = span > 1 ? isoAddDays(day, span - 1) : day;
     var prs = t.periods || [];
     if (prs.length) return prs.some(function(p) { return p.start <= end && (p.end || p.start) >= day; });
@@ -1413,7 +1465,8 @@ function ggOtherActiveAt(t, day, span) {
 function ggTaskCalcAt(t, did, mon) {
     if (ggZeroAt(t, mon)) return 0;
     if ((t.task_kind || 'audit') === 'other') {
-        var lc = (t.load_coef != null ? +t.load_coef : 0) || 0;
+        var loads = t.other_loads || {};
+        var lc = did ? (+loads[did] || 0) : Math.max.apply(null, [0].concat(Object.keys(loads).map(function(d) { return +loads[d] || 0; })));
         if (lc <= 0) return 0;
         return ggOtherActiveAt(t, mon, 7) ? lc : 0;
     }
@@ -1426,9 +1479,6 @@ function ggPeriodWeeks(mode, p) {
     if (mode === 'month') return (p.mons || []).slice();
     return [mondayOf(p)];
 }
-var ggTaskState = { loaded:false, tasksById:{}, employees:[], departments:[] };
-var ggTaskCurrent = null;
-var GG_STAGE_ORDER = ['подготовка','проверка_нжя','проверка_соглЦА','ос_проф','реализация_возражения','реализация_согласования','запас','оценка_тб'];
 var GG_STAGE_LABELS = { 'подготовка':'Подготовка', 'проверка_нжя':'Проверка НЖЯ', 'проверка_соглЦА':'Проверка согл. ЦА', 'ос_проф':'ОС проф.', 'реализация_возражения':'Реализация возражения', 'реализация_согласования':'Реализация согласования', 'запас':'Запас', 'оценка_тб':'Оценка ТБ' };
 
 function isOffDay(iso) {
@@ -1470,12 +1520,12 @@ function participantRowsHtml(t, periods, mode, trackW, cellW) {
             if (mode === 'month') {
                 var _ms = p.mons || [], _sum = 0;
                 _isMan = false;
-                _ms.forEach(function(mn) { _sum += taskBankLoadAtMonday(t, did, mn); if (ggTovGet(t.id, did, mn) != null) _isMan = true; });
+                _ms.forEach(function(mn) { _sum += taskBankLoadAtMonday(t, did, mn, 7); if (ggTovGet(t.id, did, mn) != null) _isMan = true; });
                 v = _ms.length ? _sum / _ms.length : 0;
                 _note = ' (среднее за ' + _ms.length + ' нед.)';
             } else {
                 var mon = (mode === 'week') ? p.mon : p;
-                v = taskBankLoadAtMonday(t, did, mon);
+                v = taskBankLoadAtMonday(t, did, mon, mode === 'day' ? 1 : 7);
                 _isMan = ggTovGet(t.id, did, mondayOf(mon)) != null;
             }
             if (v <= 0) return;
@@ -1583,145 +1633,52 @@ function msInit() {
     });
 }
 
-function ggTaskMask(){ return document.getElementById('ggTaskMask'); }
-function ggTaskErr(msg) {
-    var e = document.getElementById('ggTaskErr');
-    if (!msg) { e.classList.remove('open'); e.textContent = ''; return; }
-    e.textContent = msg; e.classList.add('open');
-}
-function ggNormList(v) { return Array.isArray(v) ? v.slice() : []; }
-function ggTaskClone(o) { return JSON.parse(JSON.stringify(o || {})); }
-function ggTaskSelectedChecks(boxId) {
-    return Array.from(document.querySelectorAll('#' + boxId + ' input[type="checkbox"]:checked')).map(function(x){ return x.value; });
-}
-function ggTaskBuildStages(stages) {
-    var box = document.getElementById('ggStages'); box.innerHTML = '';
-    GG_STAGE_ORDER.forEach(function(k){
-        var v = ''; (stages || []).forEach(function(st){ if (st && st.key === k) v = st.start || ''; });
-        box.insertAdjacentHTML('beforeend', '<div class="gg-field"><label>' + esc(GG_STAGE_LABELS[k] || k) + '</label><input type="date" data-stage-key="' + esc(k) + '" value="' + esc(v) + '"></div>');
-    });
-}
-function ggTaskBuildDeptChecks(selected) {
-    var box = document.getElementById('ggDeptChecks'); var sel = {}; (selected || []).forEach(function(x){ sel[x] = true; }); box.innerHTML = '';
-    (ggTaskState.departments || []).forEach(function(d){ box.insertAdjacentHTML('beforeend', '<label class="gg-check"><input type="checkbox" class="gg-dept-chk" value="' + esc(d.id) + '"' + (sel[d.id] ? ' checked' : '') + '><span>' + esc(d.name) + '</span></label>'); });
-}
-function ggTaskBuildAssignChecks(selected) {
-    var box = document.getElementById('ggAssignChecks'); var deptSel = {}; ggTaskSelectedChecks('ggDeptChecks').forEach(function(x){ deptSel[x] = true; }); var sel = {}; (selected || []).forEach(function(x){ sel[x] = true; }); box.innerHTML = '';
-    (ggTaskState.employees || []).filter(function(e){ return !Object.keys(deptSel).length || deptSel[e.department_id]; }).forEach(function(e){ var dep = e.department || ''; box.insertAdjacentHTML('beforeend', '<label class="gg-check"><input type="checkbox" class="gg-asg-chk" value="' + esc(e.id) + '"' + (sel[e.id] ? ' checked' : '') + '><span>' + esc(e.name) + (dep ? ' · ' + esc(dep) : '') + '</span></label>'); });
-}
-function ggTaskRebuildLeadOptions(preserveEmp) {
-    var deptSel = ggTaskSelectedChecks('ggDeptChecks'); var ld = document.getElementById('ggFLeadDept'); var le = document.getElementById('ggFLeadEmp'); var curDept = ld.value; var curEmp = le.value;
-    ld.innerHTML = deptSel.length ? '' : '<option value="">Сначала выберите банки-участники</option>';
-    deptSel.forEach(function(id){ var d = (ggTaskState.departments || []).find(function(x){ return x.id === id; }); ld.insertAdjacentHTML('beforeend', '<option value="' + esc(id) + '">' + esc(d ? d.name : id) + '</option>'); });
-    if (deptSel.indexOf(curDept) >= 0) ld.value = curDept; else if (deptSel.length) ld.value = deptSel[0]; else ld.value = '';
-    var leadDept = ld.value; le.innerHTML = '<option value="">Не выбран</option>';
-    (ggTaskState.employees || []).filter(function(e){ return leadDept && e.department_id === leadDept; }).forEach(function(e){ le.insertAdjacentHTML('beforeend', '<option value="' + esc(e.id) + '">' + esc(e.name) + '</option>'); });
-    if (preserveEmp && curEmp) le.value = curEmp; if (le.value !== curEmp && preserveEmp && curEmp) le.value = '';
-}
-var ggTaskPocketsCache = null;
-function ggTaskLoadPockets() {
-    if (ggTaskPocketsCache) return Promise.resolve(ggTaskPocketsCache);
-    return fetch('/api/plugins/pockets/data', {credentials:'same-origin'})
-        .then(function(r){ return r.json(); })
-        .then(function(d){ ggTaskPocketsCache = (d && (d.all_pockets || d.pockets)) || []; return ggTaskPocketsCache; })
-        .catch(function(){ ggTaskPocketsCache = []; return ggTaskPocketsCache; });
-}
-function ggTaskFillPocket(dir, cur) {
-    var sel = document.getElementById('ggFPocket');
-    if (!sel) return;
-    var hint = document.getElementById('ggFPocketHint');
-    var apply = function(list) {
-        // карманы ведутся по годам: берём год даты начала проверки
-        var yr = String(((ggTaskCurrent && ggTaskCurrent.start_date) || '').slice(0, 4) || new Date().getFullYear());
-        var opts = list.filter(function(p){ return dir && p.direction === dir && p.is_active && (p.year == null || String(p.year) === yr); });
-        var h = '<option value="">— вне кармана —</option>', found = !cur;
-        opts.forEach(function(p){ if (p.name === cur) found = true;
-            h += '<option value="' + esc(p.name) + '">' + esc(p.name) + '</option>'; });
-        var warn = false;
-        if (!found && cur) { warn = true;
-            h += '<option value="' + esc(cur) + '">' + esc(cur) + ' (нет в справочнике)</option>'; }
-        sel.innerHTML = h;
-        sel.value = cur || '';
-        if (warn) sel.setAttribute('data-pk-warn', '1'); else sel.removeAttribute('data-pk-warn');
-        if (hint) hint.textContent = !dir
-            ? 'Сначала выберите направление.'
-            : (warn ? 'Старое значение: карман вне справочника. Выберите из списка.'
-                    : (opts.length ? 'Карманы направления «' + dir + '» на ' + yr + ' год. Новые — в «🗂 Карманы → 📋 Справочник и планы».'
-                                   : 'На ' + yr + ' год для направления «' + dir + '» карманов нет — добавьте их в «🗂 Карманы».'));
-    };
-    if (ggTaskPocketsCache) { apply(ggTaskPocketsCache); return; }
-    apply([]);
-    ggTaskLoadPockets().then(function(list){ if (ggTaskMask().classList.contains('open')) apply(list); });
-}
-document.addEventListener('change', function(e){ if (e.target && e.target.id === 'ggFType') {
-    var sel = document.getElementById('ggFPocket'); var cur = (sel && !sel.getAttribute('data-pk-warn')) ? sel.value : '';
-    ggTaskFillPocket(e.target.value, cur);
-}});
-function ggTaskFillForm(task) {
-    ggTaskCurrent = ggTaskClone(task);
-    document.getElementById('ggFIcon').value = task.icon || '📋';
-    document.getElementById('ggFName').value = task.name || '';
-    document.getElementById('ggFType').value = task.task_type || '';
-    ggTaskFillPocket(task.task_type || '', task.pocket || '');
-    ggTaskBuildStages(task.stages || []);
-    ggTaskBuildDeptChecks(ggNormList(task.department_ids));
-    ggTaskBuildAssignChecks(ggNormList(task.assignees));
-    ggTaskRebuildLeadOptions(false);
-    document.getElementById('ggFLeadDept').value = task.lead_department || document.getElementById('ggFLeadDept').value || '';
-    ggTaskRebuildLeadOptions(true);
-    document.getElementById('ggFLeadEmp').value = task.lead_employee || '';
-    ggTaskErr(''); ggTaskMask().classList.add('open');
-}
-function ggTaskLoadState() {
-    if (ggTaskState.loaded) return Promise.resolve(ggTaskState);
-    return fetch('/api/tracker/state?log_days=0', {credentials:'same-origin'}).then(function(r){ return r.json(); }).then(function(d){
-        if (!d || !d.success) throw new Error('Не удалось загрузить данные задач');
-        ggTaskState.loaded = true; ggTaskState.employees = d.employees || []; ggTaskState.departments = d.departments || []; ggTaskState.tasksById = {};
-        (d.tasks || []).forEach(function(t){ ggTaskState.tasksById[t.id] = t; }); return ggTaskState;
-    });
-}
-function ggTaskOpen(taskId) {
-    ggTaskLoadState().then(function(){ var t = ggTaskState.tasksById[taskId]; if (!t) throw new Error('Задача не найдена'); ggTaskFillForm(t); }).catch(function(err){ ggTaskErr(err && err.message ? err.message : 'Ошибка загрузки формы'); ggTaskMask().classList.add('open'); });
-}
-function ggTaskClose() { ggTaskMask().classList.remove('open'); ggTaskErr(''); }
-function ggTaskPayload() {
-    var t = ggTaskClone(ggTaskCurrent || {});
-    t.icon = document.getElementById('ggFIcon').value.trim() || '📋';
-    t.name = t.name || document.getElementById('ggFName').value.trim();
-    t.task_type = document.getElementById('ggFType').value;
-    var _pkEl = document.getElementById('ggFPocket');
-    t.pocket = (_pkEl && _pkEl.value ? _pkEl.value : '').trim();
-    var _hint = document.getElementById('ggFPocketHint');
-    if (_hint) _hint.textContent = _pkEl && _pkEl.getAttribute('data-pk-warn')
-        ? 'Старое значение: карман вне справочника. Выберите из списка.'
-        : 'Карманы задаются в «Планирование → 🗂 Карманы».';
-    t.department_ids = ggTaskSelectedChecks('ggDeptChecks');
-    t.assignees = ggTaskSelectedChecks('ggAssignChecks');
-    t.lead_department = document.getElementById('ggFLeadDept').value;
-    t.lead_employee = document.getElementById('ggFLeadEmp').value;
-    var stages = {}; Array.from(document.querySelectorAll('#ggStages input[data-stage-key]')).forEach(function(inp){ stages[inp.getAttribute('data-stage-key')] = inp.value || ''; });
-    t.stages = stages;
-    if ((t.task_kind || 'audit') === 'other') { t.lead_department = ''; t.lead_employee = ''; t.stages = {}; }
-    return t;
-}
-function ggTaskSave() {
-    var body = document.getElementById('ggTaskBody'); var p = ggTaskPayload();
-    var isOther = (p.task_kind || 'audit') === 'other';
-    if (!isOther) {
-        if (!p.department_ids.length) { ggTaskErr('Нужно выбрать минимум один банк-участник.'); return; }
-        if (!p.lead_department) { ggTaskErr('Нужно выбрать банк-руководитель.'); return; }
-        if (p.department_ids.indexOf(p.lead_department) < 0) { ggTaskErr('Банк-руководитель должен входить в состав участников.'); return; }
+var ggEditor = null;
+function ggOpenTaskEditor(taskId) {
+    if (ggEditor) return;
+    var focus = document.activeElement;
+    var mask = document.createElement('div'); mask.className = 'gg-shared-editor';
+    mask.setAttribute('role', 'dialog'); mask.setAttribute('aria-modal', 'true'); mask.setAttribute('aria-label', 'Редактирование проверки');
+    var closeButton = document.createElement('button');
+    closeButton.type = 'button'; closeButton.className = 'gg-editor-close';
+    closeButton.textContent = '✕'; closeButton.setAttribute('aria-label', 'Закрыть редактор проверки');
+    closeButton.addEventListener('click', function() { close(false); });
+    var frame = document.createElement('iframe');
+    frame.title = 'Редактирование проверки';
+    var theme = document.body.classList.contains('trk-theme-light') ? 'light' : 'dark';
+    frame.src = '/?task_editor=' + encodeURIComponent(taskId) + '&theme=' + theme;
+    mask.appendChild(frame); mask.appendChild(closeButton); mask._inert = [];
+    var scroll = {x: window.scrollX, y: window.scrollY, overflow: document.body.style.overflow};
+    document.body.style.overflow = 'hidden';
+    Array.from(document.body.children).forEach(function(el) { if (el !== mask && el.tagName !== 'SCRIPT' && !el.inert) { el.inert = true; mask._inert.push(el); } });
+    function close(saved) {
+        if (!ggEditor) return;
+        ggEditor = null;
+        window.removeEventListener('message', receive);
+        document.removeEventListener('keydown', onKey, true);
+        mask._inert.forEach(function(el) { el.inert = false; });
+        mask.remove(); document.body.style.overflow = scroll.overflow;
+        window.scrollTo(scroll.x, scroll.y);
+        if (focus && focus.isConnected) focus.focus({preventScroll: true});
+        if (saved) ggReload();
     }
-    var _o = ggTaskCurrent || {}, _dd = [];
-    Object.keys(p.stages || {}).forEach(function(k) { var ov = ''; (Array.isArray(_o.stages) ? _o.stages : []).forEach(function(x) { if (x && x.key === k) ov = x.start || ''; }); if ((p.stages[k] || '') !== ov) { if (p.stages[k]) _dd.push(p.stages[k]); if (ov) _dd.push(ov); } });
-    if (!ggRetroOk(_dd.length ? _dd : [p.start_date])) return;
-    ggTaskErr(''); body.classList.add('gg-saving');
-    var _hdrs = {'Content-Type':'application/json'};
-    if (window.__ggCsrf) _hdrs['X-CSRF-Token'] = window.__ggCsrf;
-    fetch('/api/tracker/task/save', { method:'POST', credentials:'same-origin', headers:_hdrs, body: JSON.stringify(p) })
-        .then(function(r){ return r.json().then(function(d){ return {ok:r.ok, data:d}; }); })
-        .then(function(res){ body.classList.remove('gg-saving'); if (!res.ok || !res.data || !res.data.success) throw new Error((res.data && (res.data.error || res.data.message)) || 'Ошибка сохранения'); ggTaskState.loaded = false; ggTaskClose(); load(); })
-        .catch(function(err){ body.classList.remove('gg-saving'); ggTaskErr(err && err.message ? err.message : 'Ошибка сохранения'); });
+    function receive(e) {
+        if (e.origin !== location.origin || e.source !== frame.contentWindow) return;
+        var d = e.data;
+        if (!d || d.type !== 'tracker:task-editor' || String(d.id) !== String(taskId)) return;
+        if (d.action === 'saved' || d.action === 'cancel') close(d.action === 'saved');
+        else if (d.action === 'ready') closeButton.hidden = true;
+        else if (d.action === 'error') { closeButton.hidden = false; closeButton.focus(); }
+        else if (d.action === 'focus-close' && !closeButton.hidden) closeButton.focus();
+    }
+    function onKey(e) {
+        if (e.key === 'Escape') { e.preventDefault(); close(false); }
+        else if (e.key === 'Tab' && !closeButton.hidden) { e.preventDefault(); closeButton.focus(); }
+    }
+    ggEditor = {frame: frame};
+    window.addEventListener('message', receive);
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(mask); closeButton.focus();
 }
 
 function loadMeta() {
@@ -1740,9 +1697,11 @@ function loadMeta() {
         });
 }
 
-/* Карман ПВР: сравнение без учёта регистра и пробелов («ПВР», «пвр », «Пвр»). */
+/* Карман ПВР: любое название, где встречается «ПВР» без учёта регистра и пробелов
+   («ПВР», «ПВР_2027», «ПВР_розн», «Применение ПВР 2026»). */
 function ggIsPvrPocket(p) {
-    return String(p || '').replace(/\s+/g, '').toLowerCase() === 'пвр';
+    var t = String(p || '').replace(/\s+/g, '').toLowerCase();
+    return t.indexOf('пвр') !== -1 || t.indexOf('pvr') !== -1;
 }
 /* Фильтр «Розничная без ПВР»: карман ПВР в списке карманов недоступен. */
 var GG_TYPE_NO_PVR = 'розничная_без_пвр';
@@ -1777,6 +1736,7 @@ document.addEventListener('click', function(ev) {
     location.reload();
 });
 function load() {
+    ggDateSync();
     var box = document.getElementById('ganttBox');
     box.innerHTML = ggSkeleton();
     var q = '?from=' + encodeURIComponent(document.getElementById('fFrom').value) +
@@ -1811,6 +1771,7 @@ function load() {
 
 function render(d) {
     window.__ggLastData = d;
+    ggFitColsReset();
     ggDeptNames = d.dept_names || {};
     ggHolidays = d.holidays || {};
     ggTaskOv = {}; ggTaskOvAny = {}; ggTasksById = {};
@@ -1829,7 +1790,110 @@ function render(d) {
         if (_bb) _bb.scrollLeft = ggKeepScroll.b;
         ggKeepScroll = null;
     }
+    ggFitCols();
     setupSlider();
+    ggFitHeightsAfterRender();
+}
+/* П.7: подгонка высоты может убрать/добавить вертикальную полосу прокрутки и изменить ширину области —
+   тогда недели/месяцы пересчитываются один раз заново. */
+var ggFitPass = false;
+function ggFitHeightsAfterRender() {
+    var bb = document.getElementById('banksBox'), w0 = bb ? bb.clientWidth : 0;
+    ggFitHeights();
+    var v = (document.getElementById('fView') || {}).value;
+    if (!ggFitPass && bb && Math.abs(bb.clientWidth - w0) > 2 && (v === 'week' || v === 'month')) {
+        ggFitPass = true; try { ggRerender(); } finally { ggFitPass = false; }
+    } else { ggFitCols(); }
+}
+
+/* 25.12.2026: на краю области прокрутки шкала не обрезает колонку. Если шкала не влезает, ширина Ганта
+   и таблицы банков подрезается до целого числа колонок, а после прокрутки позиция выравнивается по
+   границе колонки (в начале и в конце прокрутки — без сдвига). */
+function ggColW() {
+    var v = (document.getElementById('fView') || {}).value;
+    return v === 'week' ? WEEK_W : (v === 'month' ? MONTH_W : DAY_W);
+}
+function ggFitColsReset() {
+    ['ganttBox', 'banksBox'].forEach(function(id) { var b = document.getElementById(id); if (b) b.style.width = ''; });
+}
+function ggFitCols() {
+    ggFitColsReset();
+    var cw = ggColW(); if (!(cw > 0)) return;
+    var nameW = window.innerWidth <= 700 ? 220 : NAME_W;
+    ['ganttBox', 'banksBox'].forEach(function(id) {
+        var b = document.getElementById(id);
+        if (!b || b.offsetParent === null || b.scrollWidth <= b.clientWidth + 2) return;
+        var c = b.querySelector('.gg-corner'), nw = c ? c.offsetWidth : nameW;
+        for (var k = 0; k < 2; k++) {
+            var rem = (b.clientWidth - nw) % cw;
+            if (rem < 0.5 || cw - rem < 0.5) break;
+            b.style.width = (b.getBoundingClientRect().width / ggZoomOf(b) - rem) + 'px';
+        }
+    });
+}
+function ggZoomOf(el) {
+    var z = 1;
+    for (var e = el; e && e.nodeType === 1; e = e.parentElement) { var v = parseFloat(getComputedStyle(e).zoom); if (v > 0) z *= v; }
+    return z;
+}
+/* П.7: высота таблиц под окно. «Банки»: строка от GG_BROW_MIN до GG_BROW_MAX px так, чтобы все банки
+   и «Итого» были видны без прокрутки внутри таблицы; если окно ниже — минимальная строка и прокрутка.
+   «Проверки»: высота области = окно (под «Банками» — всё окно, в режиме «Проверки» — от верха таблицы до низа окна). */
+var GG_BROW_MIN = 34, GG_BROW_MAX = 64, GG_FIT_GAP = 14;
+function ggFitHeights() {
+    var vh = window.innerHeight, sy = window.scrollY || 0;
+    var bb = document.getElementById('banksBox'), gb = document.getElementById('ganttBox');
+    if (bb && bb.offsetParent !== null && bb.querySelector('.gg-load-tbl')) {
+        var z = ggZoomOf(bb), rows = bb.querySelectorAll('.gg-body > .gg-row');
+        var hdr = bb.querySelector('.gg-header'), hh = hdr ? hdr.offsetHeight : 70;
+        var top = bb.getBoundingClientRect().top + sy;
+        var chrome = bb.offsetHeight - bb.clientHeight;
+        var avail = (vh - Math.min(top, vh * 0.6) - GG_FIT_GAP) / z;
+        var n = Math.max(1, rows.length);
+        var rh = Math.floor((avail - chrome - hh - 2) / n);
+        var fits = rh >= GG_BROW_MIN;
+        rh = Math.max(GG_BROW_MIN, Math.min(GG_BROW_MAX, rh));
+        var pad = rh >= 46 ? 6 : (rh >= 38 ? 4 : 3);
+        bb.style.setProperty('--gg-brow', rh + 'px');
+        bb.style.setProperty('--gg-bpad', pad + 'px');
+        bb.style.maxHeight = fits ? 'none' : (Math.max(hh + chrome + GG_BROW_MIN * 4, (vh - GG_FIT_GAP) / z)) + 'px';
+        /* шрифт: по высоте ячейки, но число должно влезать по ширине (самое длинное в строках банков / в «Итого») */
+        var cell = bb.querySelector('.gg-load-cell'), cw = cell ? cell.offsetWidth : 40, ch = rh - 2 * pad;
+        /* ширина самого длинного числа меряется реальным шрифтом ячейки (canvas, кегль 10px), без оценки «0.6 на символ» */
+        var cv = ggFitHeights._cv || (ggFitHeights._cv = document.createElement('canvas').getContext('2d'));
+        function w10(sel) {
+            var cs0 = bb.querySelector(sel), m = 1;
+            if (!cs0) return m;
+            var st = getComputedStyle(cs0);
+            cv.font = (st.fontWeight || '400') + ' 10px ' + st.fontFamily;
+            var seen = {};
+            Array.prototype.forEach.call(bb.querySelectorAll(sel), function(c) {
+                var t = (c.firstChild && c.firstChild.nodeType === 3) ? c.firstChild.nodeValue : '';
+                if (!t || seen[t]) return; seen[t] = 1;
+                var w = cv.measureText(t).width; if (w > m) m = w;
+            });
+            return m;
+        }
+        function fnt(w) { var byH = ch * 0.52, byW = (cw - 6) * 10 / (w * 0.99); return Math.max(12, Math.min(20, Math.floor(Math.min(byH, byW) * 2) / 2)); }
+        bb.style.setProperty('--gg-bfont', fnt(w10('.gg-row:not(.gg-load-total) .gg-load-cell')) + 'px');
+        bb.style.setProperty('--gg-bfont-tot', fnt(w10('.gg-load-total .gg-load-cell')) + 'px');
+    }
+    if (gb && gb.offsetParent !== null) {
+        var zg = ggZoomOf(gb), tg = gb.getBoundingClientRect().top + sy;
+        var below = !!(bb && bb.offsetParent !== null);
+        var hg = below ? (vh - GG_FIT_GAP) / zg : (vh - Math.min(tg, vh * 0.6) - GG_FIT_GAP) / zg;
+        gb.style.maxHeight = Math.max(300, Math.floor(hg)) + 'px';
+    }
+}
+var ggQuantT = null;
+function ggQuantize(el) {
+    if (ggQuantT) clearTimeout(ggQuantT);
+    ggQuantT = setTimeout(function() {
+        var cw = ggColW(), max = el.scrollWidth - el.clientWidth, x = el.scrollLeft;
+        if (!(cw > 0) || x <= 0.5 || x >= max - 0.5) return;
+        var t = Math.round(x / cw) * cw; if (t > max) t = Math.floor(max / cw) * cw;
+        if (Math.abs(t - x) > 0.5) el.scrollLeft = t;
+    }, 160);
 }
 
 function setupSlider() {
@@ -1852,12 +1916,12 @@ function setupSlider() {
         if (master === box) { if (banks) banks.scrollLeft = v; } else { box.scrollLeft = v; }
     };
     box.onscroll = function() {
-        if (master === box) syncSl();
+        if (master === box) { syncSl(); ggQuantize(box); }
         if (banks && banks.style.display !== 'none') banks.scrollLeft = box.scrollLeft;
     };
     if (banks) {
         banks.onscroll = function() {
-            if (master === banks) syncSl();
+            if (master === banks) { syncSl(); ggQuantize(banks); }
             box.scrollLeft = banks.scrollLeft;
         };
     }
@@ -1890,7 +1954,7 @@ function renderDay(d) {
         var dt = new Date(dk + 'T00:00:00');
         var wd = dt.getDay();
         var cls = 'gg-day';
-        if (wd === 0 || wd === 6) cls += ' weekend';
+        if (isOffDay(dk)) cls += ' weekend' + (wd === 0 || wd === 6 ? '' : ' holiday');
         if (dk === today) cls += ' today';
         html += '<div class="' + cls + '" style="width:' + DAY_W + 'px">';
         html += '<span class="gg-dow">' + DOW[wd] + '</span>';
@@ -1907,7 +1971,7 @@ function renderDay(d) {
     days.forEach(function(dk, i) {
         var dt = new Date(dk + 'T00:00:00');
         var wd = dt.getDay();
-        if (wd === 0 || wd === 6) {
+        if (isOffDay(dk)) {
             html += '<div class="gg-bg-cell" style="left:' + (i * DAY_W) + 'px;width:' + DAY_W + 'px"></div>';
         }
         if (dk === today) {
@@ -1919,7 +1983,7 @@ function renderDay(d) {
 
     /* Этапы задачи (зеркало db.py TASK_STAGE_*) */
     var STAGE_ORDER = ['подготовка','проверка_нжя','проверка_соглЦА','ос_проф','реализация_возражения','реализация_согласования','запас','оценка_тб'];
-    var STAGE_COLORS = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#7D9B6E','запас':'#A8A9AB','оценка_тб':'#A3A4A7'};
+    var STAGE_COLORS = GG_STAGE_COLORS;
     var STAGE_LABELS = {'подготовка':'Подготовка','проверка_нжя':'Проверка НЖЯ','проверка_соглЦА':'Проверка согл. ЦА','ос_проф':'ОС проф.','реализация_возражения':'Реализация возражения','реализация_согласования':'Реализация согласования','запас':'Запас','оценка_тб':'Оценка ТБ'};
     function dayIndex(ds) {
         if (!ds) return -1;
@@ -1948,7 +2012,7 @@ function renderDay(d) {
 
         html += '<div class="gg-row gg-task-row" data-tid="' + esc(t.id) + '">';
         html +=   '<div class="gg-name">';
-        html +=     '<span class="gg-dot gg-dot-' + cls + '"></span>';
+        html +=     '<span class="gg-dot gg-dot-' + cls + '"' + ggOverdueTitle(t) + '></span>';
         html +=     '<span class="gg-ico">' + esc(t.icon || '📋') + '</span>';
         html +=     '<span class="gg-task-name gg-expandable" data-exp-tid="' + esc(t.id) + '" title="Показать банки-участники">' +
                       '<span class="gg-caret">' + (ggExpanded[t.id] ? '\u25be' : '\u25b8') + '</span>' + esc(t.name) + '</span>';
@@ -1957,7 +2021,7 @@ function renderDay(d) {
         html +=   '<div class="gg-track" style="width:' + trackW + 'px">';
         /* Колбаска без подписи: блок на каждый день, цвет = этап, активный в этот день */
         var _ds = ggSausageHtml(t, days.map(function(dk) { return [dk]; }), DAY_W, STAGE_COLORS, STAGE_LABELS, function(i) { return fmtD(days[i]) + (isOffDay(days[i]) ? ' (выходной)' : ''); }, true);
-        if (!_ds) _ds = '<div class="gg-sau gg-sau-day" style="left:' + barLeft + 'px;width:' + barWidth + 'px" title="' + esc(title) + '"><span class="gg-sau-col" style="flex:1 1 auto"><i class="gg-sau-gap"></i></span></div>';
+        if (!_ds && (t.task_kind || 'audit') === 'other') _ds = '<div class="gg-sau gg-sau-day" style="left:' + barLeft + 'px;width:' + barWidth + 'px" title="' + esc(title) + '"><span class="gg-sau-col" style="flex:1 1 auto"><i class="gg-sau-gap"></i></span></div>';
         html += _ds;
         html +=   '</div>';
         html += '</div>';
@@ -1971,7 +2035,7 @@ function renderDay(d) {
     /* Легенда этапов */
     html += '<div class="gg-stage-legend">';
     STAGE_ORDER.forEach(function(k) {
-        html += '<span class="lg-item"><span class="lg-chip' + (k === 'ос_проф' ? ' gg-sau-oschip' : '') + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
+        html += '<span class="lg-item"><span class="lg-chip' + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
     });
     html += '</div>';
 
@@ -1991,12 +2055,13 @@ function renderWeek(d) {
     if (!days.length) { box.innerHTML = '<div class="empty">Пустой диапазон дат</div>'; return; }
 
     var STAGE_ORDER = ['подготовка','проверка_нжя','проверка_соглЦА','ос_проф','реализация_возражения','реализация_согласования','запас','оценка_тб'];
-    var STAGE_COLORS = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#7D9B6E','запас':'#A8A9AB','оценка_тб':'#A3A4A7'};
+    var STAGE_COLORS = GG_STAGE_COLORS;
     var STAGE_LABELS = {'подготовка':'Подготовка','проверка_нжя':'Проверка НЖЯ','проверка_соглЦА':'Проверка согл. ЦА','ос_проф':'ОС проф.','реализация_возражения':'Реализация возражения','реализация_согласования':'Реализация согласования','запас':'Запас','оценка_тб':'Оценка ТБ'};
 
     var weeks = buildWeeks(days);
     if (!weeks.length) { box.innerHTML = '<div class="empty">Пустой диапазон дат</div>'; return; }
     var todayMon = today ? mondayOf(today) : '';
+    WEEK_W = ggFitWeekW(weeks.length);
     var trackW = weeks.length * WEEK_W;
 
     /* Группировка недель по месяцам (по месяцу понедельника) для верхнего слоя */
@@ -2048,7 +2113,7 @@ function renderWeek(d) {
     tasks.forEach(function(t) {
         html += '<div class="gg-row gg-task-row" data-tid="' + esc(t.id) + '">';
         html +=   '<div class="gg-name">';
-        html +=     '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status||'active')) + '"></span>';
+        html +=     '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status||'active')) + '"' + ggOverdueTitle(t) + '></span>';
         html +=     '<span class="gg-ico">' + esc(t.icon || '📋') + '</span>';
         html +=     '<span class="gg-task-name gg-expandable" data-exp-tid="' + esc(t.id) + '" title="Показать банки-участники">' +
                       '<span class="gg-caret">' + (ggExpanded[t.id] ? '\u25be' : '\u25b8') + '</span>' + esc(t.name) + '</span>';
@@ -2069,7 +2134,7 @@ function renderWeek(d) {
     /* Легенда этапов */
     html += '<div class="gg-stage-legend">';
     STAGE_ORDER.forEach(function(k) {
-        html += '<span class="lg-item"><span class="lg-chip' + (k === 'ос_проф' ? ' gg-sau-oschip' : '') + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
+        html += '<span class="lg-item"><span class="lg-chip' + '" style="background:' + STAGE_COLORS[k] + '"></span>' + STAGE_LABELS[k] + '</span>';
     });
     html += '<span class="lg-item"><span class="lg-chip gg-sau-gapchip"></span>Нет активного этапа</span>';
     html += '</div>';
@@ -2088,30 +2153,74 @@ function ggFitMonthW(n) {
     if (!w) { var par = (gb && gb.parentElement) || document.body; w = par.clientWidth || window.innerWidth; }
     var nameW = window.innerWidth <= 700 ? 220 : NAME_W;
     var avail = w - nameW - 4;
-    return Math.max(64, Math.floor(avail / Math.max(1, n)));
+    /* П.7: дробная ширина (сотые px) — ось занимает всю ширину, без пустой полосы справа */
+    return Math.max(64, Math.floor(avail / Math.max(1, n) * 100) / 100);
+}
+/* П.14: недели растягиваются на ширину окна (не уже WEEK_W_MIN и не шире недели в режиме «Дни»). */
+function ggFitWeekW(n) {
+    var gb = document.getElementById('ganttBox'), bb = document.getElementById('banksBox');
+    var w = Math.max(gb ? gb.clientWidth : 0, bb ? bb.clientWidth : 0);
+    if (!w) { var par = (gb && gb.parentElement) || document.body; w = par.clientWidth || window.innerWidth; }
+    var nameW = window.innerWidth <= 700 ? 220 : NAME_W;
+    var fit = Math.floor((w - nameW - 4) / Math.max(1, n) * 100) / 100; /* П.7: дробная ширина — без пустой полосы справа */
+    return Math.min(7 * DAY_W, Math.max(WEEK_W_MIN, fit));
 }
 /* Колбаска проверки для «Недель» и «Месяцев»: сплошная полоса от первой до последней
    активной недели, внутри — блоки по неделям цвета этапа. Подписей нет.
    groups[i] — список понедельников, попадающих в колонку i (неделя: 1, месяц: 4–5). */
+function ggStageColor(st) {
+    if (!st) return '';
+    if (GG_STAGE_COLORS[st.key]) return GG_STAGE_COLORS[st.key];
+    if (st.virtual || st.key === 'map') {
+        var label = String(st.label || '').toLowerCase();
+        if (label.indexOf('подготов') >= 0) return GG_STAGE_COLORS['подготовка'];
+        if (label.indexOf('провер') >= 0) return GG_STAGE_COLORS['проверка_нжя'];
+        if (label.indexOf('ос проф') >= 0 || label.indexOf('реализа') >= 0 || label.indexOf('согласован') >= 0) return GG_STAGE_COLORS['ос_проф'];
+        if (label.indexOf('запас') >= 0 || label.indexOf('оцен') >= 0) return GG_STAGE_COLORS['оценка_тб'];
+    }
+    return '';
+}
+/* П.6: подсказка к красной точке — просрочка по окончанию этапа, как в карте */
+function ggOverdueTitle(t) {
+    if (!t.overdue) return '';
+    var e = t.stage_end ? fmtD(t.stage_end) : '';
+    return ' title="' + esc(e ? 'Просрочено: этап должен был закончиться ' + e : 'Просрочено') + '"';
+}
+/* Светлая заливка этапа (яркость > 0.7): в тёмной теме штриховка выходных — белая полупрозрачная */
+function ggIsLightColor(c) {
+    var m = /^#?([0-9a-f]{6})$/i.exec(String(c || '').trim());
+    if (!m) return false;
+    var n = parseInt(m[1], 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.7;
+}
 function ggSausageHtml(t, groups, cellW, COLORS, LABELS, perLbl, isDay) {
     var first = -1, last = -1;
     groups.forEach(function(mons, i) {
         var any = mons.some(function(mn) { return !!stageAtMonday(t.stages, mn) || ggTaskCalcAt(t, '', mn) > 0; });
         if (any) { if (first < 0) first = i; last = i; }
     });
-    if (first < 0) return '';
-    var left = first * cellW + 2, width = (last - first + 1) * cellW - 4;
-    var h = '<div class="gg-sau' + (isDay ? ' gg-sau-day' : '') + '" style="left:' + left + 'px;width:' + width + 'px">';
+    if (first < 0) {
+        if (t.no_date && t.closed === 'cancelled') return '<div class="gg-nodate gg-nodate-closed" title="Проверка отменена, дат этапов нет">отменена</div>';
+        if (t.no_date && t.closed === 'done') return '<div class="gg-nodate gg-nodate-closed" title="Проверка завершена, дат этапов нет">завершена</div>';
+        if (t.no_date) return '<div class="gg-nodate" title="В карте нет «Даты планируемого завершения» этапа. Укажите её в карте или в карточке проверки">нет даты</div>';
+        if (t.overdue && t.stage_end) return '<div class="gg-nodate gg-nodate-late" title="Этап должен был закончиться ' + esc(fmtD(t.stage_end)) + ', статус не сменён. Просроченный этап нагрузки не даёт">просрочено: этап до ' + esc(fmtD(t.stage_end)) + '</div>';
+        return '';
+    }
+    var left = first * cellW + 1, width = (last - first + 1) * cellW - 2;
+    /* Полоса продолжается за край выбранного периода: прямой край и стрелка */
+    var cutL = first === 0 && !!t.cut_left, cutR = last === groups.length - 1 && !!t.cut_right;
+    var cutT = (cutL ? 'Начинается раньше выбранного периода' + (t.real_start ? ' (с ' + fmtD(t.real_start) + ')' : '') : '') + (cutL && cutR ? '; ' : '') + (cutR ? 'Продолжается после выбранного периода' + (t.real_end ? ' (до ' + fmtD(t.real_end) + ')' : '') : '');
+    var h = '<div class="gg-sau' + (isDay ? ' gg-sau-day' : '') + (cutL ? ' gg-sau-cutl' : '') + (cutR ? ' gg-sau-cutr' : '') + '" style="left:' + left + 'px;width:' + width + 'px"' + (cutT ? ' data-cut="' + esc(cutT) + '"' : '') + '>';
     for (var i = first; i <= last; i++) {
         var mons = groups[i] || [], n = Math.max(1, mons.length);
-        h += '<span class="gg-sau-col" style="flex:0 1 ' + (cellW - ((i === first ? 2 : 0) + (i === last ? 2 : 0))) + 'px">';
+        h += '<span class="gg-sau-col" style="flex:0 1 ' + (cellW - ((i === first ? 1 : 0) + (i === last ? 1 : 0))) + 'px">';
         mons.forEach(function(mn) {
             var st = stageAtMonday(t.stages, mn);
-            var col = st ? (COLORS[st.key] || (window.uiC||String)('#888','#a0a0a0')) : ((t.task_kind === 'other' && ggTaskCalcAt(t, '', mn) > 0) ? '#8FA9C9' : '');
+            var col = st ? (ggStageColor(st) || (window.uiC||String)('#888','#a0a0a0')) : ((t.task_kind === 'other' && ggTaskCalcAt(t, '', mn) > 0) ? '#8FA9C9' : '');
             var man = ggTovAny(t.id, isDay ? mondayOf(mn) : mn);
             var off = isDay && isOffDay(mn);
-            var ttl = perLbl(i) + (isDay ? '' : ' · ' + fmtD(mn)) + ': ' + (st ? (LABELS[st.key] || st.key) : 'нет активного этапа') + (man ? ' · ✎ нагрузка задана вручную' : '');
-            h += '<i class="' + (col ? '' : 'gg-sau-gap') + (st && st.key === 'ос_проф' ? ' gg-sau-os' : '') + (man ? ' gg-man' : '') + (off ? ' gg-sau-off' : '') + '"' + (col ? ' style="background:' + col + '"' : '') + ' title="' + esc(ttl) + '"></i>';
+            var ttl = perLbl(i) + (isDay ? '' : ' · ' + fmtD(mn)) + ': ' + (st ? (LABELS[st.key] || st.label || st.key) : 'нет активного этапа') + (man ? ' · ✎ нагрузка задана вручную' : '') + (cutT && ((cutL && i === first) || (cutR && i === last)) ? ' · ' + cutT : '');
+            h += '<i class="' + (col ? '' : 'gg-sau-gap') + (man ? ' gg-man' : '') + (off ? ' gg-sau-off' + (ggIsLightColor(col) ? ' gg-sau-lt' : '') : '') + '"' + (col ? ' style="background:' + col + '"' : '') + ' title="' + esc(ttl) + '"></i>';
         });
         if (!mons.length) h += '<i class="gg-sau-gap"></i>';
         h += '</span>';
@@ -2140,7 +2249,7 @@ function renderMonth(d) {
     if (!tasks.length) { box.innerHTML = ggEmptyHtml(); clearBanks(); return; }
     var months = buildMonths(days);
     if (!months.length) { box.innerHTML = '<div class="empty">Пустой диапазон дат</div>'; return; }
-    var STAGE_COLORS = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#6E8F6A','запас':'#B0BEC5','оценка_тб':'#8FA9C9'};
+    var STAGE_COLORS = GG_STAGE_COLORS;
     var SL = GG_STAGE_LABELS;
     MONTH_W = ggFitMonthW(months.length);
     var trackW = months.length * MONTH_W;
@@ -2165,7 +2274,7 @@ function renderMonth(d) {
     html += '</div>';
     tasks.forEach(function(t) {
         html += '<div class="gg-row gg-task-row" data-tid="' + esc(t.id) + '"><div class="gg-name">';
-        html += '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status || 'active')) + '"></span>';
+        html += '<span class="gg-dot gg-dot-' + (t.overdue ? 'overdue' : (t.status || 'active')) + '"' + ggOverdueTitle(t) + '></span>';
         html += '<span class="gg-ico">' + esc(t.icon || '📋') + '</span>';
         html += '<span class="gg-task-name gg-expandable" data-exp-tid="' + esc(t.id) + '" title="Показать банки-участники"><span class="gg-caret">' + (ggExpanded[t.id] ? '\u25be' : '\u25b8') + '</span>' + esc(t.name) + '</span>';
         html += '<button type="button" class="gg-edit" data-edit-tid="' + esc(t.id) + '" title="Редактировать" aria-label="Редактировать">✏️</button>';
@@ -2205,13 +2314,15 @@ var ggMetric = (function() { try { var v = localStorage.getItem('gg.metric'); re
 var ggHcMode = (function() { try { return localStorage.getItem('gg.hc') === 'fact' ? 'fact' : 'norm'; } catch (e) { return 'norm'; } })();
 /* «с предварительными» убрано: какие статусы учитывать, решает фильтр статусов */
 var ggIncPlan = true;
-var GG_STATUS_ALL = ['planning', 'approved', 'active'];
+/* Фильтр статусов (решение 24.12.2026): «Статус АП», как в карте, все кроме «Завершено»; «Отмена» по умолчанию снята */
+var GG_STATUS_ALL = ['План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка', 'Отмена'];
+var GG_STATUS_DEF = ['План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка'];
 var ggStatusSel = (function() {
     try {
-        var v = JSON.parse(localStorage.getItem('gg.status3') || 'null');
+        var v = JSON.parse(localStorage.getItem('gg.status4') || 'null');
         if (Array.isArray(v)) { v = v.filter(function(x) { return GG_STATUS_ALL.indexOf(x) >= 0; }); if (v.length) return v; }
     } catch (e) {}
-    return GG_STATUS_ALL.slice();
+    return GG_STATUS_DEF.slice();
 })();
 /* Завершённые и отменённые проверки не дают нагрузку: с даты zero_from вес = 0 */
 function ggZeroAt(t, day) { return !!(t && t.zero_from && day >= t.zero_from); }
@@ -2306,14 +2417,15 @@ function renderBanks(d, periods, mode, cellW, STAGE_COLORS, STAGE_LABELS) {
     /* вклад проверки в банк на дату day (понедельник недели / день) */
     function ggContribAt(t, did, day) {
         if (ggZeroAt(t, day)) return null;
+        if (t.task_kind === 'other' && !ggOtherActiveAt(t, day, (isWeek || isMonth) ? 7 : 1)) return null;
         var _ov = ggTovGet(t.id, did, (isWeek || isMonth) ? day : mondayOf(day));
-        if (_ov != null) {
+        if (_ov != null && t.task_kind !== 'other') {
             var _st = stageAtMonday(t.stages, day);
             return { base: _ov, k: 1, man: true, stLbl: (_st ? (SL[_st.key] || _st.key) : 'вне этапов') + ' · ✎ вручную' };
         }
         var isOther = (t.task_kind || 'audit') === 'other';
         if (isOther) {
-            var lc = (t.load_coef != null ? +t.load_coef : 0) || 0;
+            var lc = +(t.other_loads || {})[did] || 0;
             if (lc <= 0) return null;
             if (!ggOtherActiveAt(t, day, (isWeek || isMonth) ? 7 : 1)) return null;
             return { base: lc, k: 1, stLbl: (t.other_subkind === 'audit_extra' ? 'Доп. задача в проверке' : t.other_subkind === 'ck' ? 'Задача по ЦК' : 'Другое') + ' (нагрузка задана вручную)' };
@@ -2670,6 +2782,10 @@ function ggTovOpen(tid, banks, mode, p) {
     banks = (banks && banks.length ? banks : (t.dept_ids || [])).filter(Boolean);
     if (!banks.length) { ggFlash('❌ У проверки нет банков', true); return; }
     var weeks = ggPeriodWeeks(mode, p);
+    if ((t.task_kind || 'audit') !== 'other') {
+        weeks = weeks.filter(function(mon) { return !ggZeroAt(t, mon) && !!stageAtMonday(t.stages, mon); });
+        if (!weeks.length) return;
+    }
     var old = document.getElementById('ggTovMask'); if (old) old.remove();
     var mk = document.createElement('div'); mk.className = 'gg-modal-mask open'; mk.id = 'ggTovMask';
     var h = '<div class="gg-modal gg-tov" role="dialog" aria-modal="true"><div class="gg-modal-head"><div class="gg-modal-title">✎ Нагрузка по проверке</div>'
@@ -2764,13 +2880,19 @@ document.addEventListener('click', function(ev) {
     var p = per.periods[i];
     if (per.mode === 'day' && isOffDay(p)) return;
     var weeks = ggPeriodWeeks(per.mode, p);
-    var inTask = weeks.some(function(mon) { return mon <= (t.deadline || '9999') && isoAddDays(mon, 6) >= (t.start_date || ''); });
+    var inTask = weeks.some(function(mon) {
+        if ((t.task_kind || 'audit') === 'other') {
+            return mon <= (t.deadline || '9999') && isoAddDays(mon, 6) >= (t.start_date || '');
+        }
+        /* Окно проверки — реальные этапы, не устаревший дедлайн;
+           неактивная/обнулённая неделя не открывает ручную правку. */
+        return !ggZeroAt(t, mon) && !!stageAtMonday(t.stages, mon);
+    });
     if (!inTask) return;
     var bank = row.getAttribute('data-bank');
     ggTovOpen(tid, bank ? [bank] : null, per.mode, p);
 });
 /* Выгрузка в Excel */
-var GG_STAGE_COLORS_X = {'подготовка':'#C9CDCC','проверка_нжя':'#DFD4BD','проверка_соглЦА':'#D4B64B','ос_проф':'#747677','реализация_возражения':'#9BB393','реализация_согласования':'#7D9B6E','запас':'#A8A9AB','оценка_тб':'#A3A4A7'};
 /* Лист «Проверки» для выгрузки: строки — проверки, колонки — текущие периоды */
 function ggExportTasksPart() {
     var d = window.__ggLastData, per = window.__ggPer;
@@ -2788,12 +2910,12 @@ function ggExportTasksPart() {
             if (mode === 'day') {
                 var st0 = null;
                 (t.stages || []).forEach(function(st) { if (!st0 && st.start && st.start <= p && p <= (st.end || st.start)) st0 = st; });
-                if (st0) { keys.push(st0.key); col = GG_STAGE_COLORS_X[st0.key] || ''; }
+                if (st0) { keys.push(st0.key); col = ggStageColor(st0); }
                 man = ggTovAny(t.id, mondayOf(p));
             } else {
                 mons.forEach(function(mn) {
                     var st = stageAtMonday(t.stages, mn);
-                    if (st) { if (keys.indexOf(st.key) < 0) keys.push(st.key); if (!col) col = GG_STAGE_COLORS_X[st.key] || ''; }
+                    if (st) { if (keys.indexOf(st.key) < 0) keys.push(st.key); if (!col) col = ggStageColor(st); }
                     if (ggTovAny(t.id, mn)) man = true;
                 });
             }
@@ -2802,7 +2924,7 @@ function ggExportTasksPart() {
         var banks = (t.dept_ids || []).map(function(id) { return (ggDeptNames[id] || id) + (id === t.lead_department ? ' (рук.)' : ''); }).join(', ');
         return { name: t.name || '', info: [stLbl[t.status] || t.status || '', t.task_type || '', t.pocket || '', banks, (t.start_date || '').split('-').reverse().join('.'), (t.deadline || '').split('-').reverse().join('.')], cells: cells };
     });
-    return { title: 'Проверки · шаг: ' + ({ week: 'недели', month: 'месяцы', day: 'дни' })[mode] + ' · ' + document.getElementById('fFrom').value + ' — ' + document.getElementById('fTo').value,
+    return { title: 'Проверки · шаг: ' + ({ week: 'недели', month: 'месяцы', day: 'дни' })[mode] + ' · ' + ggRuDate(document.getElementById('fFrom').value) + ' — ' + ggRuDate(document.getElementById('fTo').value),
              info_cols: ['Статус', 'Направление', 'Карман', 'Банки', 'Начало', 'Дедлайн'],
              periods: periods.map(plabel), rows: rows };
 }
@@ -2816,7 +2938,7 @@ function ggExportXls() {
     var payload = { include_load: !!(wantLoad && m), tasks: tasksPart };
     if (wantLoad && m) {
         payload.title = 'Нагрузка по ТБ · ' + segTxt('ggTypeSeg') + ' · численность: ' + segTxt('ggHcSeg').toLowerCase()
-            + ' · статусы: ' + ggStatusSel.map(function(v) { return (GG_STATUS_LBL[v] || v).toLowerCase(); }).join(', ') + ' · ' + document.getElementById('fFrom').value + ' — ' + document.getElementById('fTo').value;
+            + ' · статусы: ' + ggStatusSel.map(function(v) { return (GG_STATUS_LBL[v] || v).toLowerCase(); }).join(', ') + ' · ' + ggRuDate(document.getElementById('fFrom').value) + ' — ' + ggRuDate(document.getElementById('fTo').value);
         payload.periods = m.pinfo.map(function(p) { return p.short || p.label.replace(/^неделя /, ''); });
         payload.rows = m.rows.map(function(r) {
             return { name: r.name, cap: r.cap, total: r.total,
@@ -3032,6 +3154,7 @@ document.addEventListener('keydown', function(ev) {
 
 /* --- Запуск --- */
 document.getElementById('fApply').addEventListener('click', load);
+ggDateInit();
 document.getElementById('fTeam').addEventListener('change', load);
 document.getElementById('fView').addEventListener('change', function() {
     ggSegMark('ggViewSeg', this.value);
@@ -3052,17 +3175,11 @@ document.getElementById('fType').addEventListener('change', function() {
     load();
 });
 
-document.getElementById('ggTaskClose').addEventListener('click', ggTaskClose);
-document.getElementById('ggTaskCancel').addEventListener('click', ggTaskClose);
-document.getElementById('ggTaskSave').addEventListener('click', ggTaskSave);
-document.getElementById('ggTaskMask').addEventListener('click', function(ev){ if (ev.target === this) ggTaskClose(); });
-document.getElementById('ggDeptChecks').addEventListener('change', function(){ var keepAsg = ggTaskSelectedChecks('ggAssignChecks'); ggTaskBuildAssignChecks(keepAsg); ggTaskRebuildLeadOptions(false); });
-document.getElementById('ggFLeadDept').addEventListener('change', function(){ ggTaskRebuildLeadOptions(false); });
 document.addEventListener('click', function(ev) {
     var ed = ev.target.closest ? ev.target.closest('.gg-edit[data-edit-tid]') : null;
     if (!ed) return;
     ev.preventDefault(); ev.stopPropagation();
-    ggTaskOpen(ed.getAttribute('data-edit-tid'));
+    ggOpenTaskEditor(ed.getAttribute('data-edit-tid'));
 });
 
 /* --- Колбаски «Направление» и «Отображение» (выбор хранится в браузере) --- */
@@ -3099,6 +3216,9 @@ function ggSetShow(v) {
     /* скрытая таблица теряет прокрутку, возвращаем ту же позицию обеим */
     if (box) box.scrollLeft = pos;
     if (banks) banks.scrollLeft = pos;
+    /* скрытая при рендере таблица не мерилась: недели/месяцы подгоняем заново, иначе — только край по колонке */
+    var _gv = (document.getElementById('fView') || {}).value;
+    if (window.__ggLastData && (_gv === 'week' || _gv === 'month')) ggRerender(); else { ggFitCols(); ggFitHeights(); }
     setupSlider();
 }
 document.getElementById('ggTypeSeg').addEventListener('click', function(ev) {
@@ -3120,14 +3240,20 @@ document.getElementById('ggHcSeg').addEventListener('click', function(ev) {
 });
 document.getElementById('ggXlsBtn').addEventListener('click', ggExportXls);
 (function() {
-    var tm = null, lastW = window.innerWidth;
+    var tm = null, lastW = window.innerWidth, lastH = window.innerHeight;
     window.addEventListener('resize', function() {
         if (tm) clearTimeout(tm);
         tm = setTimeout(function() {
-            if (Math.abs(window.innerWidth - lastW) < 8) return;
+            if (Math.abs(window.innerWidth - lastW) < 8) {
+                /* П.7: изменилась только высота окна — подгоняем высоту таблиц */
+                if (Math.abs(window.innerHeight - lastH) >= 8 && window.__ggLastData) { lastH = window.innerHeight; ggFitHeights(); }
+                return;
+            }
+            lastH = window.innerHeight;
             lastW = window.innerWidth;
             var v = document.getElementById('fView');
-            if (v && v.value === 'month' && window.__ggLastData) ggRerender();
+            if (v && (v.value === 'month' || v.value === 'week') && window.__ggLastData) ggRerender();
+            else if (window.__ggLastData) { ggFitCols(); setupSlider(); }
         }, 250);
     });
 })();
@@ -3162,7 +3288,7 @@ ggSetShow(ggLsGet('gg.show2') || 'banks');
             ggStatusSel.sort(function(a, c) { return GG_STATUS_ALL.indexOf(a) - GG_STATUS_ALL.indexOf(c); });
         }
         stMark();
-        ggLsSet('gg.status3', JSON.stringify(ggStatusSel));
+        ggLsSet('gg.status4', JSON.stringify(ggStatusSel));
         load();
     });
 })();
@@ -3196,6 +3322,49 @@ document.addEventListener('click', function(ev) {
 # ============================================================
 # Регистрация в приложении
 # ============================================================
+# Фильтр статусов Ганта (решение Романа 24.12.2026): значения «Статуса АП», как в карте проверок, все кроме «Завершено».
+GG_AP_OPEN = ('План', 'Подготовка', 'Проверка', 'Реализация', 'Оценка', 'В работе')
+# старые коды статусов трекера в параметре status= (сохранённые ссылки, прежняя страница) — синонимы
+GG_AP_LEGACY = {'planning': GG_AP_OPEN, 'approved': GG_AP_OPEN, 'active': GG_AP_OPEN, 'paused': GG_AP_OPEN,
+                'done': ('Завершено',), 'archived': ('Завершено',), 'cancelled': ('Отмена',)}
+
+
+def _gg_ap_sel(vals):
+    """Параметр status= -> множество «Статусов АП». Пусто или нераспознано — все, кроме «Завершено» (с «Отменой»)."""
+    import audit_map_import as _amap
+    out = set()
+    for v in vals or []:
+        v = (v or '').strip()
+        if v in GG_AP_LEGACY:
+            out.update(GG_AP_LEGACY[v])
+            continue
+        c = _amap.canon_status(v)
+        if c in _amap.STATUS_LIST or c in _amap.OTHER_STATUSES:
+            out.add(c)
+        elif _amap._norm(c) in _amap.STATUS_CANCEL:
+            out.add('Отмена')
+        elif _amap._norm(c) in _amap.STATUS_DONE:
+            out.add('Завершено')
+    return out or set(GG_AP_OPEN) | {'Отмена'}
+
+
+def _gg_ap_status(t, today, _amap):
+    """«Статус АП» задачи для фильтра Ганта — как в карте: завершённая/отменённая (в трекере или в карте) ->
+    «Завершено»/«Отмена»; иначе статус этапа плана на сегодня (plan_status), иначе «Статус АП» из карты, иначе «План»."""
+    st = t.get('status') or ''
+    ms = _amap.canon_status(t.get('map_status'))
+    if st in ('done', 'archived') or _amap.tracker_status(ms) == 'done':
+        return 'Завершено'
+    if st == 'cancelled' or _amap.tracker_status(ms) == 'cancelled':
+        return 'Отмена'
+    if t.get('task_kind') == 'other':
+        return _amap.other_status(t)
+    p = _amap.plan_status(t, today)[0]
+    if p:
+        return p
+    return ms if ms in GG_AP_OPEN else 'План'
+
+
 def _g_periods(t):
     import json as _json
     try:
@@ -3311,13 +3480,14 @@ def register(app, db, hooks):
             return out_v
         dept_sel = _multi('department')      # список выбранных банков (пусто = все)
         team = request.args.get('team', '').strip()
-        status_sel = set(_multi('status'))   # мультивыбор статусов (пусто = все)
+        status_sel = _gg_ap_sel(_multi('status'))   # «Статус АП» (как в карте); пусто = все, кроме «Завершено»
         f_type = request.args.get('task_type', '').strip()
         ov_scope = f_type if f_type in _OV_SCOPES else 'oam'
         # «Розничная без ПВР»: розничные проверки, кроме кармана ПВР
         # (регистр и пробелы в названии кармана не важны).
         def _is_pvr(pk):
-            return ''.join((pk or '').split()).lower() == 'пвр'
+            t = ''.join((pk or '').split()).casefold()
+            return 'пвр' in t or 'pvr' in t
         no_pvr = (f_type == 'розничная_без_пвр')
         if no_pvr:
             f_type = 'розничная'
@@ -3358,7 +3528,9 @@ def register(app, db, hooks):
             days.append(cur.strftime('%Y-%m-%d'))
             cur += timedelta(days=1)
 
-        today = date.today().strftime('%Y-%m-%d')
+        import audit_map_import as _amap
+        today = _amap.samara_today().isoformat()   # v1.26: «сегодня» как в карте и рейтинге
+        _lctx = _amap.load_ctx(db)   # v1.26: единый расчёт нагрузки карточки
         d1_iso = d1.strftime('%Y-%m-%d')
         d2_iso = d2.strftime('%Y-%m-%d')
 
@@ -3370,12 +3542,23 @@ def register(app, db, hooks):
 
         out = []
         for t in data.get('tasks', []):
-            if status_sel and (t.get('status') or 'active') not in status_sel:
+            _st = t.get('status') or 'active'
+            # Решение 24.12 (вечер): фильтр по «Статусу АП», как в карте. «Отмена» — только если выбрана
+            # (нагрузку отменённые не дают: zero_from = '0000-00-00'); «Завершено» в фильтре нет — скрыты.
+            _ap = _gg_ap_status(t, today, _amap)
+            if _ap not in status_sel:
                 continue
+            _closed = ''
+            if (t.get('task_kind') or 'audit') != 'other':
+                if t.get('status') == 'done' or _amap.tracker_status(t.get('map_status')) == 'done':
+                    _closed = 'done'
+                elif t.get('status') == 'cancelled' or _amap.tracker_status(t.get('map_status')) == 'cancelled':
+                    _closed = 'cancelled'
+                # отменённые (если «Отмена» выбрана) без дат — строкой с пометкой «отменена»
             _is_extra = (t.get('task_kind') == 'other' and (t.get('other_subkind') or '') == 'audit_extra')
             if ((t.get('task_kind') or 'audit')) not in kind_set and not (_is_extra and 'audit' in kind_set):
                 continue
-            if f_type and (t.get('task_type') or '') != f_type:
+            if f_type and f_type not in __import__('directions').dirs_of(t.get('task_type')):
                 continue
             if no_pvr and _is_pvr(t.get('pocket')):
                 continue
@@ -3396,15 +3579,51 @@ def register(app, db, hooks):
                     continue
             sd = t.get('start_date') or ''
             dl = t.get('deadline') or ''
-            if not sd and not dl:
-                continue
-            # PATCH v1.0.8: не рисуем задачу, если она полностью вне окна.
-            # Раньше задача без start_date, но с deadline < d1_iso,
-            # растягивалась на всю ширину окна.
-            if dl and dl < d1_iso:
-                continue
-            if sd and sd > d2_iso:
-                continue
+            stages = _amap.load_stages(t, today, start=d1_iso) or []
+            no_date, stage_end = False, ''
+            if (t.get('task_kind') or 'audit') == 'other':
+                ps = _amap._other_periods(t)
+                stage_end = _amap.map_end(t, today)
+                windows = [(p['start'], p.get('end') or p['start']) for p in ps]
+                if not windows and stage_end:
+                    windows = [(sd or d1_iso, stage_end)]
+                if windows and not any(a <= d2_iso and b >= d1_iso for a, b in windows):
+                    continue
+                no_date = not windows
+            else:
+                # Проверки отбираем по этапам, а не по старому deadline.
+                stage_windows = [(s.get('start'), s.get('map_end') or s.get('end'))
+                                 for s in stages if s.get('start')]
+                map_end = stage_end = _amap.map_end(t, today)
+                if not stage_windows and map_end:
+                    stage_windows = [(d1_iso, map_end)]
+                if not any(a and b and a <= b and a <= d2_iso and b >= d1_iso
+                           for a, b in stage_windows):
+                    # П.6: в окне нет полосы, но проверка есть в карте — строка без полосы с пометкой:
+                    # «нет даты» (ни этапов, ни «Даты планируемого завершения») или «просрочено» (этап кончился
+                    # до начала окна, как красная дата в карте). Закрытые и будущие вне окна — не показываем.
+                    if t.get('status') == 'archived':
+                        continue
+                    if _closed:
+                        # закрытая проверка вне окна: строка только если дат нет совсем
+                        if any(a or b for a, b in stage_windows) or map_end or sd or dl:
+                            continue
+                        no_date = True
+                    elif not any(a and b for a, b in stage_windows) and not map_end:
+                        no_date = True
+                    elif not (map_end and map_end < d1_iso and _amap.stage_overdue(t, today)):
+                        continue
+            # Полоса уходит за край окна (стрелка у края): реальное начало — явные даты, не начало окна
+            if (t.get('task_kind') or 'audit') == 'other':
+                real_start = min((a for a, b in windows), default=sd)
+                real_end = max((b for a, b in windows), default=stage_end)
+            else:
+                _starts = [v for k, v in t.items() if k.startswith('stage_') and k.endswith('_start') and v] + ([sd] if sd else [])
+                real_start = min(_starts) if _starts else ''
+                _ends = [b for a, b in stage_windows if a and b]
+                real_end = max(_ends) if _ends else (map_end or '')
+            cut_left = bool(real_start and real_start < d1_iso and (not real_end or real_end >= d1_iso))
+            cut_right = bool(real_end and real_end > d2_iso and (not real_start or real_start <= d2_iso))
             active_days = []
             for l in logs_by_task.get(t['id'], []):
                 ld = l.get('date') or ''
@@ -3414,24 +3633,42 @@ def register(app, db, hooks):
                             active_days.append(ld)
                     except Exception:
                         pass
-            overdue = bool(dl and dl < today and t.get('status') not in ('done', 'archived'))
+            if (t.get('task_kind') or 'audit') == 'other':
+                overdue = bool(stage_end and stage_end < today and not _amap.map_closed(t))
+            else:
+                overdue = _amap.stage_overdue(t, today)   # П.6: как в карте; deadline — только baseline
             # Тер банки (отделы) задачи — по отделам её исполнителей.
             _direct = [d for d in (t.get('department_ids') or []) if d]
             if _direct:
                 t_dept_ids = sorted(set(_direct))
             else:
                 t_dept_ids = sorted({emp_dept.get(a, '') for a in assigns if emp_dept.get(a, '')})
+            _coefs = _amap.bank_coefs(t, _lctx)
+            _ov_banks = sorted({_b for (_tid, _w), _m in _lctx['ovr'].items() if _tid == t['id'] for _b in _m})
+            if _coefs or _ov_banks:
+                t_dept_ids = sorted(set(_coefs) | set(_ov_banks))
             out.append({
                 'id': t['id'],
                 'name': t.get('name', ''),
                 'icon': t.get('icon', '📋'),
                 'status': t.get('status', 'active'),
-                'zero_from': _g_zero_from(t, today),
+                'ap_status': _ap,
+                'zero_from': '0000-00-00' if _amap.map_overdue(t, today) or (t.get('task_kind') == 'other' and _ap != 'В работе') else _g_zero_from(t, today),
                 'start_date': sd or d1_iso,
                 'deadline': dl or d2_iso,
                 'overdue': overdue,
+                'no_date': no_date,
+                'closed': _closed,
+                'cut_left': cut_left,
+                'cut_right': cut_right,
+                'real_start': real_start if cut_left else '',
+                'real_end': real_end if cut_right else '',
+                'stage_end': stage_end,
                 'active_days': active_days,
-                'stages': t.get('stages') or [],
+                'stages': stages,   # тот же расчёт с началом окна; без fallback из deadline
+                'bank_coefs': {_b: round(_c, 4) for _b, _c in _coefs.items()},
+                'other_loads': {_b: round(_c, 4) for _b, _c in _coefs.items()} if t.get('task_kind') == 'other' and _ap == 'В работе' else {},
+                'map_overdue': _amap.map_overdue(t, today),
                 'task_type': t.get('task_type') or '',
                 'pocket': t.get('pocket') or '',
                 'task_kind': t.get('task_kind') or 'audit',
@@ -3510,17 +3747,8 @@ def register(app, db, hooks):
             return round(sum(cs), 2) if cs else None
         total_capacity = _sum_caps(False)
         total_capacity_fact = _sum_caps(True)
-        # Ручные правки загрузки (неделя × банк × срез направления).
-        overrides = []
-        try:
-            _w1 = (d1 - timedelta(days=d1.weekday())).strftime('%Y-%m-%d')
-            for _r in db.query('SELECT bank_id, week, value FROM gantt_load_overrides '
-                               'WHERE scope = ? AND week >= ? AND week <= ?',
-                               (ov_scope, _w1, d2.strftime('%Y-%m-%d'))):
-                overrides.append({'bank': _r['bank_id'], 'week': _r['week'],
-                                  'value': float(_r['value'] or 0)})
-        except Exception:
-            overrides = []
+        # v1.26: банковские правки разложены по проверкам в общей таблице.
+        overrides = []  # legacy response field; отдельного источника нагрузки нет
         task_overrides = []
         try:
             _tids = {o['id'] for o in out}
@@ -3533,7 +3761,7 @@ def register(app, db, hooks):
         except Exception:
             task_overrides = []
         try:
-            can_override = bool(user_has(db, u, 'action.load.override')) and (u or {}).get('role') == 'admin'
+            can_override = bool(user_has(db, u, 'action.load.override')) and (u or {}).get('role') in ('admin', 'superadmin')
         except Exception:
             can_override = False
         return jsonify({
@@ -3631,7 +3859,7 @@ def register(app, db, hooks):
                 if not user_has(db, u, perm):
                     return None, (jsonify({'success': False, 'error': 'forbidden'}), 403)
                 return u, None
-            if not user_has(db, u, perm) or (u or {}).get('role') != 'admin':
+            if not user_has(db, u, perm) or (u or {}).get('role') not in ('admin', 'superadmin'):
                 return None, (jsonify({'success': False, 'error': 'Редактирование доступно только администратору'}), 403)
             return u, None
         except Exception:
@@ -3669,17 +3897,14 @@ def register(app, db, hooks):
                 return jsonify({'success': False, 'error': 'bad value'}), 400
             if val < 0 or val > 1000:
                 return jsonify({'success': False, 'error': 'bad value'}), 400
-        now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         who = str(u.get('name') or u.get('login') or u.get('id') or '')
-        for w in clean:
-            if val is None:
-                db.exec('DELETE FROM gantt_load_overrides WHERE bank_id = ? AND week = ? AND scope = ?',
-                        (bank_id, w, scope))
-            else:
-                db.exec('INSERT OR REPLACE INTO gantt_load_overrides '
-                        '(bank_id, week, scope, value, updated_by, updated_at) VALUES (?,?,?,?,?,?)',
-                        (bank_id, w, scope, val, who, now))
-        return jsonify({'success': True, 'count': len(clean)})
+        # v1.26: единое хранилище правок — итог банка за неделю раскладывается на его проверки
+        try:
+            import audit_map_import as _amap
+            log = _amap.set_bank_week_load(db, bank_id, clean, val, scope=scope, who=who, user_id=u.get('id'))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        return jsonify({'success': True, 'count': len(clean), 'items': len(log)})
 
     @app.route('/api/plugins/gantt/task_override', methods=['POST'])
     def _g_task_override():
@@ -3719,26 +3944,28 @@ def register(app, db, hooks):
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         who = str(u.get('username') or u.get('name') or u.get('login') or u.get('id') or '')
         log = []
-        for bank_id, w, val in clean:
-            prev = db.query_one('SELECT value FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
-                                (tid, bank_id, w))
-            if val is None:
-                db.exec('DELETE FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
-                        (tid, bank_id, w))
-            else:
-                db.exec('INSERT OR REPLACE INTO gantt_task_load_overrides '
-                        '(task_id, bank_id, week, value, updated_by, updated_at) VALUES (?,?,?,?,?,?)',
-                        (tid, bank_id, w, val, who, now))
-            _bn = db.query_one('SELECT name FROM departments WHERE id = ?', (bank_id,))
-            log.append({'bank': bank_id, 'bank_name': (_bn['name'] if _bn else bank_id), 'week': w,
-                        'from': (float(prev['value']) if prev else None), 'to': val})
-        try:
+        # A multi-cell edit and its audit entry commit or roll back together.
+        with db.transaction() as raw_tx:
+            import audit_map_import as _amap
+            tx = _amap._LoadTx(raw_tx)
+            tx.exec(_amap.OVR_DDL)
+            for bank_id, w, val in clean:
+                prev = tx.query_one('SELECT value FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
+                                    (tid, bank_id, w))
+                if val is None:
+                    tx.exec('DELETE FROM gantt_task_load_overrides WHERE task_id = ? AND bank_id = ? AND week = ?',
+                            (tid, bank_id, w))
+                else:
+                    tx.exec('INSERT OR REPLACE INTO gantt_task_load_overrides '
+                            '(task_id, bank_id, week, value, updated_by, updated_at) VALUES (?,?,?,?,?,?)',
+                            (tid, bank_id, w, val, who, now))
+                bn = tx.query_one('SELECT name FROM departments WHERE id = ?', (bank_id,))
+                log.append({'bank': bank_id, 'bank_name': (bn['name'] if bn else bank_id), 'week': w,
+                            'from': (float(prev['value']) if prev else None), 'to': val})
             import json as _json
-            db.exec('INSERT INTO audit_log (ts, user_id, username, kind, entity, entity_id, details) VALUES (?,?,?,?,?,?,?)',
+            tx.exec('INSERT INTO audit_log (ts, user_id, username, kind, entity, entity_id, details) VALUES (?,?,?,?,?,?,?)',
                     (now, u.get('id'), who, 'load_override', 'task', tid,
                      _json.dumps({'items': log}, ensure_ascii=False)))
-        except Exception as _e:
-            print('[gantt] audit load_override:', _e)
         return jsonify({'success': True, 'count': len(clean)})
 
     @app.route('/api/plugins/gantt/export', methods=['POST'])

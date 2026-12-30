@@ -280,7 +280,7 @@ def _task_detail(t):
     stl = ['Этап: <b>' + (_e(t['stage']) or '—') + '</b>' + (' до ' + _dd(t['stage_end']) if t['stage_end'] else '')]
     if t['next_stage']:
         stl.append('Далее: ' + _e(t['next_stage']) + ' с ' + _dd(t['next_start']))
-    stl.append('Руководитель: ' + (_e(t['lead']) or '—') + ' · куратор ЦА: ' + (_e(t['curator']) or '—'))
+    stl.append('Руководитель: ' + (_e(t['lead']) or '—') + ' · ответственные: ' + (_e(t['curator']) or '—'))
     if t['extras']:
         stl.append('Доп. задачи: ' + ', '.join(_e(x['name']) + ' (' + _e(x['status']) + ')' for x in t['extras']))
     if t['problems']:

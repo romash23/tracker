@@ -15,6 +15,7 @@ from datetime import date, datetime
 from flask import request, jsonify
 
 DIRS = ('корпоративная', 'розничная')
+from directions import dirs_of as _dirs_of  # p59: КР/РК относятся к обоим направлениям
 _DIR_KEY = {'корпоративная': 'corp', 'розничная': 'retail'}
 
 
@@ -107,6 +108,90 @@ def _audits(data):
             if (t.get('task_kind') or 'audit') == 'audit' and t.get('status') != 'cancelled']
 
 
+_PK_YEAR_RE = re.compile(r'^(.*?\S)[\s_\-]*((?:19|20)\d{2})$')
+
+
+def _pk_norm(v):
+    return re.sub(r'\s+', ' ', str(v or '')).strip()
+
+
+def split_pocket_year(name):
+    """П.6: «ПВР_2026» / «ПВР 2026» -> («ПВР», 2026); без года в конце -> (имя, None)."""
+    nm = _pk_norm(name)
+    m = _PK_YEAR_RE.match(nm)
+    return (m.group(1).strip(), int(m.group(2))) if m else (nm, None)
+
+
+def task_year(t, today=None):
+    """П.6: год проверки для карманов. Дата начала -> начало первого этапа -> год в названии кармана
+    («ПВР_2026») -> «Дата планируемого завершения» текущего этапа (как в карте) -> последнее окончание
+    этапа -> deadline. Нет ни одной даты — None (проверка ни в один год не попадает)."""
+    import audit_map_import as _amap
+    from db import TASK_STAGE_END_COLS
+
+    def _y(v):
+        v = str(v or '')[:4]
+        return int(v) if v.isdigit() else None
+    y = _y(t.get('start_date'))
+    if y:
+        return y
+    try:
+        starts = sorted(v for v in _amap._starts(t).values() if v)
+    except Exception:
+        starts = []
+    if starts:
+        return _y(starts[0])
+    y = split_pocket_year(t.get('pocket'))[1]
+    if y:
+        return y
+    try:
+        cur = _amap.map_end(t, today)
+    except Exception:
+        cur = ''
+    ends = sorted(str(t.get(c))[:10] for c in TASK_STAGE_END_COLS if t.get(c))
+    for v in (cur, ends[-1] if ends else '', t.get('deadline')):
+        if _y(v):
+            return _y(v)
+    return None
+
+
+def pocket_of(t, pockets, year):
+    """П.6: карман проверки в справочнике года: точное имя или «имя_год» того же года (ПВР_2026 -> ПВР)."""
+    nm = _pk_norm(t.get('pocket'))
+    if not nm:
+        return ''
+    drs = _dirs_of(t.get('task_type')) or ('',)
+    names = [p['name'] for p in pockets if (p.get('direction') or '') in drs]
+    if nm in names:
+        return nm
+    base, y = split_pocket_year(nm)
+    if y is not None and str(y) == str(year):
+        low = base.lower().replace('ё', 'е')
+        for n in names:
+            if _pk_norm(n).lower().replace('ё', 'е') == low:
+                return n
+    return nm
+
+
+def year_audits(data, year, pockets, direction=''):
+    """Проверки года (task_year) с карманом из справочника; исходные словари не меняются."""
+    out = []
+    for t in _audits(data):
+        if task_year(t) != int(year) or (direction and direction not in _dirs_of(t.get('task_type'))):
+            continue
+        x = dict(t)
+        x['pocket'] = pocket_of(t, pockets, year)
+        out.append(x)
+    return out
+
+
+def renamed_pocket(value, new):
+    """Новое имя кармана в проверке: суффикс года сохраняется («ПВР_2026» -> «Новое_2026»)."""
+    nm = _pk_norm(value)
+    base, y = split_pocket_year(nm)
+    return new + nm[len(base):] if y is not None else new
+
+
 def plan_progress(data, pockets, plans):
     """Сколько проверок уже заведено в каждом плане кармана."""
     by_id = {p['id']: p for p in pockets}
@@ -117,7 +202,7 @@ def plan_progress(data, pockets, plans):
         if not pk:
             continue
         ids = [t['id'] for t in tasks
-               if (t.get('pocket') or '').strip() == pk['name']
+               if pocket_of(t, [pk], task_year(t)) == pk['name']
                and (t.get('task_type') or '') == pk['direction']
                and pl['date_from'] <= (t.get('start_date') or '') <= pl['date_to']]
         d = dict(pl)
@@ -136,16 +221,21 @@ def pockets_compute(data, pockets, year, direction=''):
     known = {(p['name'], p['direction']) for p in pockets}
 
     def in_dir(t):
-        return not direction or (t.get('task_type') or '') == direction
+        return not direction or direction in _dirs_of(t.get('task_type'))
 
-    ytasks = [t for t in _audits(data)
-              if (t.get('start_date') or '')[:4] == str(year) and in_dir(t)]
+    ytasks = [t for t in year_audits(data, year, pockets) if in_dir(t)]
 
     used = {}
     for t in ytasks:
-        k = ((t.get('pocket') or '').strip(), t.get('task_type') or '')
-        if k[0]:
-            used[k] = used.get(k, 0) + 1
+        nm0 = (t.get('pocket') or '').strip()
+        if not nm0:
+            continue
+        drs = [d for d in (_dirs_of(t.get('task_type')) or ('',)) if not direction or d == direction]
+        # p59: КР/РК — карман известен, если он есть в любом из двух направлений
+        if len(drs) > 1 and any((nm0, d) in known for d in drs):
+            drs = [d for d in drs if (nm0, d) in known]
+        for d in drs:
+            used[(nm0, d)] = used.get((nm0, d), 0) + 1
 
     cols = []
     for p in sorted(pockets, key=lambda x: (DIRS.index(x['direction']) if x['direction'] in DIRS else 9,
@@ -166,7 +256,13 @@ def pockets_compute(data, pockets, year, direction=''):
 
     def col_of(t):
         nm = (t.get('pocket') or '').strip()
-        return nm + '|' + (t.get('task_type') or '') if nm else NONE
+        if not nm:
+            return NONE
+        drs = [d for d in (_dirs_of(t.get('task_type')) or ('',)) if not direction or d == direction]
+        for d in drs:  # p59: КР/РК — первое направление, где карман есть в справочнике (лидер первым)
+            if (nm, d) in known:
+                return nm + '|' + d
+        return nm + '|' + (drs[0] if drs else '')
 
     t1 = {b: {} for b in dep_ids}      # банк-руководитель → карман → [task]
     t2 = {}                             # карман → банк-участник → [task]
@@ -214,6 +310,289 @@ def pockets_compute(data, pockets, year, direction=''):
             'tasks': tinfo, 'total_tasks': len(ytasks)}
 
 
+
+def _resolve_key(value):
+    return _pk_norm(value).casefold()
+
+
+def _resolve_family(value):
+    return _resolve_key(split_pocket_year(value)[0])
+
+
+class _ResolveError(ValueError):
+    def __init__(self, code, message, status=400):
+        super().__init__(message)
+        self.code, self.status = code, status
+
+
+def _resolve_rows(conn, table):
+    return [dict(r) for r in conn.execute('SELECT * FROM ' + table + ' ORDER BY id')]
+
+
+def _resolve_unknown(tasks, pockets):
+    """Manual/imported tasks, all kinds/statuses/years; no writes on reads."""
+    out = {}
+    for t in tasks:
+        name = _pk_norm(t.get('pocket'))
+        if not name:
+            continue
+        year, direction = task_year(t), t.get('task_type') or ''
+        candidates = [p for p in pockets if year is None or p['year'] == year]
+        def matches(p):
+            if _resolve_key(name) == _resolve_key(p['name']):
+                return True
+            base, suffix = split_pocket_year(name)
+            return suffix == year and _resolve_key(base) == _resolve_key(p['name'])
+        dirs = {p['direction'] for p in candidates if matches(p)}
+        if direction in DIRS and direction in dirs:
+            continue
+        if direction in ('КР', 'РК') and dirs:
+            continue
+        if direction not in DIRS and set(DIRS) <= dirs:
+            continue
+        key = _resolve_key(name)
+        item = out.setdefault(key, {'source': name, 'tasks': 0, 'directions': [],
+                                    'ambiguous_tasks': 0, 'years': []})
+        item['tasks'] += 1
+        dk = _DIR_KEY.get(direction)
+        if dk and dk not in item['directions']:
+            item['directions'].append(dk)
+        if not dk:
+            item['ambiguous_tasks'] += 1
+        if year is not None and year not in item['years']:
+            item['years'].append(year)
+    for item in out.values():
+        item['directions'].sort()
+        item['years'].sort()
+        item['requires_directions'] = item['ambiguous_tasks'] > 0 or len(item['directions']) != 1
+    return sorted(out.values(), key=lambda x: _resolve_key(x['source']))
+
+
+def _resolve_body(body):
+    if not isinstance(body, dict):
+        raise _ResolveError('invalid_body', 'Нужен JSON объект')
+    action, source = body.get('action'), body.get('source')
+    if action not in ('delete', 'add', 'merge'):
+        raise _ResolveError('invalid_action', 'action: delete, add или merge (только один source)')
+    if not isinstance(source, str) or not _pk_norm(source) or len(_pk_norm(source)) > 100:
+        raise _ResolveError('invalid_source', 'source: непустое название до 100 символов')
+    name = body.get('name', '')
+    if not isinstance(name, str) or len(_pk_norm(name)) > 100:
+        raise _ResolveError('invalid_name', 'name: название до 100 символов')
+    if action == 'merge' and not _pk_norm(name):
+        raise _ResolveError('name_required', 'Для объединения явно задайте итоговое название')
+    if action == 'add' and name and _resolve_family(name) != _resolve_family(source):
+        raise _ResolveError('invalid_name', 'add сохраняет название source; переименование — через merge')
+    target = body.get('target_id')
+    if action == 'merge' and (type(target) is not int or target <= 0):
+        raise _ResolveError('invalid_target', 'target_id: положительный integer существующего кармана')
+    raw = body.get('directions')
+    aliases = {'corp': DIRS[0], 'retail': DIRS[1], DIRS[0]: DIRS[0], DIRS[1]: DIRS[1]}
+    directions = None
+    if raw is not None:
+        vals = ['corp', 'retail'] if raw == 'both' else ([raw] if isinstance(raw, str) else raw)
+        if not isinstance(vals, list) or not vals or any(not isinstance(v, str) or v not in aliases for v in vals):
+            raise _ResolveError('invalid_directions', 'directions: corp, retail, both или список corp/retail')
+        directions = [d for d in DIRS if d in {aliases[v] for v in vals}]
+    if action == 'merge' and directions is None:
+        raise _ResolveError('directions_required', 'Для объединения явно задайте corp/retail/both')
+    for field in ('preview_token', 'idempotency_key'):
+        v = body.get(field)
+        if v is not None and (not isinstance(v, str) or not v or len(v) > 100):
+            raise _ResolveError('invalid_' + field, field + ': непустая строка до 100 символов')
+    return {'action': action, 'source': _pk_norm(source), 'target_id': target if action == 'merge' else None,
+            'name': split_pocket_year(source)[0] if action == 'add' else (_pk_norm(name) or _pk_norm(source)),
+            'directions': directions}
+
+
+def _resolve_hash(value):
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _resolve_plan(conn, b):
+    tasks, pockets, plans = (_resolve_rows(conn, t) for t in ('tasks', 'pockets', 'pocket_plans'))
+    family = _resolve_family(b['source'])
+    src_tasks = [t for t in tasks if _resolve_family(t.get('pocket')) == family and _pk_norm(t.get('pocket'))]
+    src_pockets = [p for p in pockets if _resolve_family(p['name']) == family]
+    unknown = [x for x in _resolve_unknown(tasks, pockets) if _resolve_family(x['source']) == family]
+    target = next((p for p in pockets if p['id'] == b['target_id']), None)
+    if b['action'] == 'merge' and target is None:
+        raise _ResolveError('target_not_found', 'Целевой справочный карман не найден', 404)
+    target_family = _resolve_family(target['name']) if target else None
+    if target and target_family == family:
+        raise _ResolveError('same_source_target', 'Source и target должны быть разными карманами', 409)
+    tgt_pockets = [p for p in pockets if _resolve_family(p['name']) == target_family] if target else []
+    tgt_tasks = [t for t in tasks if _pk_norm(t.get('pocket')) and _resolve_family(t['pocket']) == target_family] if target else []
+    related = src_pockets + tgt_pockets
+    related_ids = {p['id'] for p in related}
+    related_plans = [p for p in plans if p['pocket_id'] in related_ids]
+    token = _resolve_hash({'request': b, 'tasks': src_tasks + tgt_tasks, 'pockets': related, 'plans': related_plans,
+                           'collisions': [p for p in pockets if _resolve_family(p['name']) == _resolve_family(b['name'])]})
+    if not src_tasks and not src_pockets:
+        return {'token': token, 'noop': True, 'counts': dict(source_tasks=0, target_tasks=len(tgt_tasks), tasks_changed=0,
+                    source_pockets=len(src_pockets), target_pockets=len(tgt_pockets), plans=len(related_plans),
+                    plans_moved=0, pockets_created=0, pockets_removed=0, pockets_updated=0), 'groups': [], 'moves': []}
+    if b['action'] == 'add' and not unknown:
+        raise _ResolveError('source_not_unknown', 'Source уже есть в справочнике; обновите данные', 409)
+    directions = b['directions']
+    observed = {t.get('task_type') for t in src_tasks if t.get('task_type') in DIRS}
+    ambiguous = any(t.get('task_type') not in DIRS for t in src_tasks)
+    if b['action'] == 'add':
+        if directions is None:
+            if ambiguous or len(observed) != 1:
+                raise _ResolveError('directions_required', 'Неоднозначное направление: явно выберите corp/retail/both')
+            directions = list(observed)
+        if not observed <= set(directions):
+            raise _ResolveError('directions_conflict', 'add должен сохранить все направления source; выберите both', 409)
+    directions = directions or []
+    moves, groups = [], []
+    all_tasks = src_tasks + tgt_tasks
+    if b['action'] == 'delete':
+        moves = [(t['id'], '', t.get('task_type')) for t in src_tasks]
+    else:
+        final_name = b['name']
+        years = {p['year'] for p in related} | {task_year(t) or date.today().year for t in all_tasks}
+        for year in sorted(years):
+            for dr in directions:
+                old = [p for p in related if p['year'] == year and (len(directions) == 1 or p['direction'] == dr)]
+                old.sort(key=lambda p: (p['id'] not in {q['id'] for q in tgt_pockets}, p['id']))
+                collisions = [p for p in pockets if p['id'] not in related_ids and p['year'] == year
+                              and p['direction'] == dr and _resolve_family(p['name']) == _resolve_family(final_name)]
+                if collisions:
+                    raise _ResolveError('name_conflict', 'Итоговое название занято другим карманом (%s, %s)' % (year, _DIR_KEY[dr]), 409)
+                groups.append({'year': year, 'direction': dr, 'old': old, 'name': final_name})
+        for t in all_tasks:
+            dr = directions[0] if len(directions) == 1 else (t.get('task_type') or '')
+            nm = renamed_pocket(t['pocket'], final_name)
+            if nm != t['pocket'] or dr != t.get('task_type'):
+                moves.append((t['id'], nm, dr))
+    removed = {p['id'] for g in groups for p in g['old'][1:]}
+    moved_plans = sum(p['pocket_id'] in removed for p in related_plans)
+    counts = dict(source_tasks=len(src_tasks), target_tasks=len(tgt_tasks), tasks_changed=len(moves),
+                  source_pockets=len(src_pockets), target_pockets=len(tgt_pockets), plans=len(related_plans),
+                  plans_moved=moved_plans, pockets_created=sum(not g['old'] for g in groups),
+                  pockets_removed=len(removed), pockets_updated=sum(bool(g['old']) for g in groups))
+    return {'token': token, 'noop': False, 'counts': counts, 'groups': groups, 'moves': moves,
+            'directions': [_DIR_KEY[d] for d in directions]}
+
+
+def _resolve_apply(tx, plan):
+    """Keep every plan row and ID, even identical/overlapping periods."""
+    now, ids = datetime.now().strftime('%Y-%m-%d %H:%M:%S'), []
+    for g in plan['groups']:
+        old = g['old']
+        if old:
+            pid = old[0]['id']
+            for p in old[1:]:
+                tx.exec('UPDATE pocket_plans SET pocket_id=? WHERE pocket_id=?', (pid, p['id']))
+                tx.exec('DELETE FROM pockets WHERE id=?', (p['id'],))
+            pcs = [p['plan_count'] for p in old if p.get('plan_count') is not None]
+            comments = list(dict.fromkeys(p.get('comment') for p in old if p.get('comment')))
+            tx.exec('UPDATE pockets SET name=?, direction=?, plan_count=?, is_active=?, comment=?, updated_at=? WHERE id=?',
+                    (g['name'], g['direction'], sum(pcs) if pcs else None, int(any(p['is_active'] for p in old)),
+                     '\n'.join(comments), now, pid))
+        else:
+            pid = tx.exec('INSERT INTO pockets(name,direction,year,is_active,created_at,updated_at) VALUES (?,?,?,1,?,?)',
+                          (g['name'], g['direction'], g['year'], now, now)).lastrowid
+        ids.append(pid)
+    for tid, name, direction in plan['moves']:
+        # p59: у задач КР/РК направление не перезаписывается (карман общий для обоих направлений)
+        tx.exec("UPDATE tasks SET pocket=?, task_type=CASE WHEN task_type IN ('КР','РК') THEN task_type ELSE ? END WHERE id=?",
+                (name, direction, tid))
+    return ids
+
+
+def _register_resolve(app, db, admin):
+    import json
+    import sqlite3
+
+    @app.route('/api/plugins/pockets/unknown/summary', methods=['GET'])
+    def _pk_unknown_summary():
+        _, err = admin()
+        if err:
+            return err
+        # One read snapshot, independent of selected UI year.
+        conn = db._make_conn()
+        try:
+            conn.execute('BEGIN')
+            items = _resolve_unknown(_resolve_rows(conn, 'tasks'), _resolve_rows(conn, 'pockets'))
+        finally:
+            conn.close()
+        return jsonify(success=True, count=len(items), tasks=sum(x['tasks'] for x in items), items=items, can_resolve=True)
+
+    def resolve(preview):
+        u, err = admin()
+        if err:
+            return err
+        try:
+            raw = request.get_json(silent=True)
+            b = _resolve_body(raw)
+            fingerprint = _resolve_hash(b)
+            with db.transaction() as tx:
+                # Validation/replay/preview token all happen after BEGIN IMMEDIATE.
+                history = [json.loads(r['details']) for r in tx.c.execute(
+                    "SELECT details FROM audit_log WHERE kind='pocket_resolve' AND entity='pocket' AND entity_id=? ORDER BY id DESC",
+                    (_resolve_family(b['source']),))]
+                key = raw.get('idempotency_key')
+                supplied_token = raw.get('preview_token')
+                if not preview and not supplied_token:
+                    raise _ResolveError('preview_required', 'Сначала получите preview_token через /resolve/preview')
+                if not preview:
+                    replay = next((h for h in history if
+                                   (key and h.get('idempotency_key') == key) or
+                                   (h.get('fingerprint') == fingerprint and
+                                    h.get('result', {}).get('preview_token') == supplied_token)), None)
+                    if replay:
+                        if replay['fingerprint'] != fingerprint:
+                            raise _ResolveError('idempotency_conflict', 'idempotency_key уже использован для другого запроса', 409)
+                        state = {t: _resolve_rows(tx.c, t) for t in ('tasks', 'pockets', 'pocket_plans')}
+                        if (replay['result']['preview_token'] != supplied_token or
+                                replay.get('after_state') != _resolve_hash(state)):
+                            raise _ResolveError('preview_conflict', 'Данные изменились; повторите preview', 409)
+                        return jsonify(dict(replay['result'], idempotent=True))
+                try:
+                    plan = _resolve_plan(tx.c, b)
+                except _ResolveError as e:
+                    if not preview and e.code in ('source_not_unknown', 'same_source_target'):
+                        raise _ResolveError('preview_conflict', 'Source изменился; повторите preview', 409)
+                    raise
+                if not preview and supplied_token != plan['token']:
+                    raise _ResolveError('preview_conflict', 'Данные изменились после preview; повторите предварительный просмотр', 409)
+                result = dict(success=True, action=b['action'], source=b['source'], name='' if b['action']=='delete' else b['name'],
+                              target_id=b['target_id'], directions=plan.get('directions', []), counts=plan['counts'],
+                              preview_token=plan['token'], token=plan['token'], count=plan['counts']['tasks_changed'], noop=plan['noop'])
+                if preview:
+                    result['preview'] = True
+                elif not plan['noop']:
+                    result['pocket_ids'] = _resolve_apply(tx, plan)
+                    state = {t: _resolve_rows(tx.c, t) for t in ('tasks', 'pockets', 'pocket_plans')}
+                    details = dict(fingerprint=fingerprint, idempotency_key=key, request=b, result=result,
+                                   after_state=_resolve_hash(state))
+                    tx.exec('INSERT INTO audit_log(ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+                            (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), u['id'], u.get('username', ''), 'pocket_resolve',
+                             'pocket', _resolve_family(b['source']), json.dumps(details, ensure_ascii=False)))
+                return jsonify(result)
+        except _ResolveError as e:
+            return jsonify(success=False, code=e.code, error=str(e)), e.status
+        except sqlite3.IntegrityError:
+            return jsonify(success=False, code='write_conflict', error='Конфликт записи; изменения полностью отменены'), 409
+        except sqlite3.OperationalError as e:
+            if 'locked' in str(e).lower() or 'busy' in str(e).lower():
+                return jsonify(success=False, code='busy', error='База занята; повторите запрос'), 409
+            app.logger.error('pockets resolve database operation failed')
+            return jsonify(success=False, code='storage_error', error='Ошибка записи; изменения полностью отменены'), 500
+
+    @app.route('/api/plugins/pockets/resolve/preview', methods=['POST'])
+    def _pk_resolve_preview():
+        return resolve(True)
+
+    @app.route('/api/plugins/pockets/resolve', methods=['POST'])
+    def _pk_resolve():
+        return resolve(False)
+
+
 _JS = r"""
 (function(){
 'use strict';
@@ -227,7 +606,8 @@ function setList(L) { window.__trkPocketList = L || []; try { if (window.state) 
 // Открытые карманы направления на год (год проверки — по дате начала; пусто — текущий год)
 window.trkPocketsFor = function(dir, year) {
     var y = String(year || new Date().getFullYear());
-    return (window.__trkPocketList || []).filter(function(p) { return p && (!dir || p.direction === dir) && p.is_active && (p.year == null || String(p.year) === y); });
+    var ds = dir === 'КР' || dir === 'РК' ? ['корпоративная', 'розничная'] : [dir];  // p59: КР/РК — карманы обоих направлений
+    return (window.__trkPocketList || []).filter(function(p) { return p && (!dir || ds.indexOf(p.direction) > -1) && p.is_active && (p.year == null || String(p.year) === y); });
 };
 function ptag(name, dir, unk) {
     var m = DMETA[dir], sh = !unk && m && isShared(name);
@@ -274,7 +654,34 @@ function api(url, body) {
     if (body) { o.method = 'POST'; o.headers = { 'Content-Type': 'application/json', 'X-CSRF-Token': window.REESTR_CSRF || '' }; o.body = JSON.stringify(body); }
     return fetch(url, o).then(function(r) { return r.json().catch(function() { return { success: false, error: 'HTTP ' + r.status }; }); });
 }
-function msg(m, err) { if (window.trkNotify) window.trkNotify(m, err ? 'error' : 'success'); else alert(m); }
+function msg(m, err) {
+    /* окно карманов открыто: сообщение внутри окна над кнопками (всплывающее уведомление закрывало поля и кнопки окна) */
+    if (ST.ed && document.querySelector('#pkEd .pk-edbar')) { edMsg(m, err); return; }
+    toast(m, err);
+}
+function toast(m, err) { if (window.trkNotify) window.trkNotify(m, err ? 'error' : 'success'); else alert(m); }
+function edMsgHtml() {
+    var x = ST.ed && ST.ed.msg; if (!x) return '';
+    return '<div class="pk-edmsg ' + (x.err ? 'pk-err' : 'pk-ok') + '" role="' + (x.err ? 'alert' : 'status') + '"><span>' + e(x.t)
+        + '</span><button type="button" class="pk-btn mini" data-act="edmsgx" title="Закрыть">×</button></div>';
+}
+function edMsg(m, err) {
+    if (!ST.ed) return;
+    ST.ed.msg = m ? { t: String(m), err: !!err } : null;
+    clearTimeout(ST.edMsgT);
+    if (m && !err) ST.edMsgT = setTimeout(function() { edMsg(null); }, 6000);
+    var bar = document.querySelector('#pkEd .pk-edbar'); if (!bar) return;
+    var old = bar.querySelector('.pk-edmsg'); if (old) old.remove();
+    if (m) bar.insertAdjacentHTML('afterbegin', edMsgHtml());
+    edKeepAddVisible(bar);
+}
+/* Панель кнопок прилипает к низу (sticky); строка сообщения делает её выше — поле «Новый карман» не должно уйти под неё */
+function edKeepAddVisible(bar) {
+    var add = document.querySelector('#pkEd .pk-edadd'), sc = bar && bar.closest('.pk-body');
+    if (!add || !sc) return;
+    var gap = add.getBoundingClientRect().bottom - bar.getBoundingClientRect().top + 8;
+    if (gap > 0) sc.scrollTop += gap;
+}
 function css() {
     if (document.getElementById('pkCss')) return;
     var s = document.createElement('style'); s.id = 'pkCss';
@@ -293,6 +700,23 @@ function css() {
     '.pk-btn{padding:4px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;cursor:pointer;font:inherit;font-size:.78rem;font-weight:600}',
     '.pk-btn:hover{border-color:var(--uix-1fa34a, #26a269)}.pk-btn.pri{background:var(--uix-1fa34a, #26a269);border-color:var(--uix-1fa34a, #26a269);color:#fff}.pk-btn.x{border:none;font-size:1.1rem}',
     '.pk-btn.mini{padding:2px 7px;font-size:.72rem}',
+    '.pk-unk-sec{margin-top:10px;padding:6px 8px;border:1px dashed rgba(240,160,75,.55);border-radius:8px;background:rgba(240,160,75,.06)}.pk-ed>.pk-unk-sec{margin-top:0}',
+    '.pk-unk-h{font-size:.78rem;font-weight:600;color:var(--uix-f26a35, #f0a04b);margin-bottom:2px}body.trk-theme-light .pk-unk-h{color:#a35400}',
+    '.pk-unknown-row{display:flex;align-items:center;gap:6px;padding:2px 0;font-size:.8rem;min-height:24px}.pk-unknown-row+.pk-unknown-row{border-top:1px solid rgba(128,128,128,.18)}',
+    '.pk-unk-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.pk-box.pk-rs{width:min(520px,94vw)}.pk-rs .pk-body{display:flex;flex-direction:column;gap:4px}',
+    '.pk-rs-lbl{font-size:.75rem;font-weight:600;opacity:.85;margin-top:8px}.pk-rs .pk-body>.pk-rs-lbl:first-child{margin-top:0}',
+    '.pk-rs-src{margin:0}.pk-rs-src .pk-unk-n{font-weight:600;color:var(--uix-f26a35, #f0a04b)}body.trk-theme-light .pk-rs-src .pk-unk-n{color:#a35400}',
+    '.pk-rs-in{display:block;width:100%;box-sizing:border-box;padding:6px 8px;border-radius:6px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;font:inherit;font-size:.85rem;font-weight:600}',
+    '.pk-rs-in:focus{outline:none;border-color:var(--uix-1fa34a, #26a269)}body:not(.trk-theme-light) .pk-rs-in option,body:not(.trk-theme-light) .pk-rs-in optgroup{background:#1d2026}',
+    '.pk-rs-hint{font-size:.72rem;margin:2px 0 0}',
+    '.pk-rs-dirs{display:flex;gap:8px;flex-wrap:wrap}',
+    '.pk-rs-dir{flex:1;min-width:160px;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.28);border-left-width:4px;cursor:pointer;font-size:.82rem;font-weight:600}',
+    '.pk-rs-dir.pk-d-corp{border-left-color:var(--uix-c9f1a0, #3b82f6)}.pk-rs-dir.pk-d-retail{border-left-color:#d9468f}',
+    '.pk-rs-dir.pk-d-corp:has(input:checked){background:rgba(59,130,246,.14)}.pk-rs-dir.pk-d-retail:has(input:checked){background:rgba(217,70,143,.14)}',
+    '.pk-rs-bar{display:flex;gap:8px;justify-content:flex-end;padding:10px 16px 14px;border-top:1px solid rgba(128,128,128,.25)}',
+    '.pk-ask .trk-dir-msg{line-height:1.45}',
+    '.pk-unk-btn{width:26px;height:22px;padding:0 !important;display:inline-flex;align-items:center;justify-content:center;font-size:.8rem !important;line-height:1}',
     '.pk-sec{margin-top:14px}.pk-sec h4{margin:0 0 8px;font-size:.9rem}',
     '.pk-dirs{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px}',
     '.pk-dir{border:1px solid rgba(128,128,128,.28);border-radius:10px;padding:8px 10px}',
@@ -357,6 +781,17 @@ function css() {
     '.pk-edrow.pk-shared{border-color:rgba(168,85,247,.6);background:rgba(168,85,247,.10)}',
     '.pk-edrow.pk-new{border-style:dashed;border-color:rgba(38,162,105,.7)}.pk-edrow.pk-chg input[type=text]{border-color:var(--uix-f0602a, #d68910)}',
     '.pk-edrow.pk-del{opacity:.5}.pk-edrow.pk-del input[type=text]{text-decoration:line-through}',
+    /* удалённая строка: ↺ вместо 🗑 одной ширины, иначе поле имени и флажки сдвигаются на 2-3 px */
+    '.pk-edrow [data-act="eddel"],.pk-edrow [data-act="edundel"]{width:30px;min-width:30px;padding-left:0;padding-right:0;justify-content:center;text-align:center}',
+    /* уведомления (ошибки проверки ввода) поверх окна карманов (.pk-ov z 20000), но под окном подтверждения */
+    'body .tracker-notification{z-index:20100}',
+    /* пока открыт редактор, уведомление сверху по центру: снизу справа оно закрывало кнопку «Сохранить» */
+    /* окно карманов: ошибка висит до ×, поэтому слева снизу — не закрывает шапку (год, фильтр) и кнопки Сохранить/Отмена */
+    'body:has(#pkEd) .tracker-notification{top:auto!important;bottom:20px!important;left:20px!important;right:auto!important;max-width:min(420px,calc(100vw - 40px))}',
+    /* сообщения окна карманов — строкой над кнопками «Отмена/Сохранить», внутри окна при любой ширине экрана */
+    '.pk-edmsg{flex:1 1 100%;display:flex;align-items:center;gap:8px;padding:6px 6px 6px 10px;border-radius:8px;font-size:13px;line-height:1.35}.pk-edmsg span{flex:1;min-width:0}',
+    '.pk-edmsg.pk-err{background:rgba(220,38,38,.16);border:1px solid rgba(220,38,38,.6);color:#fca5a5}.pk-edmsg.pk-ok{background:rgba(38,162,105,.16);border:1px solid rgba(38,162,105,.6);color:#86efac}',
+    'body.trk-theme-light .pk-edmsg.pk-err{color:#b91c1c;background:#fef2f2}body.trk-theme-light .pk-edmsg.pk-ok{color:#166534;background:#f0fdf4}',
     '.pk-edrow.pk-dup input[type=text]{border-color:var(--uix-f0625f, #e74c3c);background:var(--uix-ra-229-57-53-p08, rgba(231,76,60,.08))}',
     '.pk-hd{cursor:grab;opacity:.55;user-select:none;padding:0 2px;font-size:.9rem}.pk-hd:active{cursor:grabbing}',
     '.pk-edrow input[type=text]{flex:1;min-width:120px;padding:4px 7px;border-radius:6px;border:1px solid rgba(128,128,128,.45);background:transparent;color:inherit;font:inherit;font-size:.82rem;font-weight:600}',
@@ -364,7 +799,12 @@ function css() {
     '.pk-edrow .pk-cnt{font-size:.7rem;opacity:.75;min-width:44px;text-align:right;white-space:nowrap}',
     '.pk-shb{font-size:.68rem;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(168,85,247,.18);color:#c084fc;white-space:nowrap}body.trk-theme-light .pk-shb{color:#7e22ce}',
     '.pk-edrow .pk-btn[disabled]{opacity:.35;cursor:not-allowed}',
-    '.pk-edadd{display:flex;gap:6px;margin-top:8px}.pk-edadd input{flex:1;padding:4px 7px;border-radius:6px;border:1px dashed rgba(38,162,105,.7);background:transparent;color:inherit;font:inherit;font-size:.82rem}',
+    '.pk-dis{display:inline-flex;cursor:help}.pk-dis .pk-btn[disabled]{pointer-events:none}',
+    '.pk-dirs{display:inline-flex;gap:3px;flex:0 0 auto}.pk-edrow label.pk-dirck,.pk-edadd label.pk-dirck{display:inline-flex;align-items:center;gap:2px;padding:1px 5px;border-radius:6px;border:1px solid rgba(128,128,128,.35);font-size:.78rem;opacity:1;cursor:pointer;white-space:nowrap}',
+    '.pk-dirck.pk-d-corp.pk-on{border-color:var(--uix-c9f1a0, #3b82f6);background:rgba(59,130,246,.14)}.pk-dirck.pk-d-retail.pk-on{border-color:#d9468f;background:rgba(217,70,143,.14)}',
+    '.pk-dirck:has(input:disabled){cursor:not-allowed;opacity:.7}.pk-dirck input{margin:0 2px 0 0}',
+    '.pk-edadd-one{align-items:center;flex-wrap:wrap;margin-top:12px;padding:8px 10px;border:1px dashed rgba(38,162,105,.7);border-radius:10px}.pk-edadd-one input[type=text]{min-width:220px}',
+    '.pk-edadd{display:flex;gap:6px;margin-top:8px}.pk-edadd input[type=text]{flex:1;padding:4px 7px;border-radius:6px;border:1px dashed rgba(38,162,105,.7);background:transparent;color:inherit;font:inherit;font-size:.82rem}',
     '.pk-edbar{position:sticky;bottom:-18px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:10px 0 4px;background:inherit}',
     '.pk-box .pk-edbar{background:#1d2026}body.trk-theme-light .pk-box .pk-edbar{background:#fff}',
     '.pk-edbar .pk-mute{margin-right:auto}',
@@ -428,6 +868,7 @@ function onKey(ev) {
     var t = ev.target;
     if (ST.ed && ev.key === 'Enter' && t && t.hasAttribute && t.hasAttribute('data-edadd')) {
         ev.preventDefault(); edSync(); var dr = t.getAttribute('data-edadd');
+        if (dr === 'new') { edAddNew(); return; }
         if (edAdd(dr, t.value)) edRefresh('[data-edadd="' + dr + '"]');
     }
 }
@@ -449,6 +890,7 @@ function onInput(ev) {
         if (c) { c.className = 'pk-pst ' + st.k; c.textContent = st.s; c.title = st.t; }
     });
     ['корпоративная', 'розничная'].forEach(function(dr) { var b = document.querySelector('#pkEd [data-sum="' + dr + '"]'); if (b) b.innerHTML = sumHtml(dr); });
+    edDirsApply();
     if (isPlan) { var row = t.closest('.pk-edrow'); if (row) edTip(t, row.getAttribute('data-dir'), ST.ed.cols[row.getAttribute('data-dir')][+row.getAttribute('data-i')]); }
     var n = edChanges(), dup = document.querySelector('#pkEd .pk-edrow.pk-dup'), bar = document.querySelector('#pkEd .pk-edbar');
     if (bar) { bar.querySelector('.pk-mute').textContent = dup ? '⚠ Повтор названия в одном направлении' : (n ? 'Изменений: ' + n : 'Изменений нет'); var sb = bar.querySelector('[data-act="edsave"]'); if (sb) sb.disabled = !n || !!dup; }
@@ -486,6 +928,7 @@ function load() {
         if (!d || !d.success) { document.getElementById('pkBody').innerHTML = '<div class="pk-empty">Ошибка: ' + e(d && d.error) + '</div>'; return; }
         ST.d = d;
         ST.shared = calcShared(d.pockets);
+        if(d.can_edit) api('/api/plugins/pockets/unknown/summary').then(function(u){ST.unknown=u.items||[]; unknownRender();});
         setList(d.all_pockets || d.pockets);
         if (ST.ed || ST.openEd) { ST.openEd = false; edStart(); }
         render();
@@ -557,7 +1000,7 @@ function edSync() {
     var box = document.getElementById('pkEd'); if (!box || !ST.ed) return;
     box.querySelectorAll('.pk-edrow').forEach(function(r) {
         var it = ST.ed.cols[r.getAttribute('data-dir')][+r.getAttribute('data-i')]; if (!it) return;
-        var inp = r.querySelector('input[type=text]'), cb = r.querySelector('input[type=checkbox]');
+        var inp = r.querySelector('input[type=text]'), cb = r.querySelector('input[type=checkbox]:not([data-edd])');
         if (inp) it.name = inp.value; if (cb) it.is_active = cb.checked;
         var pi = r.querySelector('[data-edplan]'); if (pi) it.plan = pi.value.trim();
     });
@@ -586,15 +1029,17 @@ function edRender() {
     var RO = !ST.d.can_edit, Y = ST.year, sh = edShared();
     var h = '<div id="pkEd"><div class="pk-edhint">' + (RO ? 'Просмотр: менять справочник и планы может администратор. ' : 'Карманы и план задаются на каждый год отдельно. Порядок — перетаскиванием за ⋮⋮ или стрелками; переименование переносится в проверки ' + Y + ' года. ')
         + '<b>План</b> — сколько проверок нужно завести в карман за год, <b>факт</b> — проверки ' + Y + ' года с этим карманом (по дате начала, без отменённых). '
-        + '<span class="pk-shb">⇄ общий</span> — такой же карман есть в другом направлении.</div>';
+        + 'Флажки <b>' + DMETA['корпоративная'].ic + '</b> и <b>' + DMETA['розничная'].ic + '</b> в строке — направления кармана: отмечены оба — карман общий.'
+        + (RO ? '' : ' Отметка добавляет такой же карман в другое направление, снятие убирает его из направления. Снять флажок и удалить карман нельзя, если в этом направлении он уже указан в проверках года, — его можно только закрыть, сняв «актив.».') + '</div>';
     var pp = ST.d.prev_pockets || [];
     if (!RO && ST.d.prev_year && pp.length) {
         var left = edPrevLeft();
         h += '<div class="pk-prev"><span>📥 В ' + ST.d.prev_year + ' году карманов: <b>' + pp.length + '</b>' + (left ? ', нет в ' + Y + ': <b>' + left + '</b>' : ' — все уже есть в ' + Y) + '</span>'
            + (left ? '<button class="pk-btn mini pri" data-act="edprev">Подтянуть из ' + ST.d.prev_year + '</button><span class="pk-mute">добавятся как новые: до сохранения их можно переименовать или удалить, план не переносится</span>' : '') + '</div>';
     }
-    h += '<div class="pk-ed">';
-    ['корпоративная', 'розничная'].forEach(function(dr) {
+    h += '<div class="pk-ed' + (ST.dir ? ' pk-ed-one' : '') + '">';
+    // Фильтр направления в шапке действует и на справочник; скрытое направление остаётся в модели и не теряется при сохранении
+    ['корпоративная', 'розничная'].filter(function(dr) { return !ST.dir || ST.dir === dr; }).forEach(function(dr) {
         var M = DMETA[dr], list = ST.ed.cols[dr], other = dr === 'корпоративная' ? 'розничная' : 'корпоративная';
         var seen = {}, live = list.filter(function(x) { return !x.del && nkey(x.name); });
         list.forEach(function(it) { var k = nkey(it.name); if (k && !it.del) seen[k] = (seen[k] || 0) + 1; });
@@ -609,8 +1054,7 @@ function edRender() {
             h += '<div class="' + cls + '"' + (RO ? '' : ' draggable="true"') + ' data-dir="' + e(dr) + '" data-i="' + i + '">'
                + (RO ? '' : '<span class="pk-hd" title="Перетащить">⋮⋮</span>')
                + '<input type="text" maxlength="100" value="' + e(it.name) + '" data-edname' + dis + ' placeholder="Название кармана">'
-               + (!it.del && k && sh[k] ? '<span class="pk-shb" title="Есть и в направлении «' + e(DMETA[other].t) + '»">⇄ общий</span>' : '')
-               + (!RO && !it.del && k && !sh[k] ? '<button class="pk-btn mini" data-act="edcopy" data-dir="' + e(dr) + '" data-i="' + i + '" title="Добавить такой же карман в направление «' + e(DMETA[other].t) + '»">⇄ ' + DMETA[other].ic + '</button>' : '')
+               + edDirsHtml(dr, it, RO)
                + '<span class="pk-cnt" title="Проверок ' + Y + ' года с этим карманом">' + (it.id ? 'факт ' + (it.fact || 0) : (it.prev ? 'из ' + ST.d.prev_year : 'новый')) + '</span>'
                + '<label class="pk-pl" title="План проверок в карман на ' + Y + ' год">план<input type="number" min="0" max="500" step="1" inputmode="numeric" data-edplan value="' + e(it.plan) + '" placeholder="—"' + dis + '></label>'
                + '<span class="pk-pst ' + st.k + '" data-pst title="' + e(st.t) + '">' + e(st.s) + '</span>'
@@ -618,14 +1062,18 @@ function edRender() {
                + (RO ? '' : '<button class="pk-btn mini" data-act="edup" data-dir="' + e(dr) + '" data-i="' + i + '" title="Выше"' + (i ? '' : ' disabled') + '>↑</button>'
                    + '<button class="pk-btn mini" data-act="eddown" data-dir="' + e(dr) + '" data-i="' + i + '" title="Ниже"' + (i < list.length - 1 ? '' : ' disabled') + '>↓</button>'
                    + (it.del ? '<button class="pk-btn mini" data-act="edundel" data-dir="' + e(dr) + '" data-i="' + i + '" title="Вернуть">↺</button>'
-                             : '<button class="pk-btn mini" data-act="eddel" data-dir="' + e(dr) + '" data-i="' + i + '"' + (canDel ? ' title="Удалить"' : ' disabled title="Карман указан в проверках ' + Y + ' года — его можно только закрыть (снять «актив.»)"') + '>🗑</button>'))
+                             : (canDel ? '<button class="pk-btn mini" data-act="eddel" data-dir="' + e(dr) + '" data-i="' + i + '" title="Удалить карман">🗑</button>'
+                                      /* П.12: у disabled-кнопки браузеры не всегда показывают title — подсказка на обёртке */
+                                      : '<span class="pk-dis" title="Нельзя удалить: карман указан в проверках ' + Y + ' года (' + (it.tasks || 0) + '). Его можно только закрыть — снять «актив.»"><button class="pk-btn mini" data-act="eddel" data-dir="' + e(dr) + '" data-i="' + i + '" disabled aria-label="Удаление недоступно: карман указан в проверках">🗑</button></span>')))
                + '</div>';
         });
-        if (!RO) h += '<div class="pk-edadd"><input type="text" maxlength="100" data-edadd="' + e(dr) + '" placeholder="Новый карман (Enter — добавить)"><button class="pk-btn mini" data-act="edadd" data-dir="' + e(dr) + '">+ Добавить</button></div>';
+        if (!RO) h += unkBlock(dr === 'корпоративная' ? 'corp' : 'retail', 'Нет в справочнике');
         h += '</div>';
     });
+    if (!RO && !ST.dir) h += unkBlock('', 'Без направления');
+    if (!RO) h += edNewHtml();
     var n = RO ? 0 : edChanges(), dup = h.indexOf('pk-dup"') > -1;
-    h += '</div><div class="pk-edbar"><span class="pk-mute">' + (RO ? '' : (dup ? '⚠ Повтор названия в одном направлении' : (n ? 'Изменений: ' + n : 'Изменений нет'))) + '</span>'
+    h += '</div><div class="pk-edbar">' + edMsgHtml() + '<span class="pk-mute">' + (RO ? '' : (dup ? '⚠ Повтор названия в одном направлении' : (n ? 'Изменений: ' + n : 'Изменений нет'))) + '</span>'
        + (RO ? '<button class="pk-btn" data-act="edcancel">← К таблицам</button>'
              : '<button class="pk-btn" data-act="edcancel">Отмена</button><button class="pk-btn pri" data-act="edsave"' + (n && !dup ? '' : ' disabled') + '>💾 Сохранить</button>') + '</div></div>';
     return h;
@@ -642,6 +1090,103 @@ function edAdd(dr, name) {
     if (list.some(function(x) { return !x.del && nkey(x.name) === nkey(name); })) { msg('❌ «' + name + '» уже есть в этом направлении', true); return false; }
     list.push({ id: 0, name: name, orig: '', is_active: true, orig_active: true, plan: '', orig_plan: '', fact: 0, tasks: 0, del: false });
     return true;
+}
+function edOther(dr) { return dr === 'корпоративная' ? 'розничная' : 'корпоративная'; }
+function edFind(dr, k, live) {
+    var L = ST.ed.cols[dr];
+    for (var i = 0; i < L.length; i++) if (nkey(L[i].name) === k && (!live || !L[i].del)) return i;
+    return -1;
+}
+/* Направление кармана флажками (п.59): своё направление строки + наличие такого же кармана в другом.
+   Снять нельзя, если в этом направлении у кармана есть проверки года (как и удалить корзиной). */
+function edDirState(dr, it) {
+    var k = nkey(it.name), od = edOther(dr), oi = k ? edFind(od, k, true) : -1, o = oi > -1 ? ST.ed.cols[od][oi] : null, st = {};
+    st[dr] = { on: !it.del, lock: !!it.tasks, why: it.tasks ? 'Нельзя снять: карман указан в проверках ' + ST.year + ' года (' + it.tasks + ') этого направления' : '' };
+    st[od] = { on: !!o, lock: !!(o && o.tasks), why: o && o.tasks ? 'Нельзя снять: в направлении «' + DMETA[od].t + '» карман указан в проверках ' + ST.year + ' года (' + o.tasks + ')' : '' };
+    st.na = !k || it.del;
+    return st;
+}
+function edDirsHtml(dr, it, RO) {
+    var st = edDirState(dr, it), h = '<span class="pk-dirs" title="Направления кармана">';
+    ['корпоративная', 'розничная'].forEach(function(d) {
+        var c = st[d], dis = RO || st.na || (c.on && c.lock);
+        h += '<label class="pk-dirck ' + DMETA[d].cl + (c.on ? ' pk-on' : '') + '" title="' + e(c.why || (DMETA[d].t + (c.on ? ': снять — убрать карман из направления' : ': отметить — добавить такой же карман'))) + '">'
+           + '<input type="checkbox" data-edd="' + e(d) + '"' + (c.on ? ' checked' : '') + (dis ? ' disabled' : '') + '>' + DMETA[d].ic + '</label>';
+    });
+    return h + '</span>';
+}
+function edDirsApply() {
+    // обновить флажки направлений без перерисовки (при вводе названия)
+    document.querySelectorAll('#pkEd .pk-edrow').forEach(function(r) {
+        var dr = r.getAttribute('data-dir'), it = ST.ed.cols[dr][+r.getAttribute('data-i')]; if (!it) return;
+        var st = edDirState(dr, it), RO = !ST.d.can_edit;
+        r.querySelectorAll('[data-edd]').forEach(function(cb) {
+            var c = st[cb.getAttribute('data-edd')]; cb.checked = c.on; if (cb.parentNode) cb.parentNode.classList.toggle('pk-on', c.on); cb.disabled = RO || st.na || (c.on && c.lock);
+            if (cb.parentNode) cb.parentNode.title = c.why || (DMETA[cb.getAttribute('data-edd')].t + (c.on ? ': снять — убрать карман из направления' : ': отметить — добавить такой же карман'));
+        });
+    });
+}
+function edPut(dr, name) {
+    // добавить карман в направление; удалённый до сохранения такой же — вернуть, а не создавать новый
+    var k = nkey(name), j = edFind(dr, k, false), L = ST.ed.cols[dr];
+    if (j > -1 && !L[j].del) return 0;
+    if (j > -1) { L[j].del = false; return 1; }
+    L.push({ id: 0, name: name, orig: '', is_active: true, orig_active: true, plan: '', orig_plan: '', fact: 0, tasks: 0, del: false });
+    return 1;
+}
+function edDrop(dr, i) { var L = ST.ed.cols[dr]; if (!L[i] || L[i].tasks) return false; if (!L[i].id) L.splice(i, 1); else L[i].del = true; return true; }
+function edAskBoth(name) {
+    return pkAsk('Карман в обоих направлениях?', 'Карман «<b>' + e(name) + '</b>» будет и в ' + DMETA['корпоративная'].ic + ' Корпоративном, и в ' + DMETA['розничная'].ic + ' Розничном направлении: его смогут выбирать проверки обоих направлений, план и факт считаются в каждом направлении отдельно.', 'Да, в оба', 'Отмена');
+}
+function edDirToggle(cb) {
+    var row = cb.closest('.pk-edrow'); if (!row) return;
+    edSync();
+    var dr = row.getAttribute('data-dir'), i = +row.getAttribute('data-i'), it = ST.ed.cols[dr][i], d = cb.getAttribute('data-edd'), on = cb.checked;
+    var name = String(it.name || '').trim().replace(/\s+/g, ' '), k = nkey(name);
+    if (!it || !k) { edRefresh(); return; }
+    if (d === dr) {
+        // своё направление: снять = убрать карман из этого направления (как корзина)
+        if (!on && !edDrop(dr, i)) msg('❌ Нельзя убрать «' + name + '» из направления «' + DMETA[dr].t + '»: карман указан в проверках ' + ST.year + ' года', true);
+        if (on) it.del = false;
+        edRefresh(); return;
+    }
+    if (!on) {
+        var oi = edFind(d, k, true);
+        if (oi > -1 && !edDrop(d, oi)) msg('❌ Нельзя убрать «' + name + '» из направления «' + DMETA[d].t + '»: карман указан в проверках ' + ST.year + ' года', true);
+        edRefresh(); return;
+    }
+    cb.checked = false;
+    edAskBoth(name).then(function(ok) {
+        if (ok) { edPut(d, name); if (ST.dir && ST.dir !== d) msg('✅ «' + name + '» добавлен и в направление «' + DMETA[d].t + '» (сейчас скрыто фильтром направления)'); }
+        edRefresh();
+    });
+}
+function edNewHtml() {
+    var nd = ST.ed.nd || (ST.ed.nd = ST.dir ? [ST.dir] : []), h = '<div class="pk-edadd pk-edadd-one"><input type="text" maxlength="100" data-edadd="new" placeholder="Новый карман (Enter — добавить)" value="' + e(ST.ed.nv || '') + '"><span class="pk-dirs pk-dirs-new">';
+    ['корпоративная', 'розничная'].forEach(function(d) {
+        h += '<label class="pk-dirck ' + DMETA[d].cl + (nd.indexOf(d) > -1 ? ' pk-on' : '') + '" title="Добавить в направление «' + DMETA[d].t + '»"><input type="checkbox" data-ednew="' + e(d) + '"' + (nd.indexOf(d) > -1 ? ' checked' : '') + '>' + DMETA[d].ic + ' ' + DMETA[d].t + '</label>';
+    });
+    return h + '</span><button class="pk-btn mini" data-act="edaddnew">+ Добавить</button></div>';
+}
+function edNewDirs() {
+    var nd = []; document.querySelectorAll('#pkEd [data-ednew]').forEach(function(c) { if (c.parentNode) c.parentNode.classList.toggle('pk-on', c.checked); if (c.checked) nd.push(c.getAttribute('data-ednew')); });
+    ST.ed.nd = nd; return nd;
+}
+function edAddNew() {
+    var inp = document.querySelector('#pkEd [data-edadd="new"]'), name = String(inp && inp.value || '').trim().replace(/\s+/g, ' '), nd = edNewDirs();
+    ST.ed.nv = inp ? inp.value : '';
+    edMsg(null);
+    if (!name) { if (inp) inp.focus(); return; }
+    if (!nd.length) { msg('❌ Отметьте направление нового кармана: ' + DMETA['корпоративная'].ic + ' Корпоративное и/или ' + DMETA['розничная'].ic + ' Розничное', true); return; }
+    var go = function() {
+        var add = [], had = [];
+        nd.forEach(function(d) { (edPut(d, name) ? add : had).push(DMETA[d].t); });
+        if (!add.length) { msg('❌ «' + name + '» уже есть в направлени' + (had.length > 1 ? 'ях' : 'и') + ' «' + had.join('» и «') + '»', true); edRefresh('[data-edadd="new"]'); return; }
+        if (had.length) msg('«' + name + '» уже был в «' + had.join('», «') + '» — добавлен в «' + add.join('», «') + '»');
+        else if (ST.dir && nd.some(function(d) { return d !== ST.dir; })) msg('✅ «' + name + '» добавлен; направление «' + DMETA[edOther(ST.dir)].t + '» сейчас скрыто фильтром');
+        ST.ed.nv = ''; edRefresh('[data-edadd="new"]');
+    };
+    if (nd.length > 1) edAskBoth(name).then(function(ok) { if (ok) go(); else if (inp) inp.focus(); }); else go();
 }
 function edSave() {
     edSync();
@@ -676,7 +1221,7 @@ function render() {
     if (!d.pockets.length) h += '<div class="pk-sec"><div class="pk-cell" style="border-color:rgba(240,160,75,.6)"><b>На ' + ST.year + ' год карманов нет.</b> <span class="pk-mute">'
         + (ed ? 'Откройте «📋 Справочник и планы», чтобы добавить карманы' + (d.prev_year ? ' или подтянуть их из ' + d.prev_year + ' года' : '') : 'Справочник на этот год ещё не заполнен') + '.</span></div></div>';
     h += '<div id="pkCellBox"></div>';
-    h += '<div class="pk-legend">Обозначения: <span class="pk-ptag pk-tt pk-tsh">ПВР<b class="pk-sh">⇄</b></span><span class="pk-mute">— общий карман: есть в обоих направлениях</span>' + '<span class="pk-ptag" style="border-left-color:transparent;background:transparent;padding-left:0"><em class="pk-warn" style="margin:0">⚠</em></span> <span class="pk-mute">— значения нет в справочнике, замените в карточке проверки</span>' + '</div>';
+    h += '<div class="pk-legend">Обозначения: <span class="pk-ptag pk-tt pk-tsh">ПВР<b class="pk-sh">⇄</b></span><span class="pk-mute">— общий карман: есть в обоих направлениях</span>' + '<span class="pk-ptag" style="border-left-color:transparent;background:transparent;padding-left:0"><em class="pk-warn" style="margin:0">⚠</em></span> <span class="pk-mute">— значения нет в справочнике: удалить, добавить или объединить можно в «📋 Справочник и планы» внизу направления</span>' + '</div>';
     var mm = d.matrices || {};
     DIRS.slice(1).forEach(function(dr) {
         if (ST.dir && ST.dir !== dr[0]) return;
@@ -687,14 +1232,14 @@ function render() {
         d.nodir.forEach(function(t) { h += '<div class="pk-plan" style="margin-left:0">• <a data-act="opentask" data-id="' + e(t.id) + '">' + e(t.name) + '</a><span class="pk-mute">' + e(STL[t.status] || t.status) + ' · ' + fd(t.start) + '–' + fd(t.deadline) + (t.pocket ? ' · карман «' + e(t.pocket) + '»' : '') + '</span></div>'; });
         h += '</div></div>';
     }
-    h += '<div class="pk-mute" style="margin-top:8px">Числа — фактические проверки «Карты проверок» с датой начала в ' + ST.year + ' году (кроме отменённых). Банк-участник — банк, выбранный в банках проверки. ПШЕ — нормативная численность направления из карточки банка. Клик по ячейке — список проверок.</div>';
+    h += '<div class="pk-mute" style="margin-top:8px">Числа — фактические проверки «Карты проверок» ' + ST.year + ' года (кроме отменённых). Год проверки — по дате начала, без неё — по году в названии кармана (ПВР_' + ST.year + ') или по «Дате планируемого завершения» этапа. Банк-участник — банк, выбранный в банках проверки. ПШЕ — нормативная численность направления из карточки банка. Клик по ячейке — список проверок.</div>';
     document.getElementById('pkBody').innerHTML = h;
 }
 function dirTables(m, dir, M) {
     var cols = m.cols, NONE = '__none', pre = M.k + '|';
     var keys = cols.map(function(c) { return c.key; }).concat([NONE]);
     var h = '<div class="pk-dsec ' + M.cl + '"><h4 class="pk-dh">' + M.ic + ' ' + M.t + ' направление · ' + ST.year + ' <span class="pk-mute">· проверок: ' + (m.total_tasks || 0) + '</span></h4>';
-    if (!m.total_tasks) h += '<div class="pk-empty">Нет проверок этого направления с датой начала в ' + ST.year + ' году</div>';
+    if (!m.total_tasks) h += '<div class="pk-empty">Нет проверок этого направления в ' + ST.year + ' году</div>';
     // Таблица 1: банк-руководитель × карман
     h += '<h5>1. Банки-руководители проверок по карманам</h5>';
     h += '<div class="pk-tw"><table class="pk-t"><thead><tr><th>ТБ</th>' + cols.map(function(c) { return '<th' + (shCol(c) ? ' class="pk-thsh"' : '') + '>' + ptagT(c.name, c.direction, c.unknown) + '</th>'; }).join('') + '<th>Вне кармана</th><th>Итого</th></tr></thead><tbody>';
@@ -748,7 +1293,109 @@ function showCell(c, anchor) {
     popPlace(pop, anchor);
 }
 function val(scope, f) { var el = scope.querySelector('[data-f="' + f + '"]'); return el ? el.value : ''; }
-function done(r, ok) { if (r && r.success) { if (ok) msg(ok); load(); try { document.dispatchEvent(new CustomEvent('trk:pockets-changed', { detail: { year: ST.year } })); } catch (x) {} } else msg('❌ ' + ((r && r.error) || 'Ошибка'), true); }
+
+function unkItems(k){return (ST.unknown||[]).filter(function(x){var ds=x.directions||[];return k?ds.indexOf(k)>=0:!ds.length;});}
+function unkBlock(k,title){
+ var items=unkItems(k);if(!items.length)return '';
+ return '<div class="pk-unk-sec" data-unk="'+(k||'none')+'"><div class="pk-unk-h">⚠ '+e(title)+': '+items.length+'</div>'+items.map(function(x){
+  var ds=(x.directions||[]),both=ds.length>1;
+  return '<div class="pk-unknown-row" data-source="'+e(x.source)+'"><span class="pk-unk-n" title="'+e(x.source)+'">⚠ '+e(x.source)+'</span><span class="pk-cnt" title="Задач с этим карманом за все годы'+(both?'; карман встречается в обоих направлениях':'')+'">задач: '+x.tasks+(both?' · К+Р':'')+'</span>'
+  +'<button class="pk-btn mini pk-unk-btn" data-resolve="add" title="Добавить в справочник в текущем виде с направлением задач. Перед сохранением покажем, что изменится" aria-label="Добавить в справочник">➕</button>'
+  +'<button class="pk-btn mini pk-unk-btn" data-resolve="merge" title="Объединить с карманом из справочника: выберете итоговое название и направление" aria-label="Объединить с карманом справочника">🔗</button>'
+  +'<button class="pk-btn mini pk-unk-btn" data-resolve="delete" title="Удалить карман: в задачах поле «Карман» станет пустым, сами задачи сохранятся" aria-label="Удалить карман">🗑</button></div>';
+ }).join('')+'</div>';
+}
+function unknownRender(){ if(ST.ed && document.getElementById('pkEd')) edRefresh(); }
+function pkAsk(title,html,okLabel,cancelLabel){
+ // Всплывающее окно поверх всех окон (как подтверждение направления): последствия, ошибки
+ return new Promise(function(res){
+  var ov=document.createElement('div');ov.className='trk-dir-ov pk-ask';ov.setAttribute('role','alertdialog');ov.setAttribute('aria-modal','true');
+  ov.innerHTML='<div class="trk-dir-box"><div class="trk-dir-t">'+title+'</div><div class="trk-dir-msg">'+html+'</div><div class="trk-dir-bar">'+(okLabel?'<button type="button" class="btn btn-primary" data-v="1">'+e(okLabel)+'</button>':'')+'<button type="button" class="btn" data-v="0">'+e(cancelLabel||'Отмена')+'</button></div></div>';
+  function fin(v){ov.remove();res(v);}
+  ov.addEventListener('click',function(ev){var b=ev.target.closest('[data-v]');if(b)fin(b.getAttribute('data-v')==='1');});
+  ov.addEventListener('keydown',function(ev){if(ev.key==='Escape'){ev.stopPropagation();fin(false);}});
+  document.body.appendChild(ov);var f=ov.querySelector('[data-v="1"]')||ov.querySelector('button');if(f)f.focus();
+ });
+}
+function resolveForm(action,source){
+ var old=document.getElementById('pkResolve');if(old)old.remove();
+ var item=(ST.unknown||[]).filter(function(x){return x.source===source;})[0]||{},ds=item.directions||[];
+ var choices=(ST.d.all_pockets||ST.d.pockets||[]);
+ var T={add:'➕ Добавить в справочник',merge:'🔗 Объединить карманы',delete:'🗑 Удалить карман'}[action];
+ var OK={add:'➕ Добавить',merge:'🔗 Объединить',delete:'🗑 Удалить'}[action];
+ var ov=document.createElement('div');ov.id='pkResolve';ov.className='pk-ov';ov.style.zIndex='20100';ov.style.display='flex';ov.style.alignItems='center';
+ var h='<div class="pk-box pk-rs" role="dialog" aria-modal="true" aria-labelledby="pkResolveTitle"><div class="pk-head"><h3 id="pkResolveTitle">'+T+'</h3><button type="button" class="pk-btn x" id="pkResolveX" title="Закрыть" aria-label="Закрыть">✕</button></div><div class="pk-body">';
+ h+='<div class="pk-rs-lbl">Карман не из справочника</div><div class="pk-edrow pk-rs-src"><span class="pk-unk-n" title="'+e(source)+'">⚠ '+e(source)+'</span><span class="pk-cnt">задач: '+(item.tasks||0)+'</span></div>';
+ if(action==='merge'){
+  var opts='<option value="">— выберите карман —</option>';
+  ['корпоративная','розничная'].forEach(function(dr){
+   var L=choices.filter(function(p){return p.direction===dr;});if(!L.length)return;
+   opts+='<optgroup label="'+DMETA[dr].ic+' '+DMETA[dr].t+'">'+L.map(function(p){return '<option value="'+p.id+'">'+e(p.name)+' · '+p.year+'</option>';}).join('')+'</optgroup>';
+  });
+  var rest=choices.filter(function(p){return !DMETA[p.direction];});
+  if(rest.length)opts+='<optgroup label="Без направления">'+rest.map(function(p){return '<option value="'+p.id+'">'+e(p.name)+' · '+p.year+'</option>';}).join('')+'</optgroup>';
+  h+='<label class="pk-rs-lbl" for="pkResolveTarget">Карман из справочника</label><select id="pkResolveTarget" class="pk-rs-in">'+opts+'</select>';
+  h+='<label class="pk-rs-lbl" for="pkResolveName">Итоговое название</label><input type="text" id="pkResolveName" class="pk-rs-in" maxlength="100" placeholder="Подставится после выбора кармана">';
+  h+='<div class="pk-mute pk-rs-hint">Берётся название кармана из справочника, его можно изменить.</div>';
+ }
+ if(action!=='delete'){
+  h+='<div class="pk-rs-lbl">Направление</div><div class="pk-rs-dirs">'
+   +'<label class="pk-rs-dir pk-d-corp"><input type="checkbox" id="pkResolveCorp"'+(action==='add'&&ds.indexOf('corp')>=0?' checked':'')+'> 🏢 Корпоративное</label>'
+   +'<label class="pk-rs-dir pk-d-retail"><input type="checkbox" id="pkResolveRetail"'+(action==='add'&&ds.indexOf('retail')>=0?' checked':'')+'> 👥 Розничное</label></div>';
+ } else h+='<div class="pk-mute pk-rs-hint">В задачах поле «Карман» станет пустым, сами задачи сохранятся.</div>';
+ h+='</div><div class="pk-rs-bar"><button type="button" class="pk-btn" id="pkResolveCancel">Отмена</button><button type="button" class="pk-btn pri" id="pkResolveApply">'+OK+'</button></div></div>';
+ ov.innerHTML=h;document.body.appendChild(ov);
+ var apply=document.getElementById('pkResolveApply'),sel=document.getElementById('pkResolveTarget'),nm=document.getElementById('pkResolveName');
+ var corp=document.getElementById('pkResolveCorp'),ret=document.getElementById('pkResolveRetail'),autoName='',dirTouched=false;
+ function shut(){ov.remove();}
+ document.getElementById('pkResolveCancel').onclick=shut;document.getElementById('pkResolveX').onclick=shut;
+ ov.addEventListener('keydown',function(ev){if(ev.key==='Escape'){ev.stopPropagation();shut();}});
+ if(corp)corp.onchange=ret.onchange=function(){dirTouched=true;};
+ if(sel)sel.onchange=function(){
+  var p=choices.filter(function(x){return String(x.id)===sel.value;})[0];
+  // Итоговое название — по карману из справочника; ручную правку пользователя не затираем
+  if(!nm.value.trim()||nm.value===autoName)nm.value=p?p.name:'';
+  autoName=p?p.name:'';
+  if(p&&!dirTouched){corp.checked=p.direction==='корпоративная';ret.checked=p.direction==='розничная';}
+ };
+ function fail(t){return pkAsk('⚠ Проверьте данные',t,null,'Понятно');}
+ apply.onclick=function(){
+  var req={action:action,source:source};
+  if(action==='merge'){
+   req.target_id=+sel.value;req.name=nm.value.trim();
+   if(!req.target_id)return fail('Выберите карман из справочника, с которым нужно объединить «'+e(source)+'».');
+   if(!req.name)return fail('Укажите итоговое название кармана.');
+  }
+  if(action!=='delete'){
+   req.directions=[corp.checked?'корпоративная':null,ret.checked?'розничная':null].filter(Boolean);
+   if(!req.directions.length)return fail('Отметьте направление: 🏢 Корпоративное, 👥 Розничное или оба.');
+  }
+  var both=req.directions&&req.directions.length===2&&window.trkDirConfirm;
+  (both?window.trkDirConfirm('Вы уверены, что хотите выбрать оба направления?'):Promise.resolve(true)).then(function(ok){
+   if(!ok)return;apply.disabled=true;
+   function err(r,t){apply.disabled=false;pkAsk('⚠ '+t,e((r&&(r.message||r.error))||'Нет связи с сервером'),null,'Понятно');}
+   api('/api/plugins/pockets/resolve/preview',req).then(function(r){
+    if(!r.success)return err(r,'Изменения невозможны');
+    var c=r.counts||{},dn=(req.directions||[]).map(function(d){return DMETA[d].ic+' '+DMETA[d].t;}).join(' + ');
+    var tgt=action==='merge'?(choices.filter(function(x){return x.id===req.target_id;})[0]||{}).name:'';
+    var t=action==='merge'?'«⚠ '+e(source)+'» объединится с «'+e(tgt)+'» под названием <b>«'+e(req.name)+'»</b>. Направление: '+dn+'.'
+         :action==='add'?'Карман <b>«'+e(r.name||source)+'»</b> будет добавлен в справочник. Направление: '+dn+'.'
+         :'Карман <b>«'+e(source)+'»</b> будет удалён. Поле «Карман» станет пустым.';
+    t+='<br>Задач затронуто: '+((c.source_tasks||0)+(c.target_tasks||0))+', изменится: '+(c.tasks_changed||0)+'. Планов: '+(c.plans||0)+'. Все записи сохранятся.';
+    return pkAsk('Подтвердите изменения',t,OK,'Отмена').then(function(yes){
+     if(!yes){apply.disabled=false;return;}
+     return api('/api/plugins/pockets/resolve',Object.assign({},req,{preview_token:r.preview_token})).then(function(r2){
+      if(!r2.success)return err(r2,'Изменения не сохранены');
+      shut();done(r2,'✓ Изменения сохранены');
+     });
+    });
+   }).catch(function(x){err(null,'Изменения не сохранены');});
+  });
+ };
+ (sel||apply).focus();
+}
+
+function done(r, ok) { if (r && r.success) { if (ok) toast(ok); load(); try { document.dispatchEvent(new CustomEvent('trk:pockets-changed', { detail: { year: ST.year } })); } catch (x) {} } else msg('❌ ' + ((r && r.error) || 'Ошибка'), true); }
 function newTask(pid) {
     var p = ST.d.pockets.filter(function(x) { return x.id === pid; })[0]; if (!p) return;
     close();
@@ -760,6 +1407,8 @@ function newTask(pid) {
     }, 60);
 }
 function onClick(ev) {
+    var rb = ev.target.closest ? ev.target.closest('[data-resolve]') : null;
+    if (rb) { var rr = rb.closest('[data-source]'); if (!rr) return; if (ST.ed) { edSync(); if (edChanges() && !confirm('Несохранённые изменения справочника пропадут. Продолжить?')) return; } resolveForm(rb.getAttribute('data-resolve'), rr.getAttribute('data-source')); return; }
     var t = ev.target.closest ? ev.target.closest('[data-act],[data-dir],[data-cell]') : null;
     if (!(ev.target.closest && ev.target.closest('#pkPop')) && !(t && t.hasAttribute('data-cell'))) popClose();
     if (!t) return;
@@ -778,7 +1427,9 @@ function onClick(ev) {
         edSync();
         var edr = t.getAttribute('data-dir'), ei = +t.getAttribute('data-i'), L = edr ? ST.ed.cols[edr] : null;
         if (a === 'edcancel') { if (edChanges() && !confirm('Отменить несохранённые изменения?')) return; ST.ed = null; render(); return; }
+        if (a === 'edmsgx') { edMsg(null); return; }
         if (a === 'edsave') { edSave(); return; }
+        if (a === 'edaddnew') { edAddNew(); return; }
         if (a === 'edup' && ei > 0) { var x = L.splice(ei, 1)[0]; L.splice(ei - 1, 0, x); }
         if (a === 'eddown' && ei < L.length - 1) { var y = L.splice(ei, 1)[0]; L.splice(ei + 1, 0, y); }
         if (a === 'eddel') { if (!L[ei].id) L.splice(ei, 1); else L[ei].del = true; }
@@ -793,6 +1444,8 @@ function onClick(ev) {
 }
 function onChange(ev) {
     var t = ev.target;
+    if (ST.ed && t.hasAttribute && t.hasAttribute('data-edd')) { edDirToggle(t); return; }
+    if (ST.ed && t.hasAttribute && t.hasAttribute('data-ednew')) { edNewDirs(); return; }
     if (ST.ed) { if (t.type === 'checkbox') onInput({ target: (t.closest('.pk-edrow') || t).querySelector('[data-edname]') || t }); return; }
     if (t.getAttribute && t.getAttribute('data-act') === 'active') {
         var id = +t.getAttribute('data-id'), p = ST.d.pockets.filter(function(x) { return x.id === id; })[0]; if (!p) return;
@@ -800,6 +1453,20 @@ function onChange(ev) {
             .then(function(r) { done(r, t.checked ? '✅ Карман открыт' : '✅ Карман закрыт'); });
     }
 }
+
+function unknownBell(){
+ if(!document.getElementById('mapPocketsBtn'))return;
+ api('/api/plugins/pockets/unknown/summary').then(function(r){
+  if(!r.success)return;ST.unknown=r.items||[];
+  var b=document.getElementById('mapPocketsBtn');b.title='Карманы'+(r.count?' · ⚠ неизвестных: '+r.count:'');
+  var drop=document.getElementById('trkBellDrop');if(!drop)return;
+  var s=document.getElementById('trkBellPockets');if(!s){s=document.createElement('div');s.id='trkBellPockets';drop.appendChild(s);}
+  s.replaceChildren();if(!r.count)return;var btn=document.createElement('button');btn.type='button';btn.className='trk-bell-item';btn.textContent='⚠ Используются карманы не из справочника: '+r.count+' (задач: '+r.tasks+')';btn.onclick=function(){open({editor:true});};s.appendChild(btn);
+ });
+}
+document.addEventListener('click',function(ev){if(ev.target.closest && ev.target.closest('#trkBell'))setTimeout(unknownBell,150);});
+document.addEventListener('trk:pockets-changed',unknownBell);
+
 window.trkOpenPockets = open;
 document.addEventListener('click', function(ev) {
     var b = ev.target && ev.target.closest ? ev.target.closest('#openPocketsBtn') : null;
@@ -811,7 +1478,6 @@ api('/api/plugins/pockets/data?year=' + ST.year).then(function(d) {
 });
 })();
 """
-
 
 def register(app, db, hooks):
     print('[pockets] v' + __version__ + ' · ' + __description__)
@@ -833,9 +1499,15 @@ def register(app, db, hooks):
         u = _user()
         if not u:
             return None, (jsonify({'success': False, 'error': 'auth'}), 401)
-        if u.get('role') != 'admin':
+        if u.get('role') not in ('admin', 'superadmin'):
             return None, (jsonify({'success': False, 'error': 'Изменять карманы может только администратор'}), 403)
+        if request.method not in ('GET','HEAD','OPTIONS'):
+            from auth import check_csrf
+            if not check_csrf():
+                return None, (jsonify({'success':False,'error':'csrf_failed'}),403)
         return u, None
+
+    _register_resolve(app, db, _admin)
 
     def _audit(u, kind, eid, details):
         try:
@@ -854,10 +1526,15 @@ def register(app, db, hooks):
         except Exception:
             return []
 
+    def _year_rows(name, direction, year):
+        """Проверки года (task_year, как в окне карманов), где указан этот карман (в т.ч. «имя_год»)."""
+        rows = db.query("SELECT * FROM tasks WHERE task_type IN (?,'КР','РК') AND trim(coalesce(pocket,''))<>''", (direction,))
+        pk = [{'name': name, 'direction': direction}]
+        return [r for r in rows if task_year(r) == int(year) and pocket_of(r, pk, year) == name]
+
     def _used(name, direction, year):
-        """Сколько проверок года (по дате начала) указывают этот карман."""
-        return db.query_one("SELECT count(*) AS c FROM tasks WHERE trim(pocket)=? AND task_type=? AND substr(start_date,1,4)=?",
-                            (name, direction, str(year)))['c']
+        """Сколько проверок года указывают этот карман."""
+        return len(_year_rows(name, direction, year))
 
     def _year_of(b, old=None):
         try:
@@ -898,13 +1575,12 @@ def register(app, db, hooks):
             direction = ''
         data = db.load_all()
         pockets = _pockets(year)
-        plans = []
+        plans = plan_progress(data, _pockets(), _plans(year))
         cnt = {}
-        for t in _audits(data):
-            if (t.get('start_date') or '')[:4] != str(year):
-                continue
-            k = ((t.get('pocket') or '').strip(), t.get('task_type') or '')
-            cnt[k] = cnt.get(k, 0) + 1
+        for t in year_audits(data, year, pockets):
+            for _d in _dirs_of(t.get('task_type')) or ('',):
+                k = ((t.get('pocket') or '').strip(), _d)
+                cnt[k] = cnt.get(k, 0) + 1
         for p in pockets:
             p['tasks_total'] = p['fact'] = cnt.get((p['name'], p['direction']), 0)
         prev_year, prev_pockets = None, []
@@ -923,13 +1599,13 @@ def register(app, db, hooks):
         nodir = []
         if not direction:
             emp = {e['id']: e for e in data.get('employees') or []}
-            for t in _audits(data):
-                if (t.get('start_date') or '')[:4] == str(year) and (t.get('task_type') or '') not in DIRS:
+            for t in year_audits(data, year, pockets):
+                if not _dirs_of(t.get('task_type')):
                     nodir.append({'id': t['id'], 'name': t.get('name') or '', 'status': t.get('status') or '',
                                   'start': t.get('start_date') or '', 'deadline': t.get('deadline') or '',
                                   'pocket': (t.get('pocket') or '').strip(),
                                   'lead': (emp.get(t.get('lead_employee') or '') or {}).get('name') or ''})
-        return jsonify({'success': True, 'can_edit': u.get('role') == 'admin', 'pockets': pockets,
+        return jsonify({'success': True, 'can_edit': u.get('role') in ('admin', 'superadmin'), 'pockets': pockets,
                         'plans': plans, 'matrices': mats, 'nodir': nodir,
                         'year': year, 'prev_year': prev_year, 'prev_pockets': prev_pockets, 'all_pockets': all_pockets})
 
@@ -966,13 +1642,13 @@ def register(app, db, hooks):
             if direction != old['direction'] and _used(old['name'], old['direction'], old['year']):
                 return jsonify({'success': False, 'error': 'Карман уже указан в проверках — направление поменять нельзя'}), 400
             renamed = 0
+            moves = [(r['id'], renamed_pocket(r['pocket'], name)) for r in _year_rows(old['name'], old['direction'], old['year'])] \
+                if name != old['name'] else []
             with db.transaction() as tx:
                 tx.exec('UPDATE pockets SET name=?, direction=?, is_active=?, plan_count=?, comment=?, updated_at=? WHERE id=?',
                         (name, direction, active, pc, comment, now, pid))
-                if name != old['name']:
-                    c = tx.exec('UPDATE tasks SET pocket=? WHERE trim(pocket)=? AND task_type=? AND substr(start_date,1,4)=?',
-                                (name, old['name'], old['direction'], str(old['year']))).rowcount
-                    renamed = max(c or 0, 0)
+                for tid, val in moves:
+                    renamed += max(tx.exec('UPDATE tasks SET pocket=? WHERE id=?', (val, tid)).rowcount or 0, 0)
             _audit(u, 'update', pid, {'name': [old['name'], name], 'year': old['year'], 'is_active': [old['is_active'], active],
                                       'plan_count': [old.get('plan_count'), pc], 'renamed_in_tasks': renamed})
             return jsonify({'success': True, 'id': pid, 'renamed_in_tasks': renamed})
@@ -1020,6 +1696,11 @@ def register(app, db, hooks):
             plan[dr] = (items, dels)
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         renamed, log = 0, []
+        moves = {}   # П.6: проверки года для переименования выбираются заранее (task_year), по id
+        for dr, (items, dels) in plan.items():
+            for pid, name, act, pc in items:
+                if pid and name != cur[pid]['name']:
+                    moves[pid] = [(r['id'], renamed_pocket(r['pocket'], name)) for r in _year_rows(cur[pid]['name'], dr, year)]
         with db.transaction() as tx:
             for dr, (items, dels) in plan.items():
                 for pid in dels:
@@ -1030,11 +1711,9 @@ def register(app, db, hooks):
                 for pid, name in ren:
                     tmp = '\u0000tmp%d' % pid
                     tx.exec('UPDATE pockets SET name=? WHERE id=?', (tmp, pid))
-                    tx.exec('UPDATE tasks SET pocket=? WHERE trim(pocket)=? AND task_type=? AND substr(start_date,1,4)=?',
-                            (tmp, cur[pid]['name'], dr, str(year)))
                 for pid, name in ren:
-                    c = tx.exec('UPDATE tasks SET pocket=? WHERE pocket=? AND task_type=?', (name, '\u0000tmp%d' % pid, dr)).rowcount
-                    renamed += max(c or 0, 0)
+                    for tid, val in moves.get(pid, []):
+                        renamed += max(tx.exec('UPDATE tasks SET pocket=? WHERE id=?', (val, tid)).rowcount or 0, 0)
                 for sort, (pid, name, act, pc) in enumerate(items, 1):
                     if pid:
                         old = cur[pid]

@@ -338,7 +338,8 @@ def _num(v):
 
 
 def _is_pvr(pk):
-    return ''.join((pk or '').split()).lower() == 'пвр'
+    t = ''.join((pk or '').split()).casefold()
+    return 'пвр' in t or 'pvr' in t
 
 
 _NO_CUR = ('', 'нет', '-', '—', '–')
@@ -351,7 +352,7 @@ def _server_problems(r, today):
         if r.get('deviation'):
             p.append('просрочена на ' + str(r['deviation']) + ' дн.')
         if (r.get('curator') or '').strip().lower() in _NO_CUR:
-            p.append('не указан куратор ЦА')
+            p.append('не указаны ответственные')
         if not r.get('banks'):
             p.append('нет банков')
         if not r.get('lead'):
@@ -472,7 +473,7 @@ def svod_compute(data, d1, d2, scope, overrides=None, extensions=None, today=Non
     def in_scope(t):
         if (t.get('task_kind') or 'audit') != 'audit':
             return False
-        if f_type and (t.get('task_type') or '') != f_type:
+        if f_type and f_type not in __import__('directions').dirs_of(t.get('task_type')):
             return False
         if no_pvr and _is_pvr(t.get('pocket')):
             return False
@@ -543,7 +544,8 @@ def svod_compute(data, d1, d2, scope, overrides=None, extensions=None, today=Non
     def lead_coef(t, b):
         if (t.get('lead_department') or '') != b:
             return 1.0
-        return 2.0 if t.get('task_type') == 'розничная' else 1.5 if t.get('task_type') == 'корпоративная' else 1.0
+        ld = __import__('directions').lead_dir(t.get('task_type'))
+        return 2.0 if ld == 'розничная' else 1.5 if ld == 'корпоративная' else 1.0
 
     def weight_at(t, mon):
         iso = mon.strftime('%Y-%m-%d')
@@ -706,7 +708,7 @@ def _xlsx(res, scope_label):
         ['Просрочено сейчас', k['overdue']]], [32, 14])
     sheet(wb.create_sheet(), 'Проверки',
           ['Проверка', 'Статус', 'Направление', 'Карман', 'Банк-руководитель', 'Банки', 'Начало', 'Дедлайн',
-           'Завершена', 'Текущий этап', 'Отклонение, дн.', 'Продлений', 'Куратор ЦА'],
+           'Завершена', 'Текущий этап', 'Отклонение, дн.', 'Продлений', 'Ответственные'],
           [[r['name'], r['status_label'], r['task_type'], r['pocket'], r['lead'], ', '.join(r['banks']), r['start'],
             r['deadline'], r['completed_at'], r['stage'], r['deviation'], r['extensions'], r['curator']]
            for r in res['tasks']], [34, 14, 14, 12, 20, 34, 11, 11, 11, 20, 12, 10, 16])
@@ -830,7 +832,7 @@ def register(app, db, hooks):
                + ': смен статуса ' + str(len(rep['status_changes'])) + ', продлений ' + str(len(rep['extensions']))
                + ', перегрузов ТБ ' + str(len(rep['overloads'])) + ', индекс здоровья ' + str(h.get('index', '—'))
                + '. Статистика → Свод → Недельный срез.')
-        for adm in db.query("SELECT id FROM users WHERE role='admin'"):
+        for adm in db.query("SELECT id FROM users WHERE role IN ('admin','superadmin')"):
             db.exec("INSERT INTO notifications (ts, to_user_id, from_user_id, from_username, kind, task_id, employee_id, message, status, read_at) "
                     "VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (now.strftime('%Y-%m-%d %H:%M:%S'), adm['id'], None, 'Свод', 'weekly_report', '', '', msg, 'new', ''))

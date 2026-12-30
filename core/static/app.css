@@ -7035,7 +7035,6 @@ body #dayModal #dayList.day-list--employees[data-cols] {
 @keyframes tvbPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.25); } }
 .trk-version-badge.has-update {
     border-color: var(--trk-warn, var(--uix-b5eb7b, #f7dc6f)) !important;
-    color: var(--trk-warn, var(--uix-b5eb7b, #f7dc6f)) !important;
 }
 /* ============================================================
    v1.2.20 — Высота плашек в карточке отметки
@@ -9783,16 +9782,6 @@ body.trk-theme-light .day-assigned-block .dab-tile .dab-add:hover:not(:disabled)
     order: 2;
 }
 
-/* Бейдж «Сбросить всем» для админа */
-.trk-bell-markall--global {
-    margin-left: 8px;
-    color: var(--trk-err, var(--uix-f0625f, #e74c3c)) !important;
-    border-color: var(--uix-ra-229-57-53-0p35, rgba(231,76,60,0.35)) !important;
-}
-.trk-bell-markall--global:hover {
-    background: var(--uix-ra-229-57-53-0p10, rgba(231,76,60,0.10)) !important;
-}
-
 /* ===== PATCH heatmap-emp: тепловая карта сотрудников ===== */
 #hmEmpToolbar { display:flex; flex-wrap:wrap; align-items:flex-end; gap:12px; padding:10px 12px; }
 #hmEmpToolbar .ms-dd-group { display:inline-flex; flex-direction:column; gap:3px; }
@@ -11090,6 +11079,22 @@ body:not(.trk-theme-light) .dash-help-btn:hover{background:rgba(167,139,250,.12)
 .dash-help-ok{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;border:0;border-radius:9px;padding:8px 18px;font-weight:600;cursor:pointer}
 body:not(.trk-theme-light) .dash-help-box{background:#1b1b22;color:var(--ui-text, #e5e7eb);box-shadow:0 18px 50px rgba(0,0,0,.6)}
 body:not(.trk-theme-light) .dash-help-lead,body:not(.trk-theme-light) .dash-help-foot,body:not(.trk-theme-light) .dash-help-x{color:#a1a1aa}
+/* Карта проверок: «Как пользоваться» (стиль песочницы, окно шире, разделы) */
+#panel-tasks .sum-toolbar .kp-help-btn{flex:0 0 auto;margin:0 0 0 6px;padding:4px 10px;font-size:12px;line-height:1.3;white-space:nowrap;border-radius:9px}
+html[data-ui-skin="new"] #panel-tasks .sum-toolbar .kp-help-btn{border-radius:var(--ui-radius-pill,999px)}  /* как кнопка песочницы в новом скине */
+.dash-help-box.map-help-box{width:min(720px,100%)}
+.map-help-box h4{margin:12px 0 6px;font-size:14px;color:var(--uix-1a1d1a, #1f2937)}
+.map-help-box .map-help-body>.dash-help-lead{margin-bottom:4px}
+.map-help-box .dash-help-list{list-style:disc;margin:0 0 6px;font-size:13.5px;line-height:1.45}
+.map-help-box .dash-help-list li{margin-bottom:5px}
+.map-help-box .map-help-body{margin-bottom:14px}
+.map-help-new{display:inline-block;margin-left:2px;padding:0 6px;border-radius:999px;font-size:10.5px;font-weight:700;line-height:16px;vertical-align:1px;background:#ede9fe;color:#5b21b6}
+.map-help-soon{padding:0 4px;border-radius:4px;background:#fdf1d6;color:#7a5200}
+.map-help-od{padding:0 4px;border-radius:4px;background:#fde2e2;color:#b42318}
+body:not(.trk-theme-light) .map-help-box h4{color:var(--ui-text, #e5e7eb)}
+body:not(.trk-theme-light) .map-help-new{background:rgba(167,139,250,.22);color:#ddd6fe}
+body:not(.trk-theme-light) .map-help-soon{background:rgba(234,179,8,.2);color:#fde68a}
+body:not(.trk-theme-light) .map-help-od{background:rgba(239,68,68,.2);color:#fecaca}
 
 
 /* PATCH: карман в карте проверок (список + плитка) */
@@ -11503,6 +11508,8 @@ body:not(.trk-theme-light) #panel-plan2027 .p27-pocket-group.p27-no-pocket>summa
 /* Карта проверок: карман — простой текст, «Тип», длительность, комментарий, итоговый документ (номер) */
 .kp-table td.kp-pocket-plain { color:var(--ui-text, #111); font-weight:400; }
 body:not(.trk-theme-light) .kp-table td.kp-pocket-plain { color:var(--trk-text,#e6e6e6); }
+/* хвост п.12: подписи под названием/типом в тёмной теме — контраст ≥4.5 (было 3.1) */
+body:not(.trk-theme-light) .kp-table .kp-sub { color:#9aa4ab; }
 .kp-table .kp-type, .kp-table .kp-km, .kp-table .kp-days, .kp-table .kp-lead { white-space:nowrap; }
 .kp-table .kp-days { text-align:right; }
 .kp-table .kp-fdoc { max-width:180px; overflow-wrap:anywhere; }
@@ -11619,7 +11626,14 @@ body:not(.trk-theme-light) .kp-pop { background:#1f2326; color:var(--trk-text, #
 #tasksFullList .kp-table td.kp-cur { max-width:none; }  /* «Фамилия И.» не разрывается (неразрывный пробел) — столбец по ширине самой длинной фамилии */
 #tasksFullList .kp-table td.kp-parts { min-width:5em; max-width:7em; }
 #tasksFullList .kp-table td.kp-term { white-space:nowrap; }
-#tasksFullList .kp-table td.kp-comment { min-width:6em; max-width:14em; }
+/* п.1: «Комментарий» широкий — 3–4 предложения без обрезки; переносы строк журнала комментариев сохраняются */
+/* гибкая ширина: --kp-cmt-w ставит kpFitComment (до 400/300 px, при нехватке места до 240/200 px) */
+#tasksFullList .kp-table td.kp-comment { min-width:var(--kp-cmt-w,400px); width:var(--kp-cmt-w,400px); max-width:var(--kp-cmt-w,400px); white-space:pre-line; overflow-wrap:anywhere; line-height:1.35; }
+#tasksFullList.kp-compact .kp-table td.kp-comment { min-width:var(--kp-cmt-w,300px); width:var(--kp-cmt-w,300px); max-width:var(--kp-cmt-w,300px); }
+/* п.1: узкие столбцы дат — заголовок «Дата плани-руемого завер-шения» переносится по слогам, «До конца этапа» — по словам */
+#tasksFullList .kp-table thead th.kp-th-wrap .kp-hbtn { -webkit-hyphens:manual; hyphens:manual; }
+#tasksFullList .kp-table td.kp-days { white-space:normal; }
+.kp-table .kp-nw { white-space:nowrap; }
 #tasksFullList .kp-table td.kp-fdoc { max-width:9em; }
 #tasksFullList .kp-table td.kp-scores { min-width:0; white-space:nowrap; }
 #tasksFullList .kp-table td.kp-scores .kp-score { display:block; width:max-content; margin:0 0 2px; }
@@ -11646,7 +11660,7 @@ body:not(.trk-theme-light) .kp-pop { background:#1f2326; color:var(--trk-text, #
 .kp-edit { all:unset; cursor:pointer; display:block; border-radius:4px; outline-offset:2px; }
 .kp-edit:hover { background:rgba(127,127,127,.12); }
 .kp-edit:focus-visible { outline:2px solid var(--ui-forest, #2563eb); }
-.kp-ed-pop { position:fixed; z-index:2000; min-width:220px; max-width:360px; padding:10px 12px; border-radius:8px;
+.kp-ed-pop { position:fixed; z-index:2000; min-width:220px; max-width:360px; max-height:calc(100vh - 12px); overflow-y:auto; padding:10px 12px; border-radius:8px;
   background:var(--trk-card-bg, #fff); color:inherit; border:1px solid rgba(127,127,127,.35); box-shadow:0 8px 24px rgba(0,0,0,.22); font-size:13px; }
 body.dark .kp-ed-pop, [data-theme="dark"] .kp-ed-pop { background:var(--trk-card-bg, #1f2328); }
 .kp-ed-h { font-weight:600; margin-bottom:2px; }
@@ -11689,3 +11703,508 @@ body.dark .kp-rz, [data-theme="dark"] .kp-rz { background:var(--trk-card-bg, #1f
 @keyframes mapImpShake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-4px)} 75%{transform:translateX(4px)} }
 .map-imp-status.warn { color:#b45309; font-weight:600; }
 body:not(.trk-theme-light) .map-imp-status.warn { color:#fbbf24; }
+
+
+/* ============================================================
+   PATCH card-A (15.12.2026): карточка просмотра проверки (вариант A)
+   и компактные селекторы руководителя рядом со списками в taskModal.
+   ============================================================ */
+body #taskSummaryModal .tsum-content { max-width: 980px; width: min(980px, 96vw); padding: 16px 20px 16px; }
+#taskSummaryModal .tsum-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 18px; }
+#taskSummaryModal .tsum-q { font-size: 12px; padding: 2px 8px; }
+#taskSummaryModal .tsum-head-meta { gap: 6px; margin-top: 8px; }
+#taskSummaryModal .tsum-head-meta .tsum-status { font-size: 12px; padding: 3px 10px; border-radius: 999px; font-weight: 600; }
+.tsum-pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--trk-filter-border, rgba(127,127,127,.3)); color: var(--trk-filter-color, var(--trk-text)); white-space: nowrap; }
+.tsum-pill--missing { color: var(--uix-e53935, #c62828); border-style: dashed; }
+.tsum-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.tsum-col { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.tsum-sec { border: 1px solid var(--trk-card-border, rgba(127,127,127,.18)); border-radius: 12px; padding: 11px 14px 12px; background: var(--trk-card-bg, transparent); min-width: 0; }
+.tsum-sec h4 { margin: 0 0 9px; font-size: 12px; letter-spacing: .03em; text-transform: uppercase; color: var(--trk-meta); display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.tsum-sec-aside { text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--trk-text); font-size: 12.5px; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+.tsum-sec .tsum-dates-main { font-size: 15px; font-weight: 600; }
+.tsum-bar { display: flex; height: 10px; border-radius: 6px; overflow: hidden; gap: 2px; margin: 10px 0 8px; }
+.tsum-bar i { display: block; min-width: 3px; }
+.tsum-stl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; font-size: 12.5px; }
+.tsum-stl > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tsum-stl em { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 3px; }
+.tsum-stl span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tsum-stl b { font-weight: 600; white-space: nowrap; color: var(--trk-meta); }
+.tsum-brs { display: flex; flex-direction: column; }
+.tsum-br { display: grid; grid-template-columns: minmax(70px, auto) minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--trk-card-border, rgba(127,127,127,.14)); font-size: 13px; }
+.tsum-br:first-child { border-top: 0; padding-top: 0; }
+.tsum-bank { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.tsum-bank i { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 9px; }
+.tsum-ppl { min-width: 0; overflow-wrap: anywhere; color: var(--trk-text); }
+.tsum-sh { color: var(--trk-meta); font-variant-numeric: tabular-nums; }
+.tsum-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 13px; }
+.tsum-kv dt { color: var(--trk-meta); white-space: nowrap; }
+.tsum-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+#taskSummaryModal .tsum-body { max-height: calc(100vh - 150px); overflow-y: auto; }
+@media (max-width: 760px) {
+    .tsum-grid { grid-template-columns: minmax(0, 1fr); }
+    .tsum-stl { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Селекторы руководителя — справа от заголовка списка */
+#taskModal .lead-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 6px; }
+#taskModal .lead-label-row > label { margin: 0; }
+#taskModal .lead-inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#taskModal .lead-inline-lbl { font-size: 12px; color: var(--trk-meta); white-space: nowrap; }
+#taskModal select.lead-select.lead-select--sm { width: 190px !important; max-width: 100%; min-width: 0; padding: 4px 8px; font-size: 13px; min-height: 30px; height: 30px; }
+@media (max-width: 600px) {
+    #taskModal .lead-inline { flex: 1 1 100%; }
+    #taskModal select.lead-select.lead-select--sm { width: 190px !important; flex: 0 1 190px; }
+}
+
+/* ===== Карта проверок: нагрузка ТБ в реальном времени (столбцы банков + окно «Текущая нагрузка») ===== */
+.kp-table th.kp-th-ld { text-align:center; padding:8px 4px; min-width:42px; width:42px; text-transform:none; }
+.kp-table td.kp-ld { text-align:center; padding:7px 4px; min-width:42px; width:42px; font-variant-numeric:tabular-nums; white-space:nowrap; vertical-align:middle; position:relative; }
+.kp-table .kp-ld-first { border-left:2px solid rgba(127,127,127,.35); }
+.kp-table td.kp-ld-none { background:rgba(127,127,127,.04); }
+.kp-table td.kp-ld-ed { cursor:cell; }
+.kp-table tr.kp-row td.kp-ld-ed:hover { background:rgba(40,116,166,.14); box-shadow:inset 0 0 0 1px rgba(40,116,166,.55); }
+.kp-table td.kp-ld-lead { font-weight:700; }
+.kp-table td.kp-ld-zero { opacity:.5; }
+.kp-ld-crown { font-style:normal; font-size:.62em; position:absolute; top:1px; right:2px; line-height:1; }
+.kp-table td.kp-ld-man { background:rgba(214,137,16,.16); }
+.kp-table td.kp-ld-man::after { content:'✎'; position:absolute; left:1px; top:1px; width:14px; height:14px; line-height:14px; text-align:center; font-size:12px; font-weight:800; color:#623b00; background:#ffd782; border-radius:3px; pointer-events:none; }
+.kp-table td.kp-ld-sum, .kp-table th.kp-ld-sum { font-weight:700; border-left:1px solid rgba(127,127,127,.3); }
+.kp-table td.kp-ld-editing { padding:2px; }
+.kp-ld-inp { width:44px; box-sizing:border-box; padding:3px 4px; text-align:center; font:inherit; border:1px solid #2874a6; border-radius:4px; background:var(--trk-input-bg,#fff); color:inherit; outline:none; }
+.kp-ld-inp.bad { border-color:#e53935; box-shadow:0 0 0 2px rgba(229,57,53,.25); }
+.kp-tbtn#kpLoadBtn.active { background:rgba(40,116,166,.18); border-color:#2874a6; }
+.kp-ldsum-box { max-width:min(1100px, 96vw); width:auto; }
+.kp-ldsum-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.kp-ldsum-head h2 { margin:0 !important; }
+.kp-ldsum-x { background:none; border:0; font-size:1.1rem; cursor:pointer; color:inherit; opacity:.7; padding:4px 8px; }
+.kp-ldsum-x:hover { opacity:1; }
+.kp-ldsum-meta { font-size:.82rem; color:var(--trk-meta,#6b7280); margin:4px 0 12px; }
+.kp-ldsum-body { overflow-x:auto; }
+.kp-ldsum { border-collapse:collapse; font-size:.86rem; font-variant-numeric:tabular-nums; min-width:100%; }
+.kp-ldsum th, .kp-ldsum td { border:1px solid rgba(127,127,127,.28); padding:6px 9px; text-align:center; white-space:nowrap; }
+.kp-ldsum thead th { font-weight:700; background:rgba(127,127,127,.1); }
+.kp-ldsum tbody th { text-align:left; font-weight:600; background:rgba(127,127,127,.06); }
+.kp-ldsum tr.kp-ldsum-main td, .kp-ldsum tr.kp-ldsum-main th { font-weight:800; }
+.kp-ldsum tr.kp-ldsum-main td.kp-ldsum-heat { background:rgba(229,57,53,calc(var(--ld-h,0) * .45)); }
+.kp-ldsum tr.kp-ldsum-n td { color:var(--trk-meta,#6b7280); }
+.kp-ldsum-hint { font-size:.78rem; color:var(--trk-meta,#6b7280); margin-top:10px; line-height:1.4; }
+
+.kp-ld-warning { padding:10px 12px; margin:8px 0; border:1px solid #bd8a24; border-radius:8px; background:rgba(189,138,36,.12); font-size:.85rem; line-height:1.45; }
+.kp-table td.kp-ld-ed:focus-visible, .kp-ldsum-body:focus-visible, .kp-ldsum-x:focus-visible { outline:2px solid #4d9dde; outline-offset:-2px; }
+.kp-ld-inp { background:var(--trk-input-bg,#24334a); color:inherit; min-width:52px; }
+body.trk-theme-light .kp-ld-inp { background:#fff; }
+.kp-ldsum-box { box-sizing:border-box; min-width:0; max-height:90vh; overflow-y:auto; }
+.kp-ldsum-body { max-width:100%; }
+@media (max-width:600px) { .kp-ldsum-box { width:96vw; padding:14px; } .kp-ldsum-head h2 { font-size:1.1rem; } .kp-ldsum tbody th { position:sticky; left:0; background:#24334a; z-index:1; white-space:normal; min-width:115px; } body.trk-theme-light .kp-ldsum tbody th { background:#f3f5f8; } }
+
+/* Нагрузка ТБ по карте: выбор ячейки как в Excel */
+.kp-table td.kp-ld-ed:focus { outline:2px solid #4d9dde; outline-offset:-2px; background:rgba(77,157,222,.16); }
+.kp-table td.kp-ld-empty { color:transparent; }
+.kp-table td.kp-ld-zero { opacity:.6; }
+
+/* Explicit map correction session: empty cells must not make input transparent. */
+.kp-table td.kp-ld-editing{opacity:1!important;color:#f1f5f9!important;overflow:visible}
+.kp-table td.kp-ld-editing .kp-ld-inp{color:#f1f5f9!important;-webkit-text-fill-color:#f1f5f9!important;caret-color:#f1f5f9!important;background:#17283b!important;font-family:inherit;font-size:14px;font-weight:600;line-height:1.3;opacity:1!important;min-height:30px}
+body.trk-theme-light .kp-table td.kp-ld-editing .kp-ld-inp{color:#14283f!important;-webkit-text-fill-color:#14283f!important;caret-color:#14283f!important;background:#fff!important}
+#kpMapSearch,#kpMapSort{max-width:210px;min-height:32px;color:inherit;background:var(--card-bg,#17283b);border:1px solid #718096;border-radius:6px;padding:4px 8px}
+body.trk-theme-light #kpMapSearch,body.trk-theme-light #kpMapSort{background:#fff;color:#14283f}
+
+
+
+.kp-table td.kp-ld-editing .kp-ld-inp{color:var(--ui-text,#ededed)!important;-webkit-text-fill-color:var(--ui-text,#ededed)!important;caret-color:var(--ui-text,#ededed)!important;background:var(--ui-surface,#1a1d1a)!important}
+body.trk-theme-light .kp-table td.kp-ld-editing .kp-ld-inp{color:var(--ui-text,#141414)!important;-webkit-text-fill-color:var(--ui-text,#141414)!important;caret-color:var(--ui-text,#141414)!important;background:var(--ui-surface,#fff)!important}
+/* Summary palette is local to this dialog: only total and percentage use heat.
+   Dark theme uses muted surfaces, never the light theme's white/pastel fills. */
+#kpLdSumModal {
+    --kp-sum-base:var(--ui-surface,#1a1d1a);
+    --kp-sum-ink:var(--ui-text,#ededed);
+    --kp-sum-meta:var(--ui-text-2,#bfc4bf);
+    --kp-sum-line:var(--ui-border,#454b45);
+    --kp-sum-low-bg:#222a24; --kp-sum-low-ink:#dce9de;
+    --kp-sum-green-bg:#263b2d; --kp-sum-green-ink:#d2ecd9;
+    --kp-sum-yellow-bg:#403b25; --kp-sum-yellow-ink:#f5e9b8;
+    --kp-sum-over-bg:#482e30; --kp-sum-over-ink:#ffcbcb;
+    --kp-sum-neutral-bg:var(--ui-surface-2,#282c28);
+    --kp-sum-neutral-ink:var(--ui-text-2,#bfc4bf);
+}
+body.trk-theme-light #kpLdSumModal {
+    --kp-sum-base:var(--ui-surface,#fff);
+    --kp-sum-ink:var(--ui-text,#141414);
+    --kp-sum-meta:var(--ui-text-2,#595f59);
+    --kp-sum-line:var(--ui-border,#d8e1d8);
+    --kp-sum-low-bg:#f7fbf7; --kp-sum-low-ink:#314b38;
+    --kp-sum-green-bg:#e5f3e8; --kp-sum-green-ink:#245235;
+    --kp-sum-yellow-bg:#fff5d6; --kp-sum-yellow-ink:#655019;
+    --kp-sum-over-bg:#fbe8e7; --kp-sum-over-ink:#8c2626;
+    --kp-sum-neutral-bg:var(--ui-surface-2,#f2f4f2);
+    --kp-sum-neutral-ink:var(--ui-text-2,#595f59);
+}
+#kpLdSumModal .kp-ldsum-box {background:var(--kp-sum-base);color:var(--kp-sum-ink)}
+#kpLdSumModal .kp-ldsum-meta,#kpLdSumModal .kp-ldsum-hint {color:var(--kp-sum-meta)}
+#kpLdSumModal .kp-ldsum th,#kpLdSumModal .kp-ldsum td {border-color:var(--kp-sum-line)}
+#kpLdSumModal .kp-ldsum thead th {background:var(--kp-sum-neutral-bg);color:var(--kp-sum-ink)}
+#kpLdSumModal .kp-ldsum tbody th {background:var(--kp-sum-base);color:var(--kp-sum-ink)}
+#kpLdSumModal .kp-ldsum tr.kp-ldsum-group th {
+    background:var(--kp-sum-neutral-bg);color:var(--kp-sum-meta);text-align:left;
+    padding:9px 10px;font-size:12px;font-weight:600;letter-spacing:.025em;
+    border-top:2px solid var(--kp-sum-line);
+}
+#kpLdSumModal .kp-ldsum-main th,#kpLdSumModal .kp-ldsum-main td {font-weight:700}
+#kpLdSumModal .kp-cap-legend {font-size:12px;line-height:1.6;margin-top:12px;color:var(--kp-sum-meta)}
+#kpLdSumModal .kp-cap-legend span {display:inline-block;padding:3px 7px;margin:2px 2px 2px 0;border-radius:6px}
+#kpLdSumModal .kp-cap-low {background:var(--kp-sum-low-bg);color:var(--kp-sum-low-ink)}
+#kpLdSumModal .kp-cap-green {background:var(--kp-sum-green-bg);color:var(--kp-sum-green-ink)}
+#kpLdSumModal .kp-cap-yellow {background:var(--kp-sum-yellow-bg);color:var(--kp-sum-yellow-ink)}
+#kpLdSumModal .kp-cap-over {background:var(--kp-sum-over-bg);color:var(--kp-sum-over-ink)}
+#kpLdSumModal .kp-cap-neutral {background:var(--kp-sum-neutral-bg);color:var(--kp-sum-neutral-ink)}
+#kpLdSumModal .kp-sum-capacity,#kpLdSumModal .kp-sum-n_all {background:var(--kp-sum-low-bg);color:var(--kp-sum-low-ink)}
+#kpLdSumModal .kp-sum-lead,#kpLdSumModal .kp-sum-n_lead {background:var(--kp-sum-green-bg);color:var(--kp-sum-green-ink)}
+#kpLdSumModal .kp-sum-part {background:var(--kp-sum-yellow-bg);color:var(--kp-sum-yellow-ink)}
+
+/* Keep the Excel-width map inside its scroll container, not across the toolbar. */
+#panel-tasks{min-width:0;max-width:100%;box-sizing:border-box}
+#panel-tasks .tsk-toolbar{flex-wrap:wrap;min-width:0;max-width:100%}
+#kpTools{flex-wrap:wrap;min-width:0;max-width:100%;flex:1 1 100%;box-sizing:border-box}
+#tasksFullList.tasks-list-view{width:100%;max-width:100%;min-width:0;overflow-x:auto!important;box-sizing:border-box}
+.kp-ldsum-meta,.kp-ldsum-foot{color:var(--ui-text-2,#bfc4bf);font-size:13px}
+#kpMapSearch,#kpMapSort{color:var(--ui-text,#ededed);background:var(--ui-surface,#1a1d1a);border-color:var(--ui-border,#777)}
+
+#panel-tasks .sum-toolbar{flex-wrap:wrap;min-width:0;max-width:100%}
+
+/* Planning coefficient editor: local, explicit, direction-scoped. */
+#panel-calendar .plan-coef-label{display:block;position:relative;padding-right:34px;white-space:nowrap;line-height:1.35;}
+#panel-calendar .plan-coef-row .plan-rowhead{min-width:240px;max-width:none;z-index:4;}
+#panel-calendar .plan-coef-label .plan-coef-actions{position:absolute;right:0;top:50%;transform:translateY(-50%);}
+#panel-calendar .plan-coef-label.is-editing{padding-right:0;}
+#panel-calendar .plan-coef-label.is-editing .plan-coef-actions{left:0;right:auto;top:100%;transform:none;z-index:4;}
+#panel-calendar .plan-coef-actions{display:inline-flex;align-items:center;gap:4px;}
+#panel-calendar .plan-coef-action{font:inherit;font-size:12px;line-height:1.2;min-width:28px;min-height:28px;padding:4px 6px;border:1px solid var(--border,#cbd5e1);border-radius:6px;background:var(--bg-card,#f8fafc);color:var(--text-primary,#334155);cursor:pointer;}
+#panel-calendar .plan-coef-action:hover{border-color:var(--accent,#168071);}
+#panel-calendar .plan-coef-action:focus-visible{outline:2px solid #168071;outline-offset:2px;}
+#panel-calendar .plan-coef-action:disabled{opacity:.6;cursor:wait;}
+#panel-calendar .plan-coef-status{display:block;white-space:normal;font-size:12px;color:var(--text-primary,#334155);max-width:230px;}
+#panel-calendar .plan-coef-status:empty{display:none;}
+#panel-calendar .plan-coef-input{color:var(--text-primary,#1e293b);-webkit-text-fill-color:currentColor;background:var(--bg-card,#fff);caret-color:currentColor;width:58px;}
+#panel-calendar .plan-coef-input[readonly]{border-color:transparent;background:transparent;box-shadow:none;cursor:default;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-row td{background:#242d2a;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-input{color:#e2e8f0;background:#172321;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-input[readonly]{background:transparent;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-action{background:#243431;color:#e2e8f0;border-color:#536561;}
+[data-trk-theme="dark"] #panel-calendar .plan-coef-status{color:#e2e8f0;}
+
+/* Keep long planning labels readable on narrow horizontally scrolled tables. */
+#panel-calendar .plan-rowhead{white-space:normal !important;min-width:175px;max-width:230px;overflow-wrap:normal;line-height:1.35;}
+#panel-calendar .plan-coef-label{white-space:nowrap;}
+
+#panel-calendar .plan-rowhead{z-index:3;isolation:isolate;}
+#panel-calendar .plan-poss-row .plan-rowhead{background:#eef6ff;}
+[data-trk-theme="dark"] #panel-calendar .plan-rowhead{background:#202a27;color:#e2e8f0;}
+[data-trk-theme="dark"] #panel-calendar .plan-poss-row .plan-rowhead{background:#243a2c;}
+
+/* User editor: author display:flex must not override semantic hidden state. */
+#userModal #permsWrap[hidden],
+#userModal #userPwdGroup[hidden] { display: none !important; }
+
+#userModal #userRoleHint, #userModal #userGuardHint {
+    font-size: 0.875rem; line-height: 1.45; font-style: normal;
+    color: var(--trk-filter-color, inherit); opacity: 1;
+}
+
+/* PATCH tab-access: нет ни одной доступной вкладки */
+#panel-noaccess .trk-noaccess{max-width:560px;margin:64px auto;padding:24px 28px;border:1px dashed var(--trk-card-border,#cbd5e1);border-radius:12px;background:var(--trk-card-bg,#fff);color:var(--trk-text,#1f2937);font-size:15px;line-height:1.5;text-align:center}
+
+/* PATCH bell-remind: reminders section under the notifications list in the same dropdown */
+.trk-bell-remind:not(:empty) { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--trk-card-border); }
+
+/* PATCH bell-wide: wider dropdown so notification texts read without wrapping; rating link */
+.trk-bell-drop { width: min(480px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 96px)); }
+.trk-bell-link { display: inline-block; margin-top: 6px; font-size: 0.78rem; font-weight: 700; color: var(--trk-accent); text-decoration: none; cursor: pointer; }
+.trk-bell-link:hover { text-decoration: underline; }
+.trk-bell-item--rating .trk-bell-name { cursor: pointer; }
+/* PATCH bell-rating-tone: approval notifications (rating_*) get a yellow left stripe;
+   in the "new" skin the rejected icon (Icons8 mask, currentColor by default) is red like the classic ❌ emoji */
+.trk-bell-item.trk-bell-item--rating { border-left-color: #eab308; }
+html[data-ui-skin="new"] .trk-bell-item--rating_rejected .trk-bell-ico .ic { background-color: var(--trk-err, #e74c3c); }
+
+/* ==== PATCH map-status-tone (v1.24, бэклог п.3): цвет «Статуса АП» в карте — по таблице связки этапов ==== */
+/* html body: тёмная тема красит .status-active/.status-done правилом body:not(.trk-theme-light) (!important, 0,3,1) — нужна большая специфичность */
+html body .task-card-badge.kp-mapst.kp-ms-plan   { background:#e5e7eb !important; color:#374151 !important; }
+html body .task-card-badge.kp-mapst.kp-ms-prep   { background:#dbe7f3 !important; color:#1e3a5f !important; }
+html body .task-card-badge.kp-mapst.kp-ms-check  { background:#fde68a !important; color:#713f12 !important; }
+html body .task-card-badge.kp-mapst.kp-ms-real   { background:#c6efce !important; color:#14532d !important; }
+html body .task-card-badge.kp-mapst.kp-ms-eval   { background:#22c55e !important; color:#052e16 !important; }  /* v1.25: «Оценка ТБ» — ярко-зелёный (фото) */
+html body .task-card-badge.kp-mapst.kp-ms-done   { background:#15803d !important; color:#f0fdf4 !important; }  /* «Завершено» — после согласования оценок */
+html body .task-card-badge.kp-mapst.kp-ms-cancel { background:#4b5563 !important; color:#f9fafb !important; }
+.kp-ed-sub.kp-ed-plan { margin-top:4px; font-size:12px; line-height:1.35; opacity:.85; }
+
+/* ==== PATCH map-stage-end (v1.25): «Окончание этапа» в карте, просрочка, предпросмотр изменений плана ==== */
+.kp-planend .kp-edit { background:none; border:0; padding:0; font:inherit; color:inherit; cursor:pointer; text-align:left; }
+.kp-planend .kp-edit:hover .kp-end, .kp-planend .kp-edit:focus-visible .kp-end { text-decoration:underline dotted; }
+html body .kp-end.kp-overdue { color:#b91c1c !important; font-weight:700; background:rgba(239,68,68,.12); border-radius:4px; padding:0 4px; }
+html body:not(.trk-theme-light) .kp-end.kp-overdue { color:#fca5a5 !important; background:rgba(239,68,68,.22); }
+/* бэклог п.3: до окончания этапа 0–7 дн. — жёлто-бежевый */
+html body .kp-end.kp-soon { color:#7c5a10 !important; font-weight:600; background:#f8e7b0; border-radius:4px; padding:0 4px; }
+html body:not(.trk-theme-light) .kp-end.kp-soon { color:#f5d98a !important; background:rgba(234,196,110,.22); }
+/* бэклог п.2: «До конца этапа» (просрочено — красным, как «Оконч. этапа») и значок продлений в «Дедлайн» */
+html body .kp-left.kp-overdue { color:#b91c1c !important; font-weight:700; background:rgba(239,68,68,.12); border-radius:4px; padding:0 4px; }
+html body:not(.trk-theme-light) .kp-left.kp-overdue { color:#fca5a5 !important; background:rgba(239,68,68,.22); }
+.kp-table .kp-ext { display:inline-block; margin-left:4px; padding:0 5px; border-radius:8px; font-size:11px; font-weight:700; line-height:16px;
+  color:#92400e; background:rgba(245,158,11,.18); cursor:help; white-space:nowrap; }
+html body:not(.trk-theme-light) .kp-table .kp-ext { color:#fcd34d; background:rgba(245,158,11,.22); }
+.kp-ed-row { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; font-size:12px; }
+.kp-ed-row input { font:inherit; padding:3px 6px; border-radius:6px; border:1px solid rgba(127,127,127,.45); background:transparent; color:inherit; min-width:0; }
+.kp-ed-row input[type=date] { color-scheme:light dark; }
+.kp-ed-reason { flex-direction:column; align-items:stretch; }
+.kp-ed-reason[hidden] { display:none !important; }
+.kp-ed-prev { margin-top:6px; font-size:12px; line-height:1.4; }
+.kp-ed-prev ul { margin:2px 0 0; padding-left:16px; }
+.kp-ed-prev-h { font-weight:600; }
+.kp-ed-prev .kp-ed-dl { font-weight:600; }
+.kp-ed-err { color:#dc2626; }
+.task-stage-zero { font-size:11px; opacity:.75; margin-left:4px; white-space:nowrap; }
+
+/* 25.12.2026: даты карточки задачи дд.мм.гггг независимо от языка браузера (static/tracker/date_ru.js).
+   Нативный input[type=date] скрыт и остаётся источником значения; видно текстовое поле + кнопка 📅. */
+#taskModal .trk-dmy { position: relative; display: inline-flex; align-items: center; vertical-align: middle; min-width: 0; }
+#taskModal .form-group > .trk-dmy { display: flex; width: 100%; }
+#taskModal .trk-dmy > input.trk-dmy-txt { padding-right: 28px !important; font-variant-numeric: tabular-nums; box-sizing: border-box; min-width: 0; }
+#taskModal .form-group > .trk-dmy > input.trk-dmy-txt { width: 100%; }
+#taskModal .task-stage-f input.trk-dmy-txt { font-size: .8rem; padding: 2px 22px 2px 4px !important; width: 108px; }
+#taskModal .task-stage-row.task-stage-conflict input.trk-dmy-txt { border-color: var(--uix-f0625f, #e74c3c); }
+#taskModal .task-stage-disabled input.trk-dmy-txt { border-color: transparent; background: transparent; }
+#taskModal .tk-period-row > .trk-dmy { flex: 1 1 0; }
+#taskModal .tk-period-row > .trk-dmy > input.trk-dmy-txt { width: 100%; }
+#taskModal.tk-kind-other input.trk-dmy-txt { height: 32px !important; }
+#taskModal input.trk-dmy-txt.trk-dmy-bad { border-color: #ef4444 !important; }
+#taskModal .trk-dmy > input.trk-dmy-native.trk-dmy-native { position: absolute !important; left: 0; bottom: 0; width: 1px !important; height: 1px !important; min-width: 0 !important; min-height: 0 !important; padding: 0 !important; border: 0 !important; margin: 0 !important; opacity: 0 !important; pointer-events: none; }
+#taskModal .trk-dmy-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: transparent; border: 0; padding: 2px; margin: 0; cursor: pointer; font-size: .8rem; line-height: 1; opacity: .7; width: auto; height: auto; min-width: 0; box-shadow: none; }
+#taskModal .task-stage-f .trk-dmy-btn { right: 2px; font-size: .72rem; }
+#taskModal .trk-dmy-btn:hover, #taskModal .trk-dmy-btn:focus-visible { opacity: 1; }
+#taskModal .trk-dmy-disabled .trk-dmy-btn { opacity: .3; cursor: default; }
+
+/* ===== п.1 бэклога: компактные кнопки-«чипы» редакторов карты (правка как в Excel и «Нагрузка ТБ») ===== */
+#kpTools .kp-tsep { display:inline-block; width:1px; height:18px; margin:0 2px; background:var(--trk-border, rgba(0,0,0,.15)); vertical-align:middle; }
+#kpTools .kp-tsep[hidden] { display:none; }
+#kpTools .kp-tbtn.kp-chip { height:26px; padding:0 11px; gap:5px; border-radius:999px; font-size:12px; font-weight:600; letter-spacing:.01em;
+    border:1px solid color-mix(in srgb, var(--trk-accent, #2e7d32) 38%, transparent);
+    background:color-mix(in srgb, var(--trk-accent, #2e7d32) 8%, transparent); color:var(--trk-text, inherit);
+    box-shadow:none; transition:background .15s ease, border-color .15s ease, filter .15s ease; }
+#kpTools .kp-tbtn.kp-chip:hover:not(:disabled) { background:color-mix(in srgb, var(--trk-accent, #2e7d32) 16%, transparent); border-color:var(--trk-accent, #2e7d32); }
+#kpTools .kp-tbtn.kp-chip:focus-visible { outline:2px solid var(--trk-accent, #2e7d32); outline-offset:2px; }
+#kpTools .kp-tbtn.kp-chip:disabled { opacity:.5; cursor:default; }
+#kpTools .kp-tbtn.kp-chip[hidden] { display:none; }
+#kpTools .kp-chip .kp-chip-ic { font-size:13px; line-height:1; opacity:.85; }
+#kpTools .kp-tbtn.kp-chip.kp-chip-save { background:#2e7d32; border-color:#2e7d32; color:#fff; -webkit-text-fill-color:#fff; }  /* фиксированный тёмно-зелёный: белый текст 5.1:1 в обеих темах */
+#kpTools .kp-tbtn.kp-chip.kp-chip-save:hover:not(:disabled) { background:#256b29; border-color:#256b29; color:#fff; }
+#kpTools .kp-tbtn.kp-chip.kp-chip-ghost { background:transparent; border:1px solid rgba(127,127,127,.55); color:var(--trk-text, inherit); font-weight:500; }
+#kpTools .kp-tbtn.kp-chip.kp-chip-ghost:hover:not(:disabled) { border-color:#d32f2f; color:#d32f2f; background:transparent; }
+#kpTools .kp-chip-n { display:inline-block; min-width:18px; padding:0 5px; border-radius:999px; background:rgba(255,255,255,.28); font-size:11px; line-height:17px; text-align:center; }
+#kpTools #kpLoadBtn.kp-chip.active, #kpTools #kpLoadBtn.kp-chip[aria-pressed="true"] { background:color-mix(in srgb, #2874a6 20%, transparent); border-color:#2874a6; color:var(--trk-text, inherit); }
+#kpTools .kp-chip-note { font-size:11px; padding:2px 8px; border-radius:999px; background:color-mix(in srgb, var(--trk-accent, #2e7d32) 10%, transparent); color:var(--trk-text, inherit); }
+/* ячейки в режиме правки */
+.kp-table.kp-fe-on td[data-fe] { cursor:cell; box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--trk-accent, #2e7d32) 25%, transparent); }
+.kp-table.kp-fe-on td[data-fe]:hover { background:color-mix(in srgb, var(--trk-accent, #2e7d32) 6%, transparent); }
+.kp-table.kp-fe-on td[data-fe]:focus { outline:2px solid var(--trk-accent, #2e7d32); outline-offset:-2px; }
+.kp-table.kp-fe-on td.kp-fe-dirty { background:color-mix(in srgb, #f59e0b 20%, transparent) !important; box-shadow:inset 3px 0 0 #f59e0b; }
+.kp-table td.kp-fe-editing { padding:2px !important; vertical-align:top; }
+.kp-table .kp-fe-inp { display:block; width:100%; min-width:0; box-sizing:border-box; margin:0; font:inherit; font-size:13px; line-height:1.35; padding:4px 6px;
+    border:2px solid var(--trk-accent, #2e7d32); border-radius:4px; background:var(--trk-card-bg, #fff); color:var(--trk-text, #1f2937); -webkit-text-fill-color:currentColor; caret-color:currentColor; }
+.kp-table textarea.kp-fe-inp { min-height:104px; max-height:360px; resize:vertical; white-space:pre-wrap; font-size:inherit; overflow-y:auto; }
+.kp-table .kp-fe-inp.bad { border-color:#d32f2f; box-shadow:0 0 0 2px rgba(211,47,47,.2); }
+
+/* п.13: изменение ширины столбцов карты мышью (как в Excel), только в памяти вкладки */
+#tasksFullList .kp-table thead th { overflow:visible; }
+#tasksFullList .kp-colrz { position:absolute; top:0; right:0; width:8px; height:100%; cursor:col-resize; z-index:6; touch-action:none; }
+#tasksFullList .kp-colrz::after { content:''; position:absolute; top:22%; bottom:22%; right:0; width:1px; background:currentColor; opacity:.22; transition:opacity .12s; }
+#tasksFullList .kp-table thead th:hover .kp-colrz::after { opacity:.45; }
+#tasksFullList .kp-colrz:hover::after, #tasksFullList .kp-colrz.kp-colrz-on::after { top:0; bottom:0; width:3px; opacity:1; background:var(--accent,#2e7d32); }
+body.kp-col-resizing, body.kp-col-resizing * { cursor:col-resize !important; user-select:none !important; -webkit-user-select:none !important; }
+/* п.13: закреплённая шапка карты — сдвиг под панель вкладок ставит kpStickHead (--kp-th-y) */
+#tasksFullList .kp-table > thead > tr > th { transform:translateY(var(--kp-th-y,0px)); }
+#tasksFullList .kp-table.kp-head-stuck > thead > tr > th { box-shadow:0 2px 0 rgba(0,0,0,.12); }
+body:not(.trk-theme-light) #tasksFullList .kp-table.kp-head-stuck > thead > tr > th { box-shadow:0 2px 0 rgba(0,0,0,.45); }
+
+/* п.16: фильтр направлений стоит в одной строке с панелью (на месте убранного «Статусы АП») */
+#kpTools .kp-dir-seg { flex:0 0 auto; }
+/* в новом скине шрифт шире — компактные сегменты, чтобы «⚖ Нагрузка ТБ» не уходила на вторую строку на 1440 */
+#kpTools .kp-dir-seg .btn-seg-btn { padding:4px 9px !important; font-size:12px !important; white-space:nowrap; }
+/* п.16: в режиме правки «Сохранить (N)»+«Отмена» шире «Редактировать» — поиск ужимается, чтобы «Нагрузка ТБ» не уходила на 2-ю строку при 1440 */
+#kpTools #kpMapSearch { width:150px; }
+#kpTools:has(#kpFeSaveBtn:not([hidden])) #kpMapSearch { width:118px; }
+
+/* ---- П.15: режим «Редактировать» карты — сетка всех линий таблицы, как в Excel ---- */
+.kp-table.kp-fe-on { --kp-grid: rgba(0,0,0,.22); }
+body:not(.trk-theme-light) .kp-table.kp-fe-on { --kp-grid: rgba(255,255,255,.36); }
+body .kp-table.kp-fe-on > thead > tr > th,
+body .kp-table.kp-fe-on > tbody > tr > td { border-right:1px solid var(--kp-grid); border-bottom:1px solid var(--kp-grid); }
+body .kp-table.kp-fe-on > thead > tr > th { border-top:1px solid var(--kp-grid); }
+body .kp-table.kp-fe-on > thead > tr > th:first-child,
+body .kp-table.kp-fe-on > tbody > tr > td:first-child { border-left:1px solid var(--kp-grid); }
+/* П.15/п.16: «📤 Экспорт в xlsx» — та же высота, шрифт и отступы, что у «📥 Загрузить из таблицы»; ширина по тексту */
+.dict-add-btn.kp-export-btn { width:auto; margin-right:6px; white-space:nowrap; }
+
+/* P5+8: map pockets button shares export/import geometry. */
+#mapPocketsBtn{height:25px;box-sizing:border-box;width:auto;white-space:nowrap;}
+
+/* p59: выбор направления задачи */
+.trk-dir-btn{width:100%;text-align:left;min-height:34px;padding:6px 10px;border-radius:6px;border:1px solid var(--trk-input-border,rgba(128,128,128,.45));background:var(--trk-input-bg,transparent);color:var(--trk-text,inherit);font:inherit;cursor:pointer}
+.trk-dir-btn.trk-dir-empty{color:var(--trk-muted,#888)}.trk-dir-btn:disabled{opacity:.6;cursor:default}
+.trk-dir-ov{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center}
+.trk-dir-box{min-width:300px;max-width:min(520px,94vw);background:var(--trk-modal-bg,var(--trk-card-bg,#fff));color:var(--trk-text,#111);border:1px solid var(--trk-card-border,rgba(128,128,128,.4));border-radius:12px;padding:14px 16px;box-shadow:0 12px 40px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:8px}
+.trk-dir-t{font-weight:700}.trk-dir-msg{font-size:.9rem}.trk-dir-opt{display:flex;align-items:center;gap:8px;cursor:pointer;padding:2px 0}
+.trk-dir-bar{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:4px}.trk-dir-lead{justify-content:stretch}.trk-dir-lead .btn{flex:1;white-space:nowrap}
+
+/* PATCH p6-other-summary: периоды и вид задачи «Прочее» в сводке */
+#taskSummaryModal .tsum-periods { display: flex; flex-direction: column; gap: 6px; }
+#taskSummaryModal .tsum-period { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 8px; background: var(--bg-secondary, rgba(127,127,127,.08)); border: 1px solid var(--border, rgba(127,127,127,.2)); }
+#taskSummaryModal .tsum-period b { font-weight: 600; flex: 1; }
+#taskSummaryModal .tsum-period-n { min-width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; background: var(--accent, #3b82f6); color: #fff; }
+#taskSummaryModal .tsum-pill--kind { font-weight: 600; }
+
+/* p6: скрытые поля карточки (поле «Тип» у «Прочее») не должны показываться из-за display у .form-group */
+#taskModal .form-group[hidden] { display: none !important; }
+
+/* PATCH p6-bank-loads: своя нагрузка банков задачи «Прочее» */
+#taskModal .tk-bank-loads[hidden] { display: none !important; }
+#taskModal .tk-bank-loads { margin-top: 8px; }
+#taskModal .tk-bl-toggle { background: none; border: 0; padding: 2px 0; color: var(--accent, #2563eb); cursor: pointer; font: inherit; font-size: 13px; }
+#taskModal .tk-bl-toggle:hover { text-decoration: underline; }
+#taskModal .tk-bl-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 12px; margin: 6px 0 4px; }
+#taskModal .tk-bl-row { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 500; text-transform: none; letter-spacing: 0; }
+#taskModal .tk-bl-name { min-width: 42px; font-size: 13px; }
+#taskModal .tk-bl-inp { width: 80px; flex: 0 0 80px; }
+
+/* PATCH p6-other-dark: scoped to tracker dark; keep light unchanged. */
+body.trk-theme-dark .kp-ed-pop { background:#202a35; color:#edf2f7; border-color:#8091a5; box-shadow:0 8px 28px #0009; }
+body.trk-theme-dark .kp-ed-opt { border-color:#65768a; background:#273442; }
+body.trk-theme-dark .kp-ed-opt:hover { background:#35485b; }
+body.trk-theme-dark .kp-ed-opt.on { border-color:#83c9ba; background:#304d4c; }
+body.trk-theme-dark .kp-ed-pop input,
+body.trk-theme-dark #taskModal input:not([type="checkbox"]):not([type="radio"]),
+body.trk-theme-dark #taskModal select,
+body.trk-theme-dark #taskModal textarea { border:1px solid #8091a5; background:#1b2530; color:#edf2f7; color-scheme:dark; }
+body.trk-theme-dark #taskModal input[type="checkbox"],
+body.trk-theme-dark #taskModal input[type="radio"] { accent-color:#83c9ba; outline:1px solid #9eafc2; outline-offset:1px; color-scheme:dark; }
+body.trk-theme-dark #taskModal select option { background:#202a35; color:#edf2f7; }
+body.trk-theme-dark #taskModal select option:disabled { color:#aab7c7; }
+body.trk-theme-dark #taskModal input:focus-visible,
+body.trk-theme-dark #taskModal select:focus-visible,
+body.trk-theme-dark #taskModal textarea:focus-visible { outline:2px solid #83c9ba; outline-offset:2px; }
+
+/* ===== п.4: «Ответственные» — выбор нескольких сотрудников (карточка, ячейка карты), справочник ЦА, ⚠ нет в справочнике ===== */
+.resp-pick{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-height:36px;padding:4px 6px;border:1px solid var(--trk-card-border,rgba(128,128,128,.45));border-radius:8px;background:var(--trk-input-bg,transparent);box-sizing:border-box;position:relative}
+.resp-pick:focus-within{border-color:#3b82f6;box-shadow:0 0 0 2px rgba(59,130,246,.25)}
+.resp-pick--bad{border-color:#dc2626 !important;box-shadow:0 0 0 2px rgba(220,38,38,.2)}
+.resp-pick--dis{opacity:.75}
+.resp-chips{display:contents}
+.resp-chip{display:inline-flex;align-items:center;gap:2px;max-width:100%;padding:2px 4px 2px 8px;border-radius:12px;font-size:.82rem;line-height:1.35;background:rgba(59,130,246,.14);color:inherit;white-space:nowrap}
+.resp-chip--unk{background:rgba(234,179,8,.22);outline:1px dashed #b45309}
+.resp-chip--none{background:rgba(128,128,128,.18)}
+.resp-x{border:0;background:transparent;color:inherit;font-size:15px;line-height:1;cursor:pointer;padding:0 4px;border-radius:50%;opacity:.75}
+.resp-x:hover{opacity:1;background:rgba(128,128,128,.25)}
+.resp-empty{font-size:.82rem;opacity:.65;padding-left:2px}
+.resp-add{flex:1 1 160px;min-width:140px;position:relative}
+.resp-q{width:100%;border:0 !important;outline:0;background:transparent !important;box-shadow:none !important;color:inherit;font:inherit;font-size:.86rem;padding:4px 2px !important;min-height:0 !important}
+.resp-dd{position:absolute;left:-6px;top:calc(100% + 6px);z-index:2147483001;min-width:280px;max-width:min(420px,90vw);max-height:300px;overflow:auto;background:var(--trk-modal-bg,var(--trk-card-bg,#fff));color:var(--trk-text,#111);border:1px solid var(--trk-card-border,rgba(128,128,128,.45));border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.28);padding:4px 0}
+.resp-g{font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.03em;opacity:.7;padding:6px 10px 2px}
+.resp-o{padding:5px 10px;cursor:pointer;font-size:.86rem}
+.resp-o.on,.resp-o:hover{background:rgba(59,130,246,.16)}
+.resp-o--add{font-weight:600;border-top:1px solid var(--trk-card-border,rgba(128,128,128,.3))}
+.resp-sub{font-size:.76rem;opacity:.72;font-weight:400}
+.resp-more{padding:6px 10px;font-size:.8rem;opacity:.72}
+.kp-cur .resp-unk{color:#92400e;font-weight:600;cursor:help}
+.resp-dd.resp-dd--up{top:auto;bottom:calc(100% + 6px)}
+.kp-cur .resp-n{white-space:nowrap}
+body:not(.trk-theme-light) .kp-cur .resp-unk{color:#fbbf24}
+body:not(.trk-theme-light) .resp-chip--unk{outline-color:#fbbf24}
+.trk-dir-box.resp-edit{width:min(520px,94vw);max-width:min(520px,94vw)}
+.trk-dir-box.resp-dir{width:min(760px,96vw);max-width:min(760px,96vw);max-height:min(86vh,820px);padding:0;gap:0;overflow:hidden}
+.resp-dir-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--trk-card-border,rgba(128,128,128,.35))}
+.resp-close{border:0;background:transparent;color:inherit;font-size:22px;line-height:1;cursor:pointer;padding:2px 8px;border-radius:6px}
+.resp-close:hover{background:rgba(128,128,128,.2)}
+.resp-body{overflow:auto;padding:8px 16px 12px;flex:1 1 auto;min-height:0}
+.resp-sec{margin:8px 0 14px}
+.resp-sec h4{margin:0 0 6px;font-size:.95rem;display:flex;align-items:center;gap:6px}
+.resp-cnt{font-size:.75rem;font-weight:600;padding:1px 7px;border-radius:10px;background:rgba(128,128,128,.2)}
+.resp-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:8px;border-bottom:1px solid var(--trk-card-border,rgba(128,128,128,.18))}
+.resp-row--unk{background:rgba(234,179,8,.12)}
+.resp-row--tb{padding:3px 8px}
+.resp-nm{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
+.resp-nm .resp-sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.resp-acts{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.resp-b{padding:4px 10px !important;font-size:.82rem !important;min-height:0 !important;white-space:nowrap}
+.resp-tgt{max-width:220px;font-size:.82rem;padding:4px 6px}
+.resp-name,.resp-new{font:inherit;font-size:.88rem;padding:4px 8px;border-radius:6px;border:1px solid var(--trk-card-border,rgba(128,128,128,.4));background:var(--trk-input-bg,transparent);color:inherit;max-width:320px}
+.resp-name:disabled{border-color:transparent;background:transparent}
+.resp-row--add{border-bottom:0;margin-top:4px}
+.resp-row--add .resp-new{flex:1 1 auto;max-width:none}
+.resp-dis{display:inline-flex;width:34px;justify-content:center;opacity:.4;cursor:not-allowed}
+.resp-tog{border:0;background:transparent;color:inherit;font:inherit;font-weight:700;cursor:pointer;padding:0;display:flex;align-items:center;gap:6px}
+.resp-msg{margin:0 16px 12px;padding:8px 10px;border-radius:8px;font-size:.86rem;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.resp-msg[hidden]{display:none}
+.resp-msg--ok{background:rgba(22,163,74,.15);color:#166534}
+.resp-msg--bad{background:rgba(220,38,38,.14);color:#991b1b}
+body:not(.trk-theme-light) .resp-msg--ok{color:#86efac}
+body:not(.trk-theme-light) .resp-msg--bad{color:#fca5a5}
+.resp-msg .resp-close{font-size:18px}
+
+/* Сотрудники ЦА во вкладке «Справочники» (группа «ЦА · ответственные», окно сотрудника с отделом «🏛 ЦА») */
+.dict-item-meta .badge-ca { background: rgba(139,123,216,0.16); color: #4c3d9e; }
+body:not(.trk-theme-light) .dict-item-meta .badge-ca { background: rgba(139,123,216,0.24); color: #d4ccff; }
+.emp-ca-hint { margin: -4px 0 12px; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; line-height: 1.45;
+    background: rgba(139,123,216,0.10); border: 1px solid rgba(139,123,216,0.38); color: inherit; }
+.emp-ca-hint[hidden] { display: none; }
+
+/* Сотрудники ЦА: в режиме ЦА строка «цвет + должность» в одну колонку (цвет скрыт) */
+#employeeModal.emp-ca-mode .form-row { grid-template-columns: minmax(0,1fr); }
+/* Карточка сотрудника ЦА «только просмотр»: поля выглядят неактивными */
+#employeeModal.emp-ro input:disabled, #employeeModal.emp-ro select:disabled { opacity: .62; cursor: default; box-shadow: none; }
+#employeeModal.emp-ro select:disabled { -webkit-appearance: none; appearance: none; background-image: none; }
+#employeeModal.emp-ro .emp-req, #employeeModal.emp-ro .emp-ca-fill { display: none; }   /* подсказки заполнения не нужны в карточке «только просмотр» */
+/* Справочник сотрудников: шапки групп в тёмной теме (токены --uix-* светлые) */
+body:not(.trk-theme-light) .dict-emp-grouphead { background: rgba(255,255,255,.06); }
+body:not(.trk-theme-light) .dict-emp-grouphead:hover { background: rgba(255,255,255,.11); }
+body:not(.trk-theme-light) .dict-emp-groupcount { background: rgba(255,255,255,.16); color: #e5e7eb; }
+body:not(.trk-theme-light) .dict-emp-caret { color: #9aa4ab; }
+
+/* ============================================================
+   Обновления (updates.js, core/SPEC.md «Обновления»): плашка, окно, баннер устаревшей копии
+   ============================================================ */
+button.trk-version-badge { cursor: pointer; }
+#trkUpdBar{position:sticky;top:0;z-index:99990;display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:8px 44px 8px 16px;background:#eef2ff;color:#312e81;border-bottom:1px solid #c7d2fe;font:500 14px/1.4 Inter,Segoe UI,sans-serif}
+#trkUpdBar .upd-bar-ico{font-weight:800}
+#trkUpdBar .upd-bar-btn{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;border:0;border-radius:8px;padding:5px 14px;font-weight:600;cursor:pointer}
+#trkUpdBar .upd-bar-x{position:absolute;right:12px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:#4338ca;font-size:20px;line-height:1;cursor:pointer}
+body:not(.trk-theme-light) #trkUpdBar{background:#1e1b4b;color:#e0e7ff;border-bottom-color:#3730a3}
+body:not(.trk-theme-light) #trkUpdBar .upd-bar-x{color:#c7d2fe}
+.upd-outdated{position:sticky;top:0;z-index:100000;padding:10px 16px;background:#b34210;color:#fff;font:600 14px/1.4 Inter,Segoe UI,sans-serif;text-align:center}
+.upd-outdated button{margin-left:10px;padding:4px 14px;border:0;border-radius:8px;background:#fff;color:#b4400f;font-weight:700;cursor:pointer}
+.upd-box{width:min(620px,100%)}
+.upd-box h4{margin:16px 0 6px;font-size:14px}
+.upd-cur{font-size:14px;margin-bottom:6px}
+.upd-tag{display:inline-block;margin-left:4px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;background:#fef3c7;color:#92400e}
+.upd-tag-ok{background:#dcfce7;color:#166534}
+.upd-step{border:1px solid rgba(124,58,237,.25);border-radius:10px;padding:8px 12px;margin:6px 0}
+.upd-step-head{font-size:14px}
+.upd-notes{margin:4px 0 0;padding-left:20px;font-size:13px;line-height:1.5}
+.upd-hist{margin:4px 0 0;padding-left:20px;font-size:13px}
+.upd-muted{color:#4b5563;font-size:12.5px}
+.upd-folder{margin-top:14px;overflow-wrap:break-word}.upd-folder .upd-path{overflow-wrap:anywhere}
+.upd-ok,.upd-warn,.upd-err,.upd-busy{border-radius:9px;padding:8px 12px;margin:8px 0;font-size:13px;line-height:1.45}
+.upd-ok{background:#dcfce7;color:#14532d}
+.upd-warn{background:#fef3c7;color:#78350f}
+.upd-err{background:#fee2e2;color:#7f1d1d}
+.upd-busy{background:#e0e7ff;color:#312e81;font-weight:600}
+.upd-acts{justify-content:flex-end;margin-top:14px}
+.upd-btn{border:1px solid rgba(124,58,237,.45);background:transparent;color:#5b21b6;border-radius:9px;padding:7px 14px;font-weight:600;cursor:pointer}
+.upd-btn-main{background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;border-color:transparent}
+.upd-btn:disabled,.dash-help-ok:disabled{opacity:.55;cursor:default}
+body:not(.trk-theme-light) .upd-muted{color:#a1a1aa}
+body:not(.trk-theme-light) .upd-btn:not(.upd-btn-main){color:#c4b5fd;border-color:rgba(167,139,250,.5)}
+body:not(.trk-theme-light) .upd-step{border-color:rgba(167,139,250,.3)}
+body:not(.trk-theme-light) .upd-ok{background:#14532d;color:#dcfce7}
+body:not(.trk-theme-light) .upd-warn{background:#78350f;color:#fef3c7}
+body:not(.trk-theme-light) .upd-err{background:#7f1d1d;color:#fee2e2}
+body:not(.trk-theme-light) .upd-busy{background:#312e81;color:#e0e7ff}
+body:not(.trk-theme-light) .upd-tag{background:#78350f;color:#fef3c7}
+body:not(.trk-theme-light) .upd-tag-ok{background:#14532d;color:#dcfce7}

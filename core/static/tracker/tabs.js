@@ -21,6 +21,8 @@ function buildGanttTab(){
                  || tabs.querySelector('.tracker-tab[data-tab="calendar"]')
                  || statsTab;
     var perms = window.REESTR_PERMS || {};
+    /* право на вкладку проверяем напрямую: реестр плагина к этому моменту может быть ещё не загружен */
+    if (perms['plugin.gantt.use'] === false) return;
     /* право плагина: если задано в реестре — уважаем; иначе показываем */
     var reg = (window.__trkPluginRegistry || []).filter(function(p){ return p.id === 'gantt'; })[0];
     if (reg && reg.perm && perms[reg.perm] === false) return;
@@ -372,6 +374,28 @@ setTimeout(buildGanttTab, 1500);
     var ab = (base || s).slice(0,3).toUpperCase();
     return ab;
   }
+  var coefSessions = {};
+  function coefCanEdit(){ return !!(window.REESTR_PERMS || {})['action.department.edit']; }
+  function coefField(dir){ return 'expert_coef_' + dir; }
+  function coefValue(raw){
+    if (raw === null || String(raw).trim() === '') return null;
+    var text = String(raw).trim().replace(',', '.');
+    if (!/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) throw new Error('Введите неотрицательное число (точка или запятая)');
+    var n = Number(text);
+    if (!isFinite(n) || n < 0) throw new Error('Введите конечное неотрицательное число');
+    return n;
+  }
+  function coefControls(dir){
+    if (!coefCanEdit()) return 'Экспертный коэффициент';
+    var ses = coefSessions[dir], busy = ses && ses.saving;
+    var attrs = ' data-coef-dir="'+dir+'"'+(busy?' disabled':'');
+    var controls = ses
+      ? '<button type="button" class="plan-coef-action" data-coef-act="save"'+attrs+' aria-label="Сохранить коэффициенты">'+(busy?'Сохранение…':'Сохранить')+'</button>'
+        + '<button type="button" class="plan-coef-action" data-coef-act="cancel"'+attrs+' title="Отменить изменения" aria-label="Отменить изменения">×</button>'
+      : '<button type="button" class="plan-coef-action" data-coef-act="edit"'+attrs+' title="Изменить коэффициенты" aria-label="Изменить коэффициенты">✎</button>';
+    return '<span class="plan-coef-label'+(ses?' is-editing':'')+'"><span class="plan-coef-title">Экспертный коэффициент</span><span class="plan-coef-actions">'+controls+'</span></span>'
+      + '<span class="plan-coef-status" role="status" aria-live="polite">'+esc(ses && ses.error || '')+'</span>';
+  }
   function buildTable(tableId, dir){
     var tbl = document.getElementById(tableId);
     if (!tbl) return;
@@ -396,16 +420,21 @@ setTimeout(buildGanttTab, 1500);
       var coef = coefByDir(d, dir);
       normCells.push('<td>'+(norm===null?'–':fmt(norm))+'</td>');
       factCells.push('<td>'+fmt(fact)+'</td>');
-      coefCells.push('<td><input class="plan-coef-input" type="number" step="0.1" min="0" '
+      var ses = coefSessions[dir];
+      var editing = !!(ses && Object.prototype.hasOwnProperty.call(ses.draft, String(d.id)));
+      var value = editing ? ses.draft[String(d.id)] : (coef===null?'':String(coef));
+      coefCells.push('<td><input class="plan-coef-input" type="text" inputmode="decimal" '
         + 'data-dep="'+esc(d.id)+'" data-dir="'+dir+'" '
-        + 'value="'+(coef===null?'':fmt(coef))+'" placeholder="–"></td>');
+        + 'aria-label="Коэффициент '+esc(d.name)+' '+(dir==='corp'?'корпоративный':'розничный')+'" '
+        + (!editing || ses.saving ? 'readonly aria-readonly="true" ' : 'aria-readonly="false" ')
+        + 'value="'+esc(value)+'" placeholder="–"></td>');
       var poss = (norm===null || coef===null) ? null : (norm*coef);
       possCells.push('<td class="plan-poss">'+(poss===null?'–':fmt(poss))+'</td>');
     });
     var body = '<tbody>'
       + row('Нормативная численность', normCells)
       + row('Фактическая численность', factCells)
-      + row('Экспертный коэффициент', coefCells, 'plan-coef-row')
+      + row(coefControls(dir), coefCells, 'plan-coef-row')
       + row('Возможное число проверок', possCells, 'plan-poss-row')
       + '</tbody>';
     tbl.innerHTML = head + body;
@@ -560,41 +589,67 @@ setTimeout(buildGanttTab, 1500);
   }
   window.__trkPlanRender = render;
 
-  /* сохранение экспертного коэффициента по blur / Enter */
-  function saveCoef(inp){
-    var depId = inp.getAttribute('data-dep');
-    var dir = inp.getAttribute('data-dir');
-    var deps = (st().departments || []);
-    var dep = deps.filter(function(x){ return x.id === depId; })[0];
-    if (!dep) return;
-    var raw = inp.value.trim();
-    var val = (raw === '') ? null : num(raw);
-    /* локально обновим state, чтобы «возможное число» пересчиталось мгновенно */
-    if (dir === 'retail') dep.expert_coef_retail = val; else dep.expert_coef_corp = val;
-    var payload = {
-      id: dep.id, name: dep.name, color: dep.color || (window.uiC||String)('#00897b','#1c4415'),
-      head_employee_id: dep.head_employee_id || '',
-      headcount_retail: (dep.headcount_retail===undefined?null:dep.headcount_retail),
-      headcount_corp: (dep.headcount_corp===undefined?null:dep.headcount_corp),
-      expert_coef_retail: (dep.expert_coef_retail===undefined?null:dep.expert_coef_retail),
-      expert_coef_corp: (dep.expert_coef_corp===undefined?null:dep.expert_coef_corp)
-    };
-    apiJson('/api/tracker/department/save', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify(payload)
-    }).then(function(d){
-      if (!d || !d.success){ try{ if(window.notify) notify('❌ '+((d&&d.error)||'Ошибка'),'error'); }catch(e){} }
-    }).catch(function(){});
-    render();
-  }
-
-  document.addEventListener('blur', function(e){
-    if (e.target && e.target.classList && e.target.classList.contains('plan-coef-input')) saveCoef(e.target);
-  }, true);
+  /* Локальный черновик: blur/Enter не пишут в БД. */
+  document.addEventListener('input', function(e){
+    var inp=e.target;
+    if (!inp || !inp.classList.contains('plan-coef-input')) return;
+    var ses=coefSessions[inp.dataset.dir];
+    if (ses && !ses.saving && !inp.readOnly) ses.draft[inp.dataset.dep]=inp.value;
+  });
   document.addEventListener('keydown', function(e){
-    if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('plan-coef-input')){
+    if (e.target && e.target.classList.contains('plan-coef-input') && e.key==='Enter'){
       e.preventDefault(); e.target.blur();
     }
+  });
+  document.addEventListener('click', function(e){
+    var btn=e.target.closest && e.target.closest('[data-coef-act]');
+    if (!btn || btn.disabled || !coefCanEdit()) return;
+    var dir=btn.dataset.coefDir, action=btn.dataset.coefAct, field=coefField(dir);
+    var ses=coefSessions[dir];
+    if (action==='edit'){
+      if (ses) return;
+      ses={draft:{}, expected:{}, saving:false, error:''};
+      (st().departments||[]).forEach(function(d){
+        var value=coefByDir(d,dir), id=String(d.id);
+        ses.expected[id]=value; ses.draft[id]=value===null?'':String(value);
+      });
+      coefSessions[dir]=ses; render();
+      var first=document.querySelector('.plan-coef-input[data-dir="'+dir+'"]:not([readonly])');
+      if(first) first.focus();
+      return;
+    }
+    if (!ses || ses.saving) return;
+    if (action==='cancel'){delete coefSessions[dir];render();return;}
+    if (action!=='save') return;
+    var items=[];
+    try {
+      Object.keys(ses.draft).forEach(function(id){
+        var value=coefValue(ses.draft[id]);
+        if(value!==ses.expected[id]) items.push({id:id,value:value,expected_value:ses.expected[id]});
+      });
+    } catch(err){ses.error=err.message;render();return;}
+    if(!items.length){delete coefSessions[dir];render();return;}
+    ses.saving=true;ses.error='';render();
+    apiJson('/api/tracker/departments/coefficients',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({direction:dir,items:items})
+    }).then(function(data){
+      if (!data || !data.success) throw new Error(((data && data.error)||'Не удалось сохранить коэффициенты') + (data && data.error && /изменён|не найден/.test(data.error) ? '. Отмените правку и обновите страницу.' : ''));
+      (data.departments||[]).forEach(function(saved){
+        (st().departments||[]).forEach(function(dep){
+          if(String(dep.id)===String(saved.id)) dep[field]=saved[field];
+        });
+      });
+      delete coefSessions[dir]; render();
+    }).catch(function(err){
+      ses.saving=false;ses.error=err.message||'Ошибка сети. Черновик сохранён, повторите сохранение.';render();
+    });
+  });
+  window.addEventListener('beforeunload',function(e){
+    var dirty=Object.keys(coefSessions).some(function(dir){var ses=coefSessions[dir];return Object.keys(ses.draft).some(function(id){
+      try{return coefValue(ses.draft[id])!==ses.expected[id];}catch(err){return true;}
+    });});
+    if(dirty){e.preventDefault();e.returnValue='';}
   });
 
   /* автозапуск при открытии вкладки (panel-calendar теперь = планирование) */
@@ -633,7 +688,9 @@ setTimeout(buildGanttTab, 1500);
   };
   var selEmp = null, selType = 'vacation', selYear = new Date().getFullYear(), bankStatsYear = new Date().getFullYear(), bankStatsBankId = '';
   function st(){ return window.__trkState || {departments:[], employees:[]}; }
+  function vacAllowed(){ return (window.REESTR_PERMS || {})['tab.vacations'] !== false; }
   function ensureTab(){
+    if (!vacAllowed()) return;
     var tabs = document.querySelector('.tracker-tabs');
     if (!tabs) return;
     var oldBtn = tabs.querySelector('.tracker-tab[data-tab="vacations"]');
@@ -664,6 +721,7 @@ setTimeout(buildGanttTab, 1500);
     }
   }
   function activate(){
+    if (!vacAllowed()) return;
     ensureTab();
     document.querySelectorAll('.tracker-tab').forEach(function(t){ t.classList.toggle('active', t.id==='employeesTabBtn'); });
     document.querySelectorAll('#employeesTabDropdown [data-target-tab]').forEach(function(t){ t.classList.toggle('active', t.getAttribute('data-target-tab')==='vacations'); });
@@ -679,6 +737,21 @@ setTimeout(buildGanttTab, 1500);
     }
   }
   window.__trkVacTabV3Activate = activate;
+  /* «Отсутствия» — единственная доступная вкладка: панель строится JS, открыть её сразу */
+  /* Состояние (__trkState) грузится асинхронно: панель показываем сразу,
+     а список банков перерисовываем, когда придут справочники. */
+  if (window.TRK_ACTIVE_TAB === 'vacations') setTimeout(function(){
+    try { activate(); } catch(e){}
+    var tries = 0;
+    (function waitState(){
+      if (Object.keys(st().departments || {}).length) {
+        var p = document.getElementById('panel-vacations');
+        if (p && p.classList.contains('active')) { try { renderBanks(); } catch(e){} }
+        return;
+      }
+      if (++tries < 100) setTimeout(waitState, 150);
+    })();
+  }, 0);
 
 function renderBanks(){
   var sb = document.getElementById('vacBanksList'); if(!sb) return;
@@ -1387,13 +1460,14 @@ function renderBankStatsPanel(bank){
         }
         for (var i = 0; i < stages.length; i++) {
             var s = stages[i];
-            if (!s.end || s.end < s.start) s.end = s.start;
+            if (s.end && s.end < s.start) { s.zero = true; s.end = s.start; }  // v1.25: этап 0 дней — не сдвигает соседей, нагрузки не даёт
+            if (!s.end) s.end = s.start;
             if (s.weight === undefined || s.weight === null) s.weight = stageWeight(s.key);
         }
         for (var k = 1; k < stages.length; k++) {
             var prev = stages[k-1], cur = stages[k];
             var prevEnd = parse(prev.end || prev.start), curStart = parse(cur.start), curEnd = parse(cur.end || cur.start);
-            if (prevEnd && curStart && curEnd && curStart <= prevEnd) {
+            if (!prev.zero && !cur.zero && prevEnd && curStart && curEnd && curStart <= prevEnd) {
                 var len = Math.max(1, Math.round((curEnd - curStart) / 86400000));
                 cur.start = addDaysISO(prev.end || prev.start, 1);
                 cur.end = addDaysISO(cur.start, len);
@@ -1700,7 +1774,7 @@ function renderBankStatsPanel(bank){
             var stages = dashNormalizeStages(draft);
             var maxW = 0;
             stages.forEach(function(s){
-                if (!s.start) return;
+                if (!s.start || s.zero) return;
                 var a = parse(s.start), b = parse(s.end || draft.deadline || s.start);
                 if (ovl(a, b, slotStart, slotEnd)) {
                     var sw = (s.weight !== undefined && s.weight !== null) ? Number(s.weight) : stageWeight(s.key);
@@ -2365,7 +2439,7 @@ function renderBankStatsPanel(bank){
         });
         if ((orig.task_type || '') !== (p.task_type || '')) L.push('направление: ' + (orig.task_type || '—') + ' → ' + (p.task_type || '—'));
         if ((orig.pocket || '') !== (p.pocket || '')) L.push('карман: ' + (orig.pocket || '—') + ' → ' + (p.pocket || '—'));
-        if ((orig.curator || '') !== (p.curator || '')) L.push('куратор ЦА: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
+        if ((orig.curator || '') !== (p.curator || '')) L.push('ответственные: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
         return L;
     }
     function dashCollectChanges(){
@@ -2479,7 +2553,7 @@ function renderBankStatsPanel(bank){
             notify(anyDraft ? 'Изменений нет' : 'Сначала выберите проверку или нажмите «+ Создать проверку»', anyDraft ? 'info' : 'error');
             return;
         }
-        if (!(window.__trkState && window.__trkState.currentUser && window.__trkState.currentUser.role === 'admin')) { notify('Сохранение доступно только администратору', 'error'); return; }
+        if (!(window.__trkState && window.__trkState.currentUser && /^(admin|superadmin)$/.test(window.__trkState.currentUser.role))) { notify('Сохранение доступно только администратору', 'error'); return; }
         var _rd = [];
         res.items.forEach(function(it){
             var tid = it.payload && it.payload.id;
@@ -3115,13 +3189,14 @@ function renderBankStatsPanel(bank){
         }
         for (var i = 0; i < stages.length; i++) {
             var s = stages[i];
-            if (!s.end || s.end < s.start) s.end = s.start;
+            if (s.end && s.end < s.start) { s.zero = true; s.end = s.start; }  // v1.25: этап 0 дней — не сдвигает соседей, нагрузки не даёт
+            if (!s.end) s.end = s.start;
             if (s.weight === undefined || s.weight === null) s.weight = stageWeight(s.key);
         }
         for (var k = 1; k < stages.length; k++) {
             var prev = stages[k-1], cur = stages[k];
             var prevEnd = parse(prev.end || prev.start), curStart = parse(cur.start), curEnd = parse(cur.end || cur.start);
-            if (prevEnd && curStart && curEnd && curStart <= prevEnd) {
+            if (!prev.zero && !cur.zero && prevEnd && curStart && curEnd && curStart <= prevEnd) {
                 var len = Math.max(1, Math.round((curEnd - curStart) / 86400000));
                 cur.start = addDaysISO(prev.end || prev.start, 1);
                 cur.end = addDaysISO(cur.start, len);
@@ -3458,7 +3533,7 @@ function renderBankStatsPanel(bank){
             var stages = plan2027NormalizeStages(draft);
             var maxW = 0;
             stages.forEach(function(s){
-                if (!s.start) return;
+                if (!s.start || s.zero) return;
                 var a = parse(s.start), b = parse(s.end || draft.deadline || s.start);
                 if (ovl(a, b, slotStart, slotEnd)) {
                     var sw = (s.weight !== undefined && s.weight !== null) ? Number(s.weight) : stageWeight(s.key);
@@ -4324,7 +4399,7 @@ function renderBankStatsPanel(bank){
         });
         if ((orig.task_type || '') !== (p.task_type || '')) L.push('направление: ' + (orig.task_type || '—') + ' → ' + (p.task_type || '—'));
         if ((orig.pocket || '') !== (p.pocket || '')) L.push('карман: ' + (orig.pocket || '—') + ' → ' + (p.pocket || '—'));
-        if ((orig.curator || '') !== (p.curator || '')) L.push('куратор ЦА: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
+        if ((orig.curator || '') !== (p.curator || '')) L.push('ответственные: ' + (orig.curator || '—') + ' → ' + (p.curator || '—'));
         return L;
     }
     function plan2027CollectChanges(){
@@ -4443,7 +4518,7 @@ function renderBankStatsPanel(bank){
             notify(anyDraft ? 'Изменений нет' : 'Сначала выберите проверку или нажмите «+ Создать проверку»', anyDraft ? 'info' : 'error');
             return;
         }
-        if (!(window.__trkState && window.__trkState.currentUser && window.__trkState.currentUser.role === 'admin')) { notify('Сохранение доступно только администратору', 'error'); return; }
+        if (!(window.__trkState && window.__trkState.currentUser && /^(admin|superadmin)$/.test(window.__trkState.currentUser.role))) { notify('Сохранение доступно только администратору', 'error'); return; }
         var _rd = [];
         res.items.forEach(function(it){
             var tid = it.payload && it.payload.id;
@@ -4890,3 +4965,175 @@ document.addEventListener('click', function(e) {
     else setTimeout(autoShow, 600);
 })();
 
+
+/* ===== Карта проверок: «Как пользоваться» (окно в стиле песочницы, «Не показывать при входе») ===== */
+(function(){
+    if (window.__trkTaskEditor || window.parent !== window) return;
+    var KEY = 'map.help.hide', shown = false;
+    function hidden(){ try { return localStorage.getItem(KEY) === '1'; } catch(e){ return false; } }
+    function btn(){ return document.getElementById('mapHelpBtn'); }
+    function role(){ var b = btn(); return (b && b.getAttribute('data-role')) || 'guest'; }
+    function canEdit(){ var b = btn(); return !!(b && b.getAttribute('data-edit')); }
+    function close(){
+        var ov = document.getElementById('mapHelpOv'); if (!ov) return;
+        var cb = ov.querySelector('#mapHelpHide');
+        try { if (cb && cb.checked) localStorage.setItem(KEY, '1'); else localStorage.removeItem(KEY); } catch(e){}
+        ov.remove(); document.removeEventListener('keydown', onKey, true);
+    }
+    function onKey(e){ if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+    var NEW = ' <span class="map-help-new">новое</span>';
+    function body(){
+        var adm = /^(admin|superadmin)$/.test(role()), guest = role() === 'guest', ed = adm || canEdit();
+        var h = [];
+        h.push('<p class="dash-help-lead">Карта — общий список проверок (АП) и задач «Прочее». Видно, на каком этапе проверка, когда этап закончится и какую нагрузку она даёт банкам. Завершённые и отменённые уходят во вкладку «Завершённые».</p>');
+        h.push('<h4>Что в таблице</h4><ul class="dash-help-list">');
+        h.push('<li><b>Статус АП</b> — этап проверки: План → Подготовка → Проверка → Реализация → Оценка → Завершено (или Отмена). Статус сам переходит по этапам плана из карточки. Нагрузку ТБ дают Подготовка (×0,7), Проверка (×1) и Реализация (×0,5).</li>');
+        h.push('<li><b>Дата план. заверш.</b>' + NEW + ' — окончание текущего этапа. <span class="map-help-soon">Жёлтая</span> — осталось 7 дней или меньше, <span class="map-help-od">красная</span> — этап просрочен, а статус не обновлён. Просроченный этап нагрузку не даёт.</li>');
+        h.push('<li><b>Прочее</b>' + NEW + ' — задачи вне АП (доп. задачи кармана, задачи по ЦК, другое). Подвид — мелким шрифтом под «Прочее» в столбце «Тип». Этапов нет: статус План / В работе / Оценка / Завершено / Отмена, нагрузку банков задают в карточке.</li>');
+        h.push('<li><b>Ответственные</b>' + NEW + ' — сотрудники ЦА, можно несколько. ⚠ — имени нет в справочнике.</li>');
+        h.push('<li><b>Напр.</b> — К, Р или КР / РК — проверка обоих направлений, первая буква — направление лидера.</li>');
+        h.push('<li>Клик по строке открывает карточку проверки.</li></ul>');
+        h.push('<h4>Панель над таблицей</h4><ul class="dash-help-list">');
+        h.push('<li><b>Список / Плитка</b> — вид карты. Панель, фильтры и правка работают в «Списке».</li>');
+        h.push('<li><b>Шапка столбца как в Excel</b>' + NEW + ': сортировка и фильтр по значениям с поиском, ширина — перетаскиванием края заголовка. <b>☰&nbsp;Колонки</b> — какие столбцы показывать и в каком порядке. <b>✕&nbsp;Сбросить фильтры</b> появляется, когда что-то отфильтровано.</li>');
+        h.push('<li><b>Всего ОАМ / Корпоративное / Розничное с ПВР / без ПВР</b> — быстрый отбор по направлению.</li>');
+        h.push('<li><b>▥&nbsp;Банки</b>' + NEW + ' — столбцы банков с нагрузкой текущего этапа. Цвет — загрузка банка относительно его норматива, красный — выше нормы. <b>⚖&nbsp;Нагрузка ТБ</b> — сводка по всем ТБ.</li></ul>');
+        h.push('<h4>Что можно править</h4><ul class="dash-help-list">');
+        if (guest) h.push('<li>Гостю карта доступна только для просмотра.</li>');
+        else {
+            if (ed) h.push('<li><b>Статус АП и дату окончания этапа</b> — клик по плашке или дате: окно со статусом, датой и причиной переноса. Изменение сразу правит план в карточке и на Ганте.</li>');
+            if (adm) h.push('<li><b>▦&nbsp;Редактировать</b>' + NEW + ' — правка ячеек как в Excel: Проверка, Напр., Карман, Ответственные, Комментарий, КМ, Итог. док., а в режиме «Банки» — нагрузка ТБ. Enter, F2 или двойной щелчок — правка, Tab и стрелки — переход, Esc — отмена. В базу всё уходит одной кнопкой <b>✓&nbsp;Сохранить</b>, <b>✕&nbsp;Отмена</b> сбрасывает правки. Если ту же ячейку успел изменить другой пользователь, сохранение не пройдёт — обновите страницу.</li>');
+            h.push('<li>Этапы, банки-участники, руководитель и документы правятся в карточке проверки.</li>');
+        }
+        h.push('</ul>');
+        if (adm) {
+            h.push('<h4>Кнопки администратора</h4><ul class="dash-help-list">');
+            h.push('<li><b>📥&nbsp;Загрузить из таблицы</b> — лист «Карта проверок» из xlsx. Сначала предпросмотр: что создастся, обновится и где расхождения; запись — только после «Загрузить». АП и «Прочее» создаются раздельно.' + NEW + '</li>');
+            h.push('<li><b>📤&nbsp;Экспорт в xlsx</b>' + NEW + ' — сохранённая версия карты: все столбцы, без фильтров.</li>');
+            h.push('<li><b>👤&nbsp;Ответственные</b>' + NEW + ' — справочник сотрудников ЦА и разбор ⚠: «Добавить» в справочник или «Объединить» с существующим именем.</li>');
+            h.push('<li><b>🗂&nbsp;Карманы</b>' + NEW + ' — справочник и планы карманов, направление 🏢/👥 флажками, объединение карманов.</li></ul>');
+        }
+        return h.join('');
+    }
+    function open(){
+        if (document.getElementById('mapHelpOv')) return;
+        shown = true;
+        var ov = document.createElement('div');
+        ov.id = 'mapHelpOv'; ov.className = 'dash-help-ov';
+        ov.innerHTML = '<div class="dash-help-box map-help-box" role="dialog" aria-modal="true" aria-labelledby="mapHelpTitle">'
+          + '<button class="dash-help-x" type="button" title="Закрыть">×</button>'
+          + '<h3 id="mapHelpTitle">🗺️ Карта проверок — как пользоваться</h3>'
+          + '<div class="map-help-body">' + body() + '</div>'
+          + '<div class="dash-help-foot"><label><input type="checkbox" id="mapHelpHide"' + (hidden() ? ' checked' : '') + '> Не показывать при входе</label>'
+          + '<button class="btn dash-help-ok" type="button">Понятно</button></div>'
+          + '</div>';
+        document.body.appendChild(ov);
+        ov.addEventListener('mousedown', function(e){ if (e.target === ov) close(); });
+        ov.querySelector('.dash-help-x').addEventListener('click', close);
+        ov.querySelector('.dash-help-ok').addEventListener('click', close);
+        document.addEventListener('keydown', onKey, true);
+        setTimeout(function(){ var b = ov.querySelector('.dash-help-ok'); if (b) b.focus(); }, 30);
+    }
+    window.openMapHelp = open;
+    /* при входе на карту — один раз за открытие страницы; не поверх карточки из ссылки ?open_task= */
+    function autoShow(){
+        if (shown || hidden() || !btn()) return;
+        if (/[?&]open_task=/.test(location.search)) return;
+        var p = document.getElementById('panel-tasks');
+        if (!p || !p.classList.contains('active')) return;
+        if (document.querySelector('.modal.active, .modal.show, .dash-help-ov')) return;
+        open();
+    }
+    document.addEventListener('click', function(e){
+        if (!e.target || !e.target.closest) return;
+        if (e.target.closest('#mapHelpBtn')) { e.preventDefault(); open(); return; }
+        if (e.target.closest('.tracker-tab[data-tab="tasks"]')) setTimeout(autoShow, 350);
+    }, true);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(autoShow, 900); });
+    else setTimeout(autoShow, 900);
+})();
+
+
+/* Same-origin standalone editor: retain the complete tracker runtime and real form. */
+(function() {
+    var mode = window.__trkTaskEditor;
+    if (!mode) return;
+    var done = false, started = false, previousFocus = null;
+    var status = document.createElement('div'); status.id = 'taskEditorStatus';
+    status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
+    status.textContent = 'Загрузка проверки…'; document.body.appendChild(status);
+    function notifyParent(action) {
+        if (window.parent !== window) window.parent.postMessage({type: 'tracker:task-editor', action: action, id: mode.id}, location.origin);
+    }
+    function finish(action) {
+        if (done) return;
+        done = true;
+        if (window.parent !== window) window.parent.postMessage({type: 'tracker:task-editor', action: action, id: mode.id}, location.origin);
+        else {
+            document.querySelectorAll('.modal.active, #tsumConfirm.active').forEach(function(e) { e.classList.remove('active'); });
+            status.textContent = action === 'saved' ? 'Проверка сохранена' : 'Редактирование закрыто';
+            status.hidden = false;
+        }
+    }
+    document.addEventListener('trk:task-saved', function(e) {
+        if (String(e.detail.id) === mode.id) finish('saved');
+    });
+    document.addEventListener('trk:task-edit-cancel', function() { finish('cancel'); });
+    window.addEventListener('message', function(e) {
+        if (e.origin !== location.origin || e.source !== window.parent || window.parent === window) return;
+        if (e.data && e.data.type === 'tracker:task-editor-close' && String(e.data.id) === mode.id) finish('cancel');
+    });
+    function activeDialog() {
+        var dialogs = Array.from(document.querySelectorAll('.modal.active, #tsumConfirm.active'));
+        return dialogs[dialogs.length - 1] || null;
+    }
+    document.addEventListener('click', function(e) {
+        var close = e.target.closest('[data-close="taskModal"]');
+        if (close || e.target === document.getElementById('taskModal')) { e.preventDefault(); e.stopImmediatePropagation(); finish('cancel'); }
+    }, true);
+    document.addEventListener('keydown', function(e) {
+        var dialog = activeDialog();
+        if (!dialog) {
+            if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); finish('cancel'); }
+            else if (e.key === 'Tab' && window.parent !== window) { e.preventDefault(); notifyParent('focus-close'); }
+            return;
+        }
+        if (e.key === 'Escape') {
+            e.preventDefault(); e.stopImmediatePropagation();
+            if (dialog.id === 'taskModal' || dialog.id === 'tsumConfirm') finish('cancel');
+            else { dialog.classList.remove('active'); if (previousFocus && previousFocus.isConnected) previousFocus.focus(); }
+        } else if (e.key === 'Tab') {
+            var els = Array.from(dialog.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')).filter(function(el) {
+                return !el.disabled && el.tabIndex >= 0 && el.getClientRects().length;
+            });
+            var first = els[0], last = els[els.length - 1];
+            if (first && (!dialog.contains(document.activeElement) || (e.shiftKey ? document.activeElement === first : document.activeElement === last))) {
+                e.preventDefault(); (e.shiftKey ? last : first).focus();
+            }
+        }
+    }, true);
+    document.addEventListener('focusin', function(e) {
+        var dialog = activeDialog();
+        if (dialog && dialog.contains(e.target)) previousFocus = e.target;
+    });
+    function boot() {
+        if (started) return;
+        var state = window.__trkState;
+        if (!state || !state.currentUser || !window.__trkRequestTaskEdit) return;
+        var task = (state.tasks || []).find(function(t) { return String(t.id) === mode.id; });
+        if (!task) return;
+        started = true;
+        document.body.classList.toggle('trk-theme-light', mode.theme === 'light');
+        if (!window.__trkRequestTaskEdit(task)) { status.textContent = 'Редактирование доступно только администратору'; notifyParent('error'); return; }
+        status.hidden = true;
+        notifyParent('ready');
+        var m = document.getElementById('taskModal');
+        m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-labelledby', 'taskModalTitle');
+    }
+    var timer = setInterval(function() { boot(); if (started) clearInterval(timer); }, 100);
+    setTimeout(function() {
+        clearInterval(timer);
+        if (!started) { status.textContent = 'Не удалось открыть проверку. Проверьте доступ и обновите страницу.'; notifyParent('error'); }
+    }, 20000);
+    boot();
+})();

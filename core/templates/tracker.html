@@ -1,5 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Трекер задач{% endblock %}
+{% block head %}
+<script>
+(function() {
+    var q = new URLSearchParams(location.search), id = q.get('task_editor');
+    if (!id) return;
+    window.__trkTaskEditor = {id: id, theme: q.get('theme')};
+    document.documentElement.classList.add('trk-task-editor');
+})();
+</script>
+<style>
+html.trk-task-editor, html.trk-task-editor body { background: transparent !important; overflow: hidden; }
+html.trk-task-editor body > :not(.modal):not(.tsum-confirm-overlay):not(#globalLoader):not(#trackerNotif):not(script):not(style):not(link):not(#taskEditorStatus) { display: none !important; }
+html.trk-task-editor #taskModal { box-sizing: border-box; padding: 16px; }
+html.trk-task-editor #taskModal .modal-content { max-height: calc(100dvh - 32px); box-sizing: border-box; min-width: 0; }
+html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: var(--trk-text, #888); font: 16px sans-serif; }
+@media (max-width: 600px) {
+    html.trk-task-editor #taskModal { padding: 6px; }
+    html.trk-task-editor #taskModal .modal-content { max-height: calc(100dvh - 12px); max-width: 100%; width: 100%; }
+}
+</style>
+{% endblock %}
 {% block body %}
 {% set P = perms %}
 {% set AT = active_tab or 'calendar' %}
@@ -30,7 +51,7 @@
             {% set _p1 = _parts[0] if _parts else '?' %}
             {% set _p2 = _parts[1] if _parts|length > 1 else '' %}
             {% set _ini = (_p1[:1] + (_p2[:1] if _p2 else _p1[1:2]))|upper %}
-            <button type="button" class="user-chip" id="userChip" aria-haspopup="true" aria-expanded="false" title="{{ _disp }}{% if current_user.role == 'admin' %} · admin{% endif %}">
+            <button type="button" class="user-chip" id="userChip" aria-haspopup="true" aria-expanded="false" title="{{ _disp }}{% if current_user.role in ('admin', 'superadmin') %} · admin{% endif %}">
                 <span class="user-avatar">{{ _ini }}</span>
                 <span class="user-caret">▾</span>
             </button>
@@ -58,33 +79,44 @@
             </div>
         </div>
     </div>
-    <div class="tracker-tabs">
+    <div class="tracker-tabs"{% if AT == 'noaccess' %} style="display:none"{% endif %}>
         {% if P.get('tab.tasks') %}<button class="tracker-tab{% if AT == 'tasks' %} active{% endif %}" data-tab="tasks"><span>🗺️</span><span>Карта проверок</span></button>{% endif %}
         {# PATCH: «Текущие проверки» вставляется сюда JS-ом buildGanttTab() — сразу после «Задачи» (второй вкладкой) #}
         {% if P.get('tab.calendar') %}<button class="tracker-tab{% if AT == 'calendar' %} active{% endif %}" data-tab="calendar"><span>🗓️</span><span>Планирование проверок</span></button>{% endif %}
         {% if P.get('tab.tasks') %}<button class="tracker-tab{% if AT == 'completed' %} active{% endif %}" data-tab="completed"><span>✅</span><span>Завершенные</span></button>{% endif %}
+        {% if P.get('tab.heatmap') or P.get('tab.vacations') or P.get('tab.dicts') %}
         <div class="tracker-tab-menu" id="employeesTabMenu">
             <button class="tracker-tab{% if AT in ['heatmap','vacations','dicts'] %} active{% endif %}" type="button" id="employeesTabBtn" data-menu="employees">
                 <span>👥</span><span>Сотрудники</span><span class="tab-menu-arrow">▾</span>
             </button>
             <div class="tracker-tab-dropdown" id="employeesTabDropdown">
                 {% if P.get('tab.heatmap') %}<button class="tracker-tab-drop-item" type="button" data-target-tab="heatmap"><span>🔥</span><span>Тепловая карта нагрузки</span></button>{% endif %}
-                <button class="tracker-tab-drop-item" type="button" data-target-tab="vacations"><span>🌞</span><span>Отсутствия</span></button>
+                {% if P.get('tab.vacations') %}<button class="tracker-tab-drop-item" type="button" data-target-tab="vacations"><span>🌞</span><span>Отсутствия</span></button>{% endif %}
                 {% if P.get('tab.dicts') %}<button class="tracker-tab-drop-item" type="button" data-target-tab="dicts"><span>⚙️</span><span>Справочники</span></button>{% endif %}
             </div>
         </div>
+        {% endif %}
         {# PATCH: кнопка «Свод» убрана из верхнего ряда — теперь пункт меню «Статистика» (панель #panel-summary остаётся в DOM). #}
         {% if P.get('tab.stats') %}<button class="tracker-tab{% if AT == 'stats' %} active{% endif %}" data-tab="stats"><span>📈</span><span>Статистика</span></button>{% endif %}
-        {% if 'rating' in (loaded_plugins or []) %}<button class="tracker-tab{% if AT == 'rating' %} active{% endif %}" data-tab="rating" id="ratingTabBtn"><span>🏆</span><span>Рейтинг и загрузка ТБ</span></button>{% endif %}
+        {% if 'rating' in (loaded_plugins or []) and P.get('tab.rating') %}<button class="tracker-tab{% if AT == 'rating' %} active{% endif %}" data-tab="rating" id="ratingTabBtn"><span>🏆</span><span>Рейтинг и загрузка ТБ</span></button>{% endif %}
     </div>
 
     <!-- ============================== РЕЙТИНГ ============================== -->
-    {% if 'rating' in (loaded_plugins or []) %}
+    {% if AT == 'noaccess' %}
+    <div class="tracker-panel active" id="panel-noaccess">
+        <div class="trk-noaccess">🔒 Нет доступных вкладок. Попросите администратора выдать доступ в карточке пользователя.</div>
+    </div>
+    {% endif %}
+    {% if 'rating' in (loaded_plugins or []) and P.get('tab.rating') %}
     <div class="tracker-panel{% if AT == 'rating' %} active{% endif %}" id="panel-rating">
         <div class="rt-wrap">
             <div class="rt-head">
                 <div class="rt-title">🏆 Рейтинг и загрузка ТБ</div>
-                <div class="rt-meta" id="ratingMeta"></div>
+                <div class="btn-seg" id="ratingDirSwitch" title="Направление проверок">
+                    <button class="btn-seg-btn active" type="button" data-dir="all" title="Все направления">Все направления</button>
+                    <button class="btn-seg-btn" type="button" data-dir="corp" title="Корпоративное направление. Рейтинг: записи «К» — 100 %, «К/Р», «-», пустые и прочие — 50 %">Корпоративное</button>
+                    <button class="btn-seg-btn" type="button" data-dir="retail" title="Розничное направление. Рейтинг: записи «Р» — 100 %, «К/Р», «-», пустые и прочие — 50 %">Розничное</button>
+                </div>
                 <div class="rt-tools" id="ratingTools"></div>
             </div>
             <div class="rt-cols">
@@ -95,6 +127,10 @@
                 <div class="rt-card">
                     <div class="rt-card-title">Количество текущих проектов ТБ</div>
                     <div class="rt-card-tools" id="ratingLoadTools"></div>
+                    <div class="rl-date" id="ratingLoadControls">
+                        <label for="ratingLoadDate">Нагрузка на дату</label>
+                        <input type="date" id="ratingLoadDate" aria-label="Нагрузка на дату" title="По умолчанию — конец выбранного аудиторского сезона, не позднее сегодня (Самара)">
+                    </div>
                     <div id="ratingLoadChart"><div class="rt-empty">Загрузка…</div></div>
                 </div>
             </div>
@@ -240,9 +276,13 @@
                 <button type="button" data-view="list" title="Список: одна задача в строке">📋 Список</button>
                 <button type="button" data-view="tile" title="Плитка">▢ Плитка</button>
             </div>
+            <button class="btn dash-help-btn kp-help-btn" id="mapHelpBtn" type="button" title="Как пользоваться картой проверок" data-role="{{ current_user.role if current_user else 'guest' }}" data-edit="{{ '1' if P.get('action.task.edit') else '' }}">❔ Как пользоваться</button>
             <div class="kp-tools" id="kpTools" aria-label="Таблица карты проверок"></div>
             <span class="kp-tools-gap"></span>
-            {% if current_user and current_user.role == 'admin' %}
+            {% if current_user and current_user.role in ('admin', 'superadmin') %}
+            <button class="dict-add-btn" id="mapPocketsBtn" type="button" title="Справочник и планы карманов">🗂 Карманы</button>
+            <button class="dict-add-btn kp-export-btn" id="mapExportBtn" type="button" title="Скачать карту проверок в Excel: сохранённая в БД версия, без фильтров, все столбцы. Несохранённые правки в файл не попадают">📤 Экспорт в xlsx</button>
+            <button class="dict-add-btn" id="mapRespBtn" type="button" title="Справочник ответственных: сотрудники ЦА, разбор ⚠ «нет в справочнике» (Добавить / Объединить)">👤 Ответственные</button>
             <button class="dict-add-btn" id="mapImportBtn" type="button" title="Загрузить лист «Карта проверок» из banks_by_season.xlsx">📥 Загрузить из таблицы</button>
             {% endif %}
             {% if P.get('action.task.create') %}
@@ -442,7 +482,7 @@
 <div class="modal" id="employeeModal"><div class="modal-content">
     <h2 id="employeeModalTitle">Новый сотрудник</h2>
     <input type="hidden" id="emp_id">
-    <div class="form-group"><label>Имя *</label><input type="text" id="emp_name" maxlength="100"></div>
+    <div class="form-group"><label>Имя <span class="emp-req">*</span></label><input type="text" id="emp_name" maxlength="100"></div>
     <div class="form-row">
         <div class="form-group"><label>Цвет</label>
             <input type="color" id="emp_color" value="#00897b" style="height:38px;padding:2px;">
@@ -456,6 +496,7 @@
         </div>
     </div>
     <div class="form-group"><label>🏢 Отдел</label><select id="emp_department_select"><option value="">— не указан —</option></select></div>
+    <div class="emp-ca-hint" id="empCaHint" hidden>🏛 Сотрудники ЦА не участвуют в задачах и нагрузке банков — они руководят: их назначают «Ответственными» в карте и карточке задачи.<span class="emp-ca-fill"> Достаточно имени и должности.</span></div>
     <div class="form-group"><label>📅 Дата выхода на работу</label><input type="date" id="emp_hired_date"></div>
     <div class="form-group"><label>🧭 Направление *</label><select id="emp_direction"><option value="">— выберите —</option><option value="corp">Корпоративная</option><option value="retail">Розничная</option><option value="mixed">½ Корп + ½ Розн</option></select></div>
     <div class="form-row">
@@ -589,7 +630,7 @@
         </label>
     </div>
     <div class="form-row-3">
-        <div class="form-group"><label>Статус</label>
+        <div class="form-group tk-audit-only"><label>Статус</label>
             <select id="task_status">
                 <option value="planning">Планирование</option>
                 <option value="approved">Утверждена</option>
@@ -598,19 +639,24 @@
                 <option value="cancelled">Отменена</option>
             </select>
         </div>
+        <div class="form-group tk-other-only"><label for="task_other_status">Статус</label>
+            <select id="task_other_status">
+                <option value="План">План</option>
+                <option value="В работе">В работе</option>
+                <option value="Оценка">Оценка</option>
+                <option value="Завершено" disabled>Завершено</option>
+                <option value="Отмена">Отмена</option>
+            </select>
+            <div class="assignees-hint">«Завершено» устанавливается только после согласования оценок.</div>
+        </div>
         <div class="form-group"><label>🚀 Начало</label><input type="date" id="task_start_date"></div>
         <div class="form-group"><label>⏰ Дедлайн</label><input type="date" id="task_deadline"></div>
     </div>
     <div class="form-row" id="taskCuratorCompletedRow">
         <div class="form-group" id="taskCuratorGroup">
-            <label>👤 Ответственный (куратор ЦА) <span class="lead-req">*</span></label>
-            <select id="task_curator" required>
-                <option value="">— выберите куратора —</option>
-                <option value="Куратор1">Куратор1</option>
-                <option value="Куратор2">Куратор2</option>
-                <option value="Куратор3">Куратор3</option>
-                <option value="нет">нет</option>
-            </select>
+            <label for="taskRespPickQ">👤 Ответственные <span class="lead-req">*</span></label>
+            <input type="hidden" id="task_curator" value="">
+            <div id="taskRespPick" class="resp-pick" title="Сотрудники ЦА и ТБ, можно несколько. «нет» — ответственный не назначен"></div>
         </div>
         <div class="form-group"><label>✅ Админ. завершение</label>
             <input type="date" id="task_completed_at">
@@ -627,35 +673,42 @@
         <label>⚖️ Нагрузка в неделю <span class="lead-req">*</span></label>
         <input type="number" id="task_load_coef" min="0" step="0.1" inputmode="decimal" placeholder="например: 1.5" autocomplete="off">
         <div class="assignees-hint">Задаётся пользователем, на этапы не делится. Для доп. задачи в проверке добавляется каждому выбранному банку проверки, для остальных — назначенным сотрудникам.</div>
+        <div class="tk-bank-loads" id="taskBankLoads" hidden></div>
     </div>
     <div class="form-group tk-audit-only" id="taskFinalDocGroup">
         <label for="task_final_doc_no">📎 Итоговый документ</label>
         <input type="text" id="task_final_doc_no" maxlength="100" placeholder="Номер документа" autocomplete="off">
     </div>
-    <div class="form-row tk-audit-only">
-        <div class="form-group"><label for="task_audit_type">🏷 Тип</label>
-            <select id="task_audit_type">
+    <div class="form-row">
+        <div class="form-group" hidden aria-hidden="true"><label for="task_audit_type">🏷 Тип</label>
+            <select id="task_audit_type" title="Тип задачи определяется автоматически из выбранного вида">
                 <option value="">— не указан —</option>
                 <option value="АП">АП</option>
-                <option value="Другое">Другое</option>
+                <option value="Доп. активность в рамках кармана">Доп. активность в рамках кармана</option>
+                <option value="ЦК">ЦК</option>
+                <option value="Прочее">Прочее</option>
             </select>
         </div>
         <div class="form-group"><label>🧭 Направление</label>
-            <select id="task_type">
+            <select id="task_type" hidden>
                 <option value="">— не указан —</option>
                 <option value="розничная">Розничная</option>
                 <option value="корпоративная">Корпоративная</option>
+                <option value="КР">КР (лидер — корпоративное)</option>
+                <option value="РК">РК (лидер — розничное)</option>
             </select>
+            <button type="button" id="task_type_btn" class="trk-dir-btn" aria-haspopup="dialog" title="Выбрать направление: Корпоративное / Розничное">— не указан —</button>
         </div>
         <div class="form-group"><label>👝 Карман</label>
             <select id="task_pocket"><option value="">— вне кармана —</option></select>
+            <input id="task_pocket_manual" type="text" hidden maxlength="200" placeholder="Название кармана (не в справочнике)" aria-label="Ручное название кармана">
             <div class="assignees-hint" id="taskPocketHint">Список открытых карманов выбранного направления. Новые карманы задаются в «Планирование → 🗂 Карманы».</div>
         </div>
     </div>
     <div class="form-group tk-audit-only" id="taskStagesGroup">
         <label>📊 Этапы задачи</label>
         <div class="task-stages-list" id="taskStagesList"></div>
-        <div class="assignees-hint">Указывается только дата начала этапа. Конец подтягивается автоматически (начало следующего этапа − 1 день); у последнего этапа — дедлайн задачи. Можно задать конец вручную — тогда начало следующего не трогается.</div>
+        <div class="assignees-hint">Начало и окончание этапа задаются отдельно. Окончание можно указать без начала; дата из карты относится к текущему этапу. Изменение окончания не меняет начало следующего этапа и исходный дедлайн проверки.</div>
     </div>
     <div class="form-group" id="taskLinksGroup">
         <label>🔗 Ссылки</label>
@@ -669,26 +722,26 @@
         </div>
         <div class="tag-presets" id="tagPresets"></div>
     </div>
-    <div class="form-group"><label>🏢 Отделы</label>
+    <div class="form-group" id="taskDepartmentsGroup">
+        <div class="lead-label-row"><label>🏢 Отделы</label>
+            <div class="lead-inline tk-audit-only" title="Банк-руководитель: выбирается из отмеченных банков-участников">
+                <span class="lead-inline-lbl">👑 Банк-руководитель <span class="lead-req">*</span></span>
+                <select id="task_lead_department" class="lead-select lead-select--sm"></select>
+            </div>
+        </div>
         <div class="dept-multi-list" id="taskDepartmentsList"></div>
         <div class="assignees-hint" id="taskDepartmentsHint"></div>
     </div>
-    <div class="form-group"><label>👥 Назначено</label>
-        <div class="assignees-list" id="taskAssigneesList"></div>
-        <div class="assignees-hint" id="taskAssigneesHint"></div>
-    </div>
-    <div class="form-group tk-audit-only"><label>👑 Руководитель проверки</label>
-        <div class="lead-row">
-            <div class="lead-col">
-                <div class="lead-sub">Банк-руководитель <span class="lead-req">*</span></div>
-                <select id="task_lead_department" class="lead-select"></select>
-            </div>
-            <div class="lead-col">
-                <div class="lead-sub">Сотрудник (необязательно)</div>
-                <select id="task_lead_employee" class="lead-select"></select>
+    <div class="form-group" id="taskAssigneesGroup">
+        <div class="lead-label-row"><label>👥 Назначено</label>
+            <div class="lead-inline tk-audit-only" title="Сотрудник-руководитель: из банка-руководителя (необязательно)">
+                <span class="lead-inline-lbl">👑 Сотрудник</span>
+                <select id="task_lead_employee" class="lead-select lead-select--sm"></select>
             </div>
         </div>
-        <div class="assignees-hint" id="taskLeadHint">Банк — из выбранных участников. Сотрудник — из этого банка.</div>
+        <div class="assignees-list" id="taskAssigneesList"></div>
+        <div class="assignees-hint" id="taskAssigneesHint"></div>
+        <div class="assignees-hint tk-audit-only" id="taskLeadHint">👑 Банк-руководитель — из отмеченных банков (если банк один, он выставляется сам). Сотрудник — из этого банка.</div>
     </div>
     <div class="modal-actions">
         <button class="btn btn-primary" id="saveTaskBtn">💾 Сохранить</button>
@@ -889,14 +942,14 @@
 <div class="tracker-notification" id="trackerNotif"></div>
 {% endblock %}
 {% block scripts %}
-<script>window.REESTR_PERMS = {{ perms|tojson }};</script>
+<script>window.REESTR_PERMS = {{ perms|tojson }}; window.TRK_ACTIVE_TAB = {{ (active_tab or 'calendar')|tojson }};</script>
 {# Трекер: static/tracker/*.js, порядок загрузки важен (патчи оборачивают функции предыдущих файлов). #}
-{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
+{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs', 'date_ru', 'responsibles', 'updates'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
 {% endfor %}
 {% set LP = loaded_plugins or [] %}
 <script>window.REESTR_PLUGINS = {{ LP|tojson }};</script>
 {# Скрипты плагинов подключаются, только если плагин загружен — иначе 404 #}
-{% for _pl in ['updater', 'task_audit', 'my_week', 'pulse', 'gantt'] %}{% if _pl in LP %}
+{% for _pl in ['task_audit', 'my_week', 'pulse', 'gantt'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {# «Загрузка сотрудников» (capacity) и «Статистика по командам» (stats_teams) убраны из меню «Статистика»; страницы плагинов остались #}
 {% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets', 'rating'] %}{% if _pl in LP %}

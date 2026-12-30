@@ -292,3 +292,192 @@ class Workbook(object):
                 z.writestr('xl/worksheets/sheet%d.xml' % (i + 1), x)
         finally:
             z.close()
+
+
+# ---------------- чтение .xlsx без openpyxl ----------------
+# Подмножество openpyxl.load_workbook(...) для импорта карты проверок: wb.sheetnames, wb[name],
+# ws.iter_rows(values_only=True), wb.close(). Значения — кэшированные (как data_only=True):
+# числа, строки, bool, даты (по формату ячейки) -> datetime.
+
+_NS_MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+_NS_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+_NS_PKG = 'http://schemas.openxmlformats.org/package/2006/relationships'
+_DATE_FMT_IDS = set(range(14, 23)) | {27, 30, 36, 45, 46, 47, 50, 57}
+
+
+def _q(tag):
+    return '{%s}%s' % (_NS_MAIN, tag)
+
+
+def _col_index(ref):
+    n = 0
+    for ch in ref:
+        if 'A' <= ch <= 'Z':
+            n = n * 26 + ord(ch) - 64
+        elif 'a' <= ch <= 'z':
+            n = n * 26 + ord(ch) - 96
+        else:
+            break
+    return n
+
+
+def _is_date_code(code):
+    s = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', '', code or '').lower()
+    return bool(re.search(r'[dmyhs]', s)) and not re.fullmatch(r'[#0.,%\s;_\-()e+]*', s)
+
+
+# Встроенные форматы дат без года: 16 «d-mmm», 18–21 и 45–47 — только время
+_NOYEAR_FMT_IDS = {16, 18, 19, 20, 21, 45, 46, 47}
+
+
+def _code_has_year(code):
+    s = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', '', code or '').lower()
+    return 'y' in s or 'e' in s.replace('e+', '').replace('e-', '')
+
+
+class _ReadSheet:
+    def __init__(self, wb, path):
+        self._wb, self._path = wb, path
+
+    def noyear_date_rows(self, col):
+        """Номера строк, где в столбце col (1-based) дата в формате без года («d-mmm», «dd.mm»).
+        Excel хранит такие даты с годом ввода, а пользователь года не видит."""
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(self._wb._zip.read(self._path))
+        data = root.find(_q('sheetData'))
+        out, expect = set(), 1
+        for row in (data.findall(_q('row')) if data is not None else []):
+            rn = int(row.get('r') or expect)
+            expect = rn + 1
+            for i, c in enumerate(row.findall(_q('c'))):
+                ref = c.get('r')
+                cc = _col_index(ref) if ref else i + 1
+                if cc != col:
+                    continue
+                v = c.find(_q('v'))
+                if (c.get('t') or 'n') == 'n' and v is not None and v.text \
+                        and int(c.get('s') or 0) in self._wb._noyear_styles:
+                    out.add(rn)
+        return out
+
+    def iter_rows(self, values_only=True):
+        import xml.etree.ElementTree as ET
+        from datetime import datetime, timedelta
+        base = datetime(1904, 1, 1) if self._wb._1904 else datetime(1899, 12, 30)
+        root = ET.fromstring(self._wb._zip.read(self._path))
+        data = root.find(_q('sheetData'))
+        if data is None:
+            return
+        expect = 1
+        for row in data.findall(_q('row')):
+            rn = int(row.get('r') or expect)
+            while expect < rn:          # пропущенные пустые строки, как у openpyxl
+                yield ()
+                expect += 1
+            expect = rn + 1
+            vals = {}
+            for i, c in enumerate(row.findall(_q('c'))):
+                ref = c.get('r')
+                col = _col_index(ref) if ref else (max(vals) + 1 if vals else 1)
+                t = c.get('t') or 'n'
+                v = c.find(_q('v'))
+                txt = v.text if v is not None else None
+                if t == 'inlineStr':
+                    is_ = c.find(_q('is'))
+                    val = ''.join(x.text or '' for x in is_.iter(_q('t'))) if is_ is not None else None
+                elif txt is None:
+                    val = None
+                elif t == 's':
+                    val = self._wb._strings[int(txt)]
+                elif t in ('str', 'e'):
+                    val = txt
+                elif t == 'b':
+                    val = txt.strip() == '1'
+                else:
+                    try:
+                        f = float(txt)
+                    except ValueError:
+                        val = txt
+                    else:
+                        if int(c.get('s') or 0) in self._wb._date_styles:
+                            val = base + timedelta(days=f)
+                        else:
+                            val = int(f) if f.is_integer() and 'E' not in txt.upper() and '.' not in txt else f
+                vals[col] = val
+            width = max(vals) if vals else 0
+            yield tuple(vals.get(j) for j in range(1, width + 1))
+
+
+class _ReadBook:
+    def __init__(self, fileobj):
+        import xml.etree.ElementTree as ET
+        import posixpath
+        self._zip = zipfile.ZipFile(fileobj)
+        names = set(self._zip.namelist())
+        wbx = ET.fromstring(self._zip.read('xl/workbook.xml'))
+        pr = wbx.find(_q('workbookPr'))
+        self._1904 = pr is not None and pr.get('date1904') in ('1', 'true')
+        rels = {}
+        if 'xl/_rels/workbook.xml.rels' in names:
+            for r in ET.fromstring(self._zip.read('xl/_rels/workbook.xml.rels')).findall('{%s}Relationship' % _NS_PKG):
+                tgt = r.get('Target') or ''
+                tgt = tgt.lstrip('/') if tgt.startswith('/') else posixpath.normpath(posixpath.join('xl', tgt))
+                rels[r.get('Id')] = tgt
+        self._sheets = []
+        sh = wbx.find(_q('sheets'))
+        for i, s in enumerate(sh.findall(_q('sheet')) if sh is not None else []):
+            path = rels.get(s.get('{%s}id' % _NS_REL)) or 'xl/worksheets/sheet%d.xml' % (i + 1)
+            self._sheets.append((s.get('name') or '', path))
+        self._strings = []
+        if 'xl/sharedStrings.xml' in names:
+            for si in ET.fromstring(self._zip.read('xl/sharedStrings.xml')).findall(_q('si')):
+                t = si.find(_q('t'))
+                if t is not None and not si.findall(_q('r')):
+                    self._strings.append(t.text or '')
+                else:   # rich text: только видимые runs, без фонетики (rPh)
+                    self._strings.append(''.join(x.text or '' for r in si.findall(_q('r')) for x in r.findall(_q('t'))))
+        self._date_styles, self._noyear_styles = set(), set()
+        if 'xl/styles.xml' in names:
+            st = ET.fromstring(self._zip.read('xl/styles.xml'))
+            custom = {}
+            nf = st.find(_q('numFmts'))
+            for f in (nf.findall(_q('numFmt')) if nf is not None else []):
+                custom[int(f.get('numFmtId'))] = f.get('formatCode') or ''
+            xfs = st.find(_q('cellXfs'))
+            for i, xf in enumerate(xfs.findall(_q('xf')) if xfs is not None else []):
+                fid = int(xf.get('numFmtId') or 0)
+                if fid in custom and _is_date_code(custom[fid]):
+                    self._date_styles.add(i)
+                    if not _code_has_year(custom[fid]):
+                        self._noyear_styles.add(i)
+                elif fid in _DATE_FMT_IDS and fid not in custom:
+                    self._date_styles.add(i)
+                    if fid in _NOYEAR_FMT_IDS:
+                        self._noyear_styles.add(i)
+
+    @property
+    def sheetnames(self):
+        return [n for n, _ in self._sheets]
+
+    def __getitem__(self, name):
+        for n, p in self._sheets:
+            if n == name:
+                return _ReadSheet(self, p)
+        raise KeyError(name)
+
+    def close(self):
+        self._zip.close()
+
+
+def noyear_date_rows(fileobj, sheet_name, col):
+    """Строки листа sheet_name, где в столбце col (1-based) дата показана без года. Работает и при openpyxl."""
+    wb = _ReadBook(fileobj)
+    try:
+        return wb[sheet_name].noyear_date_rows(col)
+    finally:
+        wb.close()
+
+
+def load_workbook(fileobj, read_only=True, data_only=True):
+    """Запасной читатель .xlsx, когда openpyxl не установлен (значения из кэша, формулы не считаются)."""
+    return _ReadBook(fileobj)

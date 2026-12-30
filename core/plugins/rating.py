@@ -75,6 +75,7 @@ import math
 import os
 import posixpath
 import re
+import sqlite3
 import threading
 import time
 import zipfile
@@ -83,6 +84,8 @@ from datetime import datetime, date, time as dtime, timedelta
 from pathlib import Path
 
 from flask import request, jsonify
+from rating_values import (normalize_project_value, normalize_project_rows,
+                           project_choices, project_field, validate_project_choice)
 
 SHEET_NAME = 'Рейтинг QlikSense'
 LOAD_SHEET = 'Вовлечённость и загрузка ТБ.ПР'
@@ -396,13 +399,34 @@ def _coef(staff):
     return {b: 1.0 / math.exp(v / mx) for b, v in staff.items() if isinstance(v, (int, float))}
 
 
-def _points(columns, rows, banks):
+DIRECTIONS = ('corp', 'retail')
+_DIR_OWN = {'corp': 'К', 'retail': 'Р'}
+
+
+def _dir_share(value, direction):
+    """v1.21: доля строки «Таблицы текущих проектов» в направлении фильтра. «К» — 100 % корпоративное,
+    «Р» — 100 % розничное; пусто, «-», «К/Р» и любое другое значение — по 50 % в каждое направление.
+    Без фильтра (direction='all' или неизвестное значение) строка учитывается целиком."""
+    if direction not in DIRECTIONS:
+        return 1.0
+    v = normalize_project_value('Направление', value) if isinstance(value, str) else None
+    v = v.strip() if isinstance(v, str) else ''
+    if v in ('К', 'Р'):
+        return 1.0 if v == _DIR_OWN[direction] else 0.0
+    return 0.5
+
+
+def _points(columns, rows, banks, direction='all'):
     """Сумма баллов по кварталам из таблицы проектов: {ключ квартала: {'name', 'projects', 'banks': {банк: сумма}}}.
-    Столбец квартала — «Квартал», столбцы баллов — с названием ТБ. Нечисловые значения («-») не считаются."""
+    Столбец квартала — «Квартал», столбцы баллов — с названием ТБ. Нечисловые значения («-») не считаются.
+    direction='corp'|'retail': баллы строки умножаются на её долю в направлении (_dir_share); строка с ненулевой
+    долей считается целым проектом направления. Квартал, где есть только строки другого направления, остаётся
+    в результате с 0 проектов и 0 баллов (а не «квартал без проектов» с итогом из файла)."""
     norms = [_norm(c) for c in columns]
     if 'квартал' not in norms:
         return {}, 'В таблице текущих проектов нет столбца «Квартал»'
     qi = norms.index('квартал')
+    di = next((i for i, c in enumerate(columns) if project_field(c) == 'direction'), None)
     bcols = [(norms.index(_norm(b)), b) for b in banks if _norm(b) in norms]
     out = {}
     for r in rows:
@@ -413,24 +437,72 @@ def _points(columns, rows, banks):
         e = out.get(k)
         if e is None:
             e = out[k] = {'name': str(q).strip(), 'projects': 0, 'banks': {b: 0.0 for _, b in bcols}}
+        share = _dir_share(r[di] if di is not None and di < len(r) else None, direction)
+        if share <= 0:
+            continue
         e['projects'] += 1
         for j, b in bcols:
             v = _num(r[j]) if j < len(r) else None
             if v is not None and math.isfinite(v):
-                e['banks'][b] += v
+                e['banks'][b] += v * share
     return out, ''
 
 
 def _tx_projects(tx):
+    """Столбцы и строки таблицы проектов для расчёта баллов: у строк со статусом «Не согласовано» —
+    последняя согласованная версия (или строки нет), а не отклонённый черновик (v1.23)."""
     cols = [r[0] for r in tx.exec('SELECT name FROM rating_project_columns ORDER BY pos').fetchall()]
-    rows, cur = [], None
+    rows, pos, cur = [], [], None
     for rp, cp, v in tx.exec('SELECT row_pos, col_pos, value FROM rating_project_cells ORDER BY row_pos, col_pos').fetchall():
         if cur != rp:
             rows.append([None] * len(cols))
+            pos.append(rp)
             cur = rp
         if cp < len(cols):
-            rows[-1][cp] = json.loads(v)
-    return cols, rows
+            rows[-1][cp] = normalize_project_value(cols[cp], json.loads(v))
+    return cols, _points_rows(cols, rows, pos, _rejected_published(lambda q, a=(): tx.exec(q, a).fetchall()))
+
+
+def _rejected_published(fetch):
+    """row_pos строк, чья последняя правка отклонена -> последняя согласованная версия {col_pos: value}
+    или None (строка ещё не публиковалась). Черновик автора остаётся в таблице со статусом
+    «Не согласовано», но в баллы не идёт. fetch(sql, args) -> список кортежей."""
+    try:
+        recs = fetch("SELECT row_pos, status FROM rating_approvals WHERE kind='projects' "
+                     "AND status NOT IN ('superseded','resubmitted') ORDER BY id DESC")
+    except sqlite3.OperationalError:
+        return {}
+    out, seen = {}, set()
+    for rp, status in recs:
+        if rp in seen:
+            continue
+        seen.add(rp)
+        if status == 'rejected':
+            out[rp] = None
+    if out:
+        schema = {str(p): n for p, n in fetch('SELECT pos,name FROM rating_project_columns ORDER BY pos')}
+        for rp, values_json, columns_json in fetch('SELECT row_pos, values_json, columns_json FROM rating_project_published'):
+            if rp in out and _jload(columns_json) == schema:  # другая схема — fail closed, строки нет
+                out[rp] = _jload(values_json)
+    return out
+
+
+def _as_tuple(r):
+    """db.query отдаёт dict (обёртка трекера) или sqlite3.Row — значения по порядку столбцов."""
+    return tuple(r.values()) if isinstance(r, dict) else tuple(r)
+
+
+def _points_rows(cols, rows, positions, rejected):
+    if not rejected:
+        return rows
+    out = []
+    for row, rp in zip(rows, positions):
+        if rp not in rejected:
+            out.append(row)
+        elif rejected[rp] is not None:
+            pub = rejected[rp]
+            out.append([normalize_project_value(c, pub.get(str(i))) for i, c in enumerate(cols)])
+    return out
 
 
 def _recalc(tx, emptied=()):
@@ -514,6 +586,7 @@ def _sync_quarters(tx):
             if qk is not None and (qk < key if asc else qk > key):
                 at = i + 1
         order.insert(at, (name, None))
+    saved_approved = _preserve_approved(tx)
     tx.exec('DELETE FROM rating_quarters')
     tx.exec('DELETE FROM rating_scores')
     for ni, (q, oi) in enumerate(order):
@@ -522,6 +595,7 @@ def _sync_quarters(tx):
             v = old_vals.get((rp, oi), (None, None))[1] if oi is not None else None
             tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
                     (rp, bank_of[rp], ni, v))
+    _restore_approved(tx, saved_approved)
     _fill_staff(tx)
     return [{'quarter': q, 'change': 'квартал добавлен из таблицы проектов'} for q in new], sorted(odd)
 
@@ -792,6 +866,445 @@ def _ensure_schema(db):
     with db.transaction() as tx:
         for sql in _V117_SQL:
             tx.exec(sql)
+    _migrate_118(db)
+    _migrate_119(db)
+    _migrate_published(db)
+
+
+def _migrate_118(db):
+    """v1.18: согласование оценок рейтинга — rating_quarters.approved (0/1)."""
+    if 'approved' in _cols(db, 'rating_quarters'):
+        return
+    _backup_before_schema(db, 'before_rating_v118')
+    with db.transaction() as tx:
+        if 'approved' not in _cols(tx, 'rating_quarters'):
+            tx.exec('ALTER TABLE rating_quarters ADD COLUMN approved INTEGER DEFAULT 0')
+    print('[rating] таблицы рейтинга обновлены до v1.18 (согласование оценок)')
+
+
+def _migrate_119(db):
+    """v1.19: согласование отдельных записей «Таблицы текущих проектов» (тестовая механика).
+    Запись = строка таблицы проектов; согласует супер-администратор."""
+    with db.transaction() as tx:
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_approvals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'projects',
+            row_pos INTEGER,
+            action TEXT NOT NULL DEFAULT 'edit',
+            status TEXT NOT NULL DEFAULT 'pending',
+            author_id TEXT DEFAULT '',
+            author_name TEXT DEFAULT '',
+            label TEXT DEFAULT '',
+            changes_json TEXT DEFAULT '[]',
+            before_json TEXT,
+            after_json TEXT,
+            decided_by TEXT DEFAULT '',
+            decided_at TEXT DEFAULT '',
+            reason TEXT DEFAULT ''
+        )""")
+        tx.exec("CREATE INDEX IF NOT EXISTS idx_rating_approvals_status ON rating_approvals(status, kind)")
+
+
+def _migrate_published(db):
+    # Deliberately no backfill: historical cells/approval flags are not proof.
+    with db.transaction() as tx:
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_project_published (
+            row_pos INTEGER PRIMARY KEY, values_json TEXT NOT NULL,
+            columns_json TEXT NOT NULL, approval_id INTEGER NOT NULL)""")
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_approval_schemas (
+            approval_id INTEGER PRIMARY KEY, columns_json TEXT NOT NULL)""")
+        tx.exec("""CREATE TABLE IF NOT EXISTS rating_approval_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+            actor_id TEXT NOT NULL, action TEXT NOT NULL, details_json TEXT NOT NULL)""")
+        key = 'rating.row_approval_enrolled.v1'
+        if not tx.exec('SELECT 1 FROM settings WHERE key=?', (key,)).fetchone():
+            rows = [r[0] for r in tx.exec('SELECT DISTINCT row_pos FROM rating_project_cells ORDER BY row_pos').fetchall()]
+            cols = {r[0]: r[1] for r in tx.exec('SELECT pos,name FROM rating_project_columns ORDER BY pos').fetchall()}
+            if rows:
+                _record_project_approvals(tx, {'username': 'миграция', 'display_name': 'Ранее внесённые оценки'},
+                                          [{'row': rp, 'change': 'строка добавлена'} for rp in rows], cols, {})
+            tx.exec('INSERT INTO settings(key,value) VALUES (?,?)', (key, '1'))
+
+
+
+def _approval_cols(tx):
+    return {str(cp): name for cp, name in tx.exec(
+        'SELECT pos,name FROM rating_project_columns ORDER BY pos').fetchall()}
+
+
+def _approval_audit(tx, actor, action, details):
+    actor = actor or {}
+    details = dict(details, actor_name=actor.get('display_name') or actor.get('username') or 'автоматически')
+    encoded = json.dumps(details, ensure_ascii=False)
+    tx.exec('INSERT INTO rating_approval_audit(ts,actor_id,action,details_json) VALUES (?,?,?,?)',
+            (_now(), str(actor.get('id') or ''), action, encoded))
+    tx.exec('INSERT INTO audit_log(ts,user_id,username,kind,entity,entity_id,details) VALUES (?,?,?,?,?,?,?)',
+            (_now(), actor.get('id'), actor.get('username') or 'автоматически', action,
+             'rating_approval', str(details.get('id') or ''), encoded))
+
+
+def _approval_version(tx, version):
+    # Acquire the SQLite writer lock before reading any optimistic state.
+    tx.exec('UPDATE rating_state SET version=version WHERE id=1')
+    row = tx.exec('SELECT version FROM rating_state WHERE id=1').fetchone()
+    if version is None or not row or str(version) != str(row[0]):
+        raise EditConflict()
+    return row[0]
+
+
+def _approval_schema(tx, aid, cols):
+    row = tx.exec('SELECT columns_json FROM rating_approval_schemas WHERE approval_id=?', (aid,)).fetchone()
+    if not row or _jload(row[0]) != cols:
+        raise EditConflict()
+
+
+def _replace_project_row(tx, rp, vals):
+    tx.exec('DELETE FROM rating_project_cells WHERE row_pos=?', (rp,))
+    if vals is not None:
+        for cp, value in vals.items():
+            tx.exec('INSERT INTO rating_project_cells(row_pos,col_pos,value) VALUES (?,?,?)',
+                    (rp, int(cp), json.dumps(value, ensure_ascii=False)))
+    else:
+        tx.exec('DELETE FROM rating_task_links WHERE row_pos=?', (rp,))
+
+
+def _finish_approval_write(tx, actor, version, old_points):
+    _sync_quarters(tx)
+    _recalc(tx, emptied=old_points)
+    tx.exec('UPDATE rating_state SET projects_total=(SELECT COUNT(DISTINCT row_pos) '
+            'FROM rating_project_cells), version=?, edited_at=?, edited_by=? WHERE id=1',
+            (version + 1, _now(), (actor or {}).get('username', '')))
+
+
+def _decision_message(decision, labels, reason=''):
+    """One notification per author: a bulk decision must not flood the bell."""
+    labels = [str(x or 'запись') for x in labels]
+    tail = ('. Причина: ' + reason) if decision == 'reject' else ''
+    if len(labels) == 1:
+        return ('Ваша запись согласована: ' if decision == 'approve' else 'Ваша запись отклонена: ') + labels[0] + tail
+    shown = ', '.join(labels[:3]) + (' и ещё %d' % (len(labels) - 3) if len(labels) > 3 else '')
+    head = ('Согласовано' if decision == 'approve' else 'Отклонено') + ' ваших записей: %d' % len(labels)
+    return head + tail + ' (' + shown + ')'
+
+
+def _decide_project_approvals(db, actor, body):
+    ids = body.get('ids')
+    if not isinstance(ids, list) or not ids or any(isinstance(x, bool) for x in ids):
+        raise ValueError('Не выбраны записи')
+    ids = [_int(x, 'номер согласования') for x in ids]
+    if len(set(ids)) != len(ids):
+        raise ValueError('Повторяющиеся записи')
+    decision = body.get('decision')
+    reason = str(body.get('reason') or '').strip()
+    if decision not in ('approve', 'reject') or (decision == 'reject' and not reason):
+        raise ValueError('Укажите решение и причину отклонения')
+    with db.transaction() as tx:
+        version = _approval_version(tx, body.get('version'))
+        cols = _approval_cols(tx)
+        records = []
+        for aid in ids:
+            cur = tx.exec("SELECT * FROM rating_approvals WHERE id=? AND kind='projects' AND status='pending'", (aid,))
+            row = cur.fetchone()
+            if row is None:
+                raise EditConflict()
+            rec = dict(zip([d[0] for d in cur.description], row))
+            _approval_schema(tx, aid, cols)
+            expected = _jload(rec['after_json'])
+            current = _project_row_values(tx, rec['row_pos']) or None
+            if current != expected:
+                raise EditConflict()
+            records.append(rec)
+        old_points = set(_points(*_tx_projects(tx), _bank_list(tx))[0])
+        import audit_map_import as amap
+        by_author, completed = {}, []
+        # Порядок как в таблице (row_pos), а не как прислал клиент: очередь в UI идёт от новых к старым.
+        for rec in sorted(records, key=lambda r: (r['row_pos'], r['id'])):
+            rp, aid = rec['row_pos'], rec['id']
+            if decision == 'approve':
+                after = _jload(rec['after_json'])
+                if after is None:
+                    tx.exec('DELETE FROM rating_project_published WHERE row_pos=?', (rp,))
+                else:
+                    tx.exec('INSERT OR REPLACE INTO rating_project_published '
+                            '(row_pos,values_json,columns_json,approval_id) VALUES (?,?,?,?)',
+                            (rp, json.dumps(after, ensure_ascii=False), json.dumps(cols, ensure_ascii=False), aid))
+                # v1.25: оценки согласованы — проверки этой строки в «Оценка ТБ» -> «Завершено», уходят из карты
+                completed.extend(amap.complete_after_approval(tx, rp, after))
+            elif rec['action'] == 'delete':
+                # отклонено удаление: строка возвращается в последней согласованной версии
+                published = tx.exec('SELECT values_json,columns_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
+                if published and _jload(published[1]) != cols:
+                    raise EditConflict()
+                _replace_project_row(tx, rp, _jload(published[0]) if published else None)
+            # v1.23: отклонённая новая запись или правка остаётся в таблице со статусом «Не согласовано»:
+            # автор правит или удаляет её, правка снова уходит на согласование; в баллы и публичный вид
+            # идёт последняя согласованная версия (_rejected_published)
+            tx.exec('UPDATE rating_approvals SET status=?,decided_by=?,decided_at=?,reason=? WHERE id=?',
+                    ('approved' if decision == 'approve' else 'rejected',
+                     actor.get('display_name') or actor.get('username') or '', _now(),
+                     reason if decision == 'reject' else '', aid))
+            if rec['author_id']:
+                by_author.setdefault(rec['author_id'], []).append(rec['label'])
+        for author_id, labels in by_author.items():
+            _notify_approval(tx, [author_id], actor, 'rating_' + ('approved' if decision == 'approve' else 'rejected'),
+                             _decision_message(decision, labels, reason))
+        _finish_approval_write(tx, actor, version, old_points)
+        _approval_audit(tx, actor, decision, {'ids': ids, 'reason': reason, 'completed_tasks': completed, 'records': [{'id': r['id'], 'author_id': r['author_id'], 'before': _jload(r['before_json']), 'after': _jload(r['after_json'])} for r in records]})
+    _CACHE.update(key=None, data=None)
+    if completed and hasattr(db, '_invalidate_cache'):
+        db._invalidate_cache()
+    return {'success': True, 'decision': decision, 'done': ids, 'count': len(ids), 'version': str(version + 1),
+            'completed_tasks': completed}
+
+
+def _resubmit_project_approval(db, actor, body):
+    aid = _int(body.get('id'), 'номер согласования')
+    with db.transaction() as tx:
+        version = _approval_version(tx, body.get('version'))
+        cur = tx.exec("SELECT * FROM rating_approvals WHERE id=? AND kind='projects' AND status='rejected'", (aid,))
+        row = cur.fetchone()
+        if row is None:
+            raise EditConflict()
+        rec = dict(zip([d[0] for d in cur.description], row))
+        if str(rec['author_id']) != str(actor.get('id')):
+            raise PermissionError('Черновик принадлежит другому пользователю')
+        cols = _approval_cols(tx)
+        _approval_schema(tx, aid, cols)
+        rp = rec['row_pos']
+        if tx.exec("SELECT 1 FROM rating_approvals WHERE row_pos=? AND status='pending' AND kind='projects'", (rp,)).fetchone():
+            raise EditConflict()
+        # A newer decision/edit on the same stable row invalidates an old draft.
+        if tx.exec("SELECT 1 FROM rating_approvals WHERE row_pos=? AND kind='projects' AND id>? AND status NOT IN ('superseded','resubmitted')", (rp, aid)).fetchone():
+            raise EditConflict()
+        pub = tx.exec('SELECT values_json,columns_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
+        if pub and _jload(pub[1]) != cols:
+            raise EditConflict()
+        before = _jload(pub[0]) if pub else None
+        current = _project_row_values(tx, rp) or None
+        if current != before and current != _jload(rec['after_json']):  # до v1.23 черновик снимался из таблицы
+            raise EditConflict()
+        after = body['after'] if 'after' in body else _jload(rec['after_json'])
+        if rec['action'] == 'delete':
+            if after is not None:
+                raise ValueError('Для удаления after должен быть null')
+        else:
+            if not isinstance(after, dict) or not after or any(k not in cols for k in after):
+                raise ValueError('Некорректные столбцы черновика')
+            choices = project_choices(tx)
+            after = {k: validate_project_choice(cols[k], normalize_project_value(cols[k], _edit_cell(v)), choices)
+                     for k, v in after.items()}
+            after = {k: after.get(k) for k in cols}
+        old_points = set(_points(*_tx_projects(tx), _bank_list(tx))[0])
+        _replace_project_row(tx, rp, after)
+        tx.exec("UPDATE rating_approvals SET status='resubmitted' WHERE id=?", (aid,))
+        old = {(rp, int(k)): v for k, v in (before or {}).items()}
+        change = 'строка удалена' if after is None else ('строка добавлена' if before is None else None)
+        changes = [{'row': rp, 'change': change}] if change else [{'row': rp, 'column': ''}]
+        _record_project_approvals(tx, actor, changes, {int(k): v for k, v in cols.items()}, old)
+        _finish_approval_write(tx, actor, version, old_points)
+        _approval_audit(tx, actor, 'resubmit', {'id': aid, 'row_pos': rp})
+    _CACHE.update(key=None, data=None)
+    return {'success': True, 'version': str(version + 1), 'changes': 1}
+
+
+def _jload(txt, default=None):
+    try:
+        v = json.loads(txt) if txt else default
+    except Exception:
+        v = default
+    return v
+
+
+def _project_row_values(tx, rp):
+    out = {}
+    for cp, v in tx.exec('SELECT col_pos, value FROM rating_project_cells WHERE row_pos=?', (rp,)).fetchall():
+        try:
+            out[str(cp)] = json.loads(v)
+        except Exception:
+            out[str(cp)] = v
+    return out
+
+
+def _project_row_label(cols, vals):
+    v = vals or {}
+    for cp, name in cols.items():
+        if 'назван' in _norm(name):
+            x = v.get(str(cp))
+            if x not in (None, ''):
+                return str(x)[:200]
+    for cp in sorted(cols):
+        x = v.get(str(cp))
+        if x not in (None, ''):
+            return str(x)[:120]
+    return 'Строка таблицы проектов'
+
+
+def _approval_changes(cols, before, after):
+    out = []
+    keys = set((before or {}).keys()) | set((after or {}).keys())
+    for k in sorted(keys, key=lambda x: int(x) if str(x).isdigit() else 0):
+        b = (before or {}).get(k)
+        a = (after or {}).get(k)
+        if (None if b in ('', None) else b) != (None if a in ('', None) else a):
+            out.append({'col': cols.get(int(k)) if str(k).isdigit() else k, 'old': b, 'new': a})
+    return out
+
+
+def _notify_approval(tx, to_ids, from_user, kind, message):
+    for uid in to_ids:
+        tx.exec('INSERT INTO notifications (ts,to_user_id,from_user_id,from_username,kind,message,status) VALUES (?,?,?,?,?,?,?)',
+                (_now(), uid, (from_user or {}).get('id'), (from_user or {}).get('username', ''), kind, message[:500], 'new'))
+
+
+def _superadmin_ids(tx, exclude=None):
+    rows = tx.exec("SELECT id FROM users WHERE role='superadmin' AND COALESCE(is_active,1)=1").fetchall()
+    return [r[0] for r in rows if str(r[0]) != str(exclude)]
+
+
+def _record_project_approvals(tx, actor, changes, cols, old):
+    actor = actor or {'username': 'автоматически'}
+    added = {c['row'] for c in changes if c.get('change') == 'строка добавлена'}
+    deleted = {c['row'] for c in changes if c.get('change') == 'строка удалена'}
+    touched = added | deleted | {c['row'] for c in changes if 'column' in c}
+    schema = {str(k): v for k, v in cols.items()}
+    created = 0
+    for rp in sorted(touched):
+        cur = tx.exec("SELECT id,before_json,action FROM rating_approvals WHERE kind='projects' AND status='pending' AND row_pos=? ORDER BY id DESC", (rp,)).fetchone()
+        pub = tx.exec('SELECT values_json FROM rating_project_published WHERE row_pos=?', (rp,)).fetchone()
+        before = _jload(pub[0]) if pub else None
+        action = 'delete' if rp in deleted else ('add' if rp in added or before is None or (cur and cur[2] == 'add') else 'edit')
+        after = None if rp in deleted else _project_row_values(tx, rp)
+        tx.exec("UPDATE rating_approvals SET status='superseded' WHERE kind='projects' AND status='pending' AND row_pos=?", (rp,))
+        # правка или удаление строки «Не согласовано» заменяет отклонённый черновик
+        tx.exec("UPDATE rating_approvals SET status='resubmitted' WHERE kind='projects' AND status='rejected' AND row_pos=?", (rp,))
+        if action == 'delete' and before is None:
+            # строка не публиковалась (новая или отклонённая): удалять из публичного вида нечего
+            _approval_audit(tx, actor, 'cancel_add', {'row_pos': rp, 'superseded': cur[0] if cur else None})
+            continue
+        created += 1
+        label = _project_row_label(cols, after if after is not None else before)
+        cursor = tx.exec("INSERT INTO rating_approvals(ts,kind,row_pos,action,status,author_id,author_name,label,changes_json,before_json,after_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (_now(), 'projects', rp, action, 'pending', str(actor.get('id') or ''),
+                         actor.get('display_name') or actor.get('username') or '', label,
+                         json.dumps(_approval_changes(cols, before, after), ensure_ascii=False),
+                         json.dumps(before, ensure_ascii=False), json.dumps(after, ensure_ascii=False)))
+        aid = cursor.lastrowid
+        tx.exec('INSERT INTO rating_approval_schemas(approval_id,columns_json) VALUES (?,?)', (aid, json.dumps(schema, ensure_ascii=False)))
+        _approval_audit(tx, actor, 'pending', {'id': aid, 'row_pos': rp, 'before': before, 'after': after, 'superseded': cur[0] if cur else None})
+    if created:
+        _notify_approval(tx, _superadmin_ids(tx, exclude=actor.get('id')), actor, 'rating_pending',
+                         'На согласовании записей: %d' % created)
+
+
+def _approvals_payload(db, u):
+    role = (u or {}).get('role')
+    rows = db.query("SELECT * FROM rating_approvals WHERE kind='projects' ORDER BY id DESC")
+    pending, rejected, by_row = [], [], {}
+    for r in rows:
+        rec = {'id': r['id'], 'ts': _fmt_ts(r['ts']), 'row_pos': r['row_pos'], 'action': r['action'],
+               'author': r['author_name'] or '', 'author_id': r['author_id'] or '',
+               'label': r['label'] or '', 'status': r['status'], 'changes': _jload(r['changes_json'], []),
+               'before': _jload(r['before_json']), 'after': _jload(r['after_json']),
+               'reason': r['reason'] or '', 'decided_by': r['decided_by'] or '',
+               'decided_at': _fmt_ts(r['decided_at'] or '')}
+        own = str(r['author_id']) == str((u or {}).get('id'))
+        rec['own'] = own
+        if r['status'] == 'pending':
+            if role in ('admin', 'superadmin'):
+                pending.append(rec)
+            by_row.setdefault(str(r['row_pos']), rec)
+        elif r['status'] == 'rejected':
+            if own:
+                # черновик в таблице (v1.23) или снят из неё отклонением до v1.23 (тогда — кнопка «Черновик»)
+                cur = {str(c['col_pos']): _jload(c['value']) for c in db.query(
+                    'SELECT col_pos, value FROM rating_project_cells WHERE row_pos=?', (r['row_pos'],))}
+                rec['in_table'] = r['action'] == 'delete' or (cur or None) == rec['after']
+                rejected.append(rec)
+            by_row.setdefault(str(r['row_pos']), rec)
+        elif r['status'] == 'approved':
+            by_row.setdefault(str(r['row_pos']), rec)
+    return {'pending': pending, 'rejected': rejected,
+            'count': sum(r['status'] == 'pending' for r in rows),
+            'can_approve': role == 'superadmin', 'by_row': by_row}
+
+
+def _published_choices(columns, rows):
+    # Never mine dropdown options from draft cells; that leaks pending metadata.
+    from rating_values import CANONICAL, project_field
+    choices = {field: list(values) for field, values in CANONICAL.items()}
+    for row in rows:
+        for cp, name in enumerate(columns):
+            field = project_field(name)
+            value = row[cp] if cp < len(row) else None
+            if field and isinstance(value, str) and value.strip() and value not in choices[field]:
+                choices[field].append(value)
+    return choices
+
+
+def _guest_view(db, data):
+    """Fail closed: build all public projects and scores solely from approved snapshots."""
+    data = copy.deepcopy(data)
+    columns = (data.get('projects') or {}).get('columns') or []
+    schema = {str(r['pos']): r['name'] for r in db.query('SELECT pos,name FROM rating_project_columns ORDER BY pos')}
+    rows, positions = [], []
+    for record in db.query('SELECT * FROM rating_project_published ORDER BY row_pos'):
+        if _jload(record['columns_json']) != schema:
+            continue
+        values = _jload(record['values_json'])
+        if not isinstance(values, dict):
+            continue
+        rows.append([normalize_project_value(name, values.get(cp)) for cp, name in schema.items()])
+        positions.append(record['row_pos'])
+    banks = data.get('banks') or []
+    points, error = _points(columns, rows, banks)
+    public_rows = []
+    for pos, bank in enumerate(banks):
+        values = []
+        for quarter in data.get('quarters') or []:
+            coef = _coef({b: v for b, v in (data.get('staff', {}).get(quarter) or {}).items() if b in banks})
+            total = (points.get(_norm(quarter)) or {}).get('banks', {}).get(bank, 0.0)
+            values.append(total * coef[bank] if bank in coef else 0.0)
+        public_rows.append({'pos': pos, 'bank': bank, 'values': values})
+    data['_points_rows'] = rows
+    data.update(projects={'columns': columns, 'rows': rows, 'row_pos': positions,
+                          'total': len(rows), 'error': '', 'choices': _published_choices(columns, rows)},
+                rows=public_rows, points=points, points_error=error)
+    return data
+
+
+def _direction_view(data, direction):
+    """v1.21: рейтинг ТБ по фильтру направления — dir_rows рядом с общими rows (rows, points и окно правки
+    численности остаются общими). Для кварталов с проектами: сумма баллов ТБ с долями строк (_dir_share) ×
+    тот же штатный коэффициент квартала по общей численности ТБ. Итог квартала без строк в таблице проектов
+    (значение из файла) по направлениям не делится известным образом: каждому направлению — 50 %.
+    Сумма «Корпоративное» + «Розничное» равна общему рейтингу. Кеш _load не изменяется."""
+    if direction not in DIRECTIONS:
+        return data
+    proj = data.get('projects') or {}
+    banks = data.get('banks') or []
+    quarters = data.get('quarters') or []
+    staff = data.get('staff') or {}
+    prow = data['_points_rows'] if '_points_rows' in data else (proj.get('rows') or [])
+    points, _err = _points(proj.get('columns') or [], prow, banks, direction)
+    coefs = [_coef({b: v for b, v in (staff.get(q) or {}).items() if b in banks}) for q in quarters]
+    dir_rows = []
+    for r in data.get('rows') or []:
+        values = []
+        for qi, q in enumerate(quarters):
+            stored = r['values'][qi] if qi < len(r['values']) else None
+            pq = points.get(_norm(q))
+            if pq is None:
+                v = stored * 0.5 if isinstance(stored, (int, float)) else stored
+            elif r['bank'] in coefs[qi]:
+                v = (pq['banks'].get(r['bank']) or 0.0) * coefs[qi][r['bank']]
+            else:
+                v = None if stored is None else 0.0
+            values.append(v)
+        dir_rows.append({'pos': r.get('pos'), 'bank': r['bank'], 'values': values})
+    out = dict(data)
+    out.update(direction=direction, dir_rows=dir_rows)
+    return out
 
 
 def _cols(db_or_tx, table):
@@ -799,6 +1312,23 @@ def _cols(db_or_tx, table):
     if hasattr(db_or_tx, 'query'):
         return {r['name'] for r in db_or_tx.query(q)}
     return {r[1] for r in db_or_tx.exec(q).fetchall()}
+
+
+def _preserve_approved(tx):
+    """Сохранить флаги approved перед перезаписью rating_quarters."""
+    if 'approved' not in _cols(tx, 'rating_quarters'):
+        return {}
+    rows = tx.exec('SELECT name, approved FROM rating_quarters').fetchall()
+    return {r[0]: r[1] for r in rows}
+
+
+def _restore_approved(tx, saved):
+    """Восстановить флаги approved после INSERT rating_quarters."""
+    if not saved or 'approved' not in _cols(tx, 'rating_quarters'):
+        return
+    for name, approved in saved.items():
+        if approved:
+            tx.exec('UPDATE rating_quarters SET approved=? WHERE name=?', (approved, name))
 
 
 def _migrate(db):
@@ -904,16 +1434,52 @@ def _fill_staff(tx, base=None):
     return n
 
 
-def _write_data(tx, data):
+def _next_project_row(tx, count=0):
+    tx.exec('CREATE TABLE IF NOT EXISTS rating_project_sequence (id INTEGER PRIMARY KEY, next_pos INTEGER NOT NULL)')
+    mx = tx.exec('SELECT MAX(row_pos) FROM rating_project_cells').fetchone()[0]
+    linked = tx.exec('SELECT MAX(row_pos) FROM rating_task_links').fetchone()[0]
+    saved = tx.exec('SELECT next_pos FROM rating_project_sequence WHERE id=1').fetchone()
+    historical = tx.exec('SELECT MAX(row_pos) FROM rating_approvals').fetchone()[0]
+    published = tx.exec('SELECT MAX(row_pos) FROM rating_project_published').fetchone()[0]
+    start = max((mx + 1) if mx is not None else 0,
+                (linked + 1) if linked is not None else 0, saved[0] if saved else 0,
+                (historical + 1) if historical is not None else 0,
+                (published + 1) if published is not None else 0)
+    tx.exec('INSERT OR REPLACE INTO rating_project_sequence (id, next_pos) VALUES (1,?)', (start + count,))
+    return start
+
+
+def _write_data(tx, data, actor=None):
+    # The pilot approves records, not changes to the shared table schema. Reject
+    # an incompatible import before ANY writes so published snapshots/drafts keep
+    # their meanings and can always be rejected/restored without data loss.
+    incoming = data.get('projects')
+    if incoming is not None:
+        old_columns = [r[0] for r in tx.exec('SELECT name FROM rating_project_columns ORDER BY pos').fetchall()]
+        incoming_columns = incoming.get('columns') or []
+        have_records = tx.exec('SELECT 1 FROM rating_project_published LIMIT 1').fetchone() or tx.exec(
+            "SELECT 1 FROM rating_approvals WHERE kind='projects' AND status IN ('pending','rejected') LIMIT 1").fetchone()
+        if have_records and old_columns != incoming_columns:
+            raise ValueError('В тестовом согласовании нельзя менять структуру таблицы проектов при импорте. '
+                             'Сохраните названия и порядок столбцов; записи и оценки можно менять.')
+    approval_old = {(rp, cp): json.loads(v) for rp, cp, v in tx.exec(
+        "SELECT row_pos,col_pos,value FROM rating_project_cells").fetchall()}
     """Заменяет в БД только элементы, которые есть в data (внутри транзакции).
     Возвращает поля rating_state для обновления (ошибки листов, число проектов, имя листа проектов)."""
     upd = {}
+    old_points = {}
+    if data.get('projects') is not None:
+        tx.exec("UPDATE rating_approvals SET status='superseded' WHERE kind='projects' AND status='pending'")
+        old_cols, old_rows = _tx_projects(tx)
+        old_points, _ = _points(old_cols, old_rows, _bank_list(tx))
     sc = data.get('scores')
     if sc is not None:
+        saved_approved = _preserve_approved(tx)
         tx.exec('DELETE FROM rating_quarters')
         tx.exec('DELETE FROM rating_scores')
         for qi, name in enumerate(sc['quarters']):
             tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, name))
+        _restore_approved(tx, saved_approved)
         for ri, row in enumerate(sc['rows']):
             for qi, v in enumerate(row['values']):
                 tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
@@ -927,15 +1493,45 @@ def _write_data(tx, data):
         upd['load_error'] = ld.get('error') or ''
     pr = data.get('projects')
     if pr is not None:
+        import audit_map_import as amap
+        # Unique logical names retain identity; ambiguous or new rows receive fresh IDs.
+        old_ids = [x[0] for x in tx.exec('SELECT DISTINCT row_pos FROM rating_project_cells ORDER BY row_pos').fetchall()]
+        old_name_col = next((i for i, c in enumerate(old_cols) if _norm(c) == 'название проекта'), None)
+        new_cols = pr.get('columns') or []
+        new_rows = normalize_project_rows(new_cols, pr.get('rows') or [])
+        new_name_col = next((i for i, c in enumerate(new_cols) if _norm(c) == 'название проекта'), None)
+
+        def name_key(cells, cp):
+            return amap.norm_name(cells[cp]) if cp is not None and cp < len(cells) else ''
+
+        old_names, new_names = {}, {}
+        for rp, cells in zip(old_ids, old_rows):
+            old_names.setdefault(name_key(cells, old_name_col), []).append(rp)
+        for cells in new_rows:
+            key = name_key(cells, new_name_col)
+            new_names[key] = new_names.get(key, 0) + 1
+        base_row = _next_project_row(tx, len(new_rows))
+        row_ids = []
+        for ri, cells in enumerate(new_rows):
+            key = name_key(cells, new_name_col)
+            matches = old_names.get(key, [])
+            row_ids.append(matches[0] if key and len(matches) == 1 and new_names[key] == 1 else base_row + ri)
+        retained = set(row_ids) & set(old_ids)
+        for tid, rp in tx.exec('SELECT task_id,row_pos FROM rating_task_links').fetchall():
+            if rp not in retained:
+                tx.exec('DELETE FROM rating_task_links WHERE task_id=?', (tid,))
+            else:
+                # Explicitly imported rows are now user-owned, never auto-deleted on status changes.
+                tx.exec('UPDATE rating_task_links SET created=0 WHERE task_id=?', (tid,))
         tx.exec('DELETE FROM rating_project_columns')
         tx.exec('DELETE FROM rating_project_cells')
-        for ci, name in enumerate(pr.get('columns') or []):
+        for ci, name in enumerate(new_cols):
             tx.exec('INSERT INTO rating_project_columns (pos, name) VALUES (?,?)', (ci, name))
-        for ri, cells in enumerate(pr.get('rows') or []):
+        for rp, cells in zip(row_ids, new_rows):
             for ci, v in enumerate(cells):
                 if v is not None:
                     tx.exec('INSERT INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
-                            (ri, ci, json.dumps(v, ensure_ascii=False)))
+                            (rp, ci, json.dumps(v, ensure_ascii=False)))
         upd['projects_error'] = pr.get('error') or ''
         upd['projects_total'] = int(pr.get('total') or 0)
         if data.get('projects_sheet'):
@@ -952,7 +1548,16 @@ def _write_data(tx, data):
                     tx.exec('INSERT OR REPLACE INTO rating_staff (quarter, bank, value) VALUES (?,?,?)',
                             (q, b, src[_norm(b)]))
     _fill_staff(tx, (stf or {}).get('base'))
-    _recalc(tx)
+    _recalc(tx, emptied=set(old_points))
+    if data.get('projects') is not None:
+        cols = {cp: name for cp, name in tx.exec('SELECT pos,name FROM rating_project_columns').fetchall()}
+        new = {(rp, cp): json.loads(v) for rp, cp, v in tx.exec('SELECT row_pos,col_pos,value FROM rating_project_cells').fetchall()}
+        old_ids, new_ids = {r for r, c in approval_old}, {r for r, c in new}
+        changes = [{'row': rp, 'change': 'строка добавлена'} for rp in new_ids - old_ids]
+        changes += [{'row': rp, 'change': 'строка удалена'} for rp in old_ids - new_ids]
+        changes += [{'row': rp, 'column': ''} for rp in old_ids & new_ids
+                    if {c: v for (r, c), v in approval_old.items() if r == rp} != {c: v for (r, c), v in new.items() if r == rp}]
+        _record_project_approvals(tx, actor, changes, cols, approval_old)
     return upd
 
 
@@ -974,7 +1579,7 @@ def _activate_core(db, data, user, upload=None, upload_id=None, only_if_empty=Fa
                            str((user or {}).get('id') or ''), uname, upload.get('source', 'upload'),
                            json.dumps(upload['parts']) if upload.get('parts') else '', upload['content']))
             upload_id = cur.lastrowid
-        upd = _write_data(tx, data)
+        upd = _write_data(tx, data, actor=user)
         version = (stt[0] if stt else 0) + 1
         upd.update(version=version, upload_id=upload_id, activated_at=_now(), activated_by=uname)
         if full:  # заменено всё — отметка о ручной правке больше не относится к данным
@@ -997,10 +1602,7 @@ def _activate(db, data, user, upload=None, upload_id=None, only_if_empty=False):
     res = _activate_core(db, data, user, upload, upload_id, only_if_empty)
     if res is not None:
         record_load(db, user, 'Загрузка Excel рейтинга')
-        try:
-            sync_tasks(db, user)
-        except Exception as e:
-            print('[rating] sync: %s: %s' % (type(e).__name__, e))
+        sync_tasks(db, user)
     return res
 
 
@@ -1039,46 +1641,85 @@ def _read_db(db, stt):
             cur_i = r['row_pos']
             ppos.append(cur_i)
         if r['col_pos'] < len(cols):
-            prow[-1][r['col_pos']] = json.loads(r['value'])
+            prow[-1][r['col_pos']] = normalize_project_value(cols[r['col_pos']], json.loads(r['value']))
     perr = stt.get('projects_error') or ''
     banks = [x['bank'] for x in rows] or [b for b, _ in DEFAULT_STAFF]
     staff = {q: {} for q in quarters}
     for r in db.query('SELECT quarter, bank, value FROM rating_staff'):
         if r['quarter'] in staff:
             staff[r['quarter']][r['bank']] = r['value']
-    points, points_error = _points(cols, prow, banks)
-    return {'quarters': quarters, 'rows': rows, 'banks': banks, 'staff': staff,
+    prow_points = _points_rows(cols, prow, ppos, _rejected_published(lambda q, a=(): [_as_tuple(r) for r in db.query(q, a)]))
+    points, points_error = _points(cols, prow_points, banks)
+    return {'quarters': quarters, 'rows': rows, 'banks': banks, 'staff': staff, '_points_rows': prow_points,
             'points': points, 'points_error': points_error if cols else '',
             'default_staff': dict(DEFAULT_STAFF), 'projects_sheet': stt.get('projects_sheet') or '',
             'load': {'rows': load_rows, 'duplicates': dups, 'error': stt.get('load_error') or ''},
             'projects': {'columns': cols, 'rows': prow, 'row_pos': ppos,
+                         'choices': project_choices(db, cols, prow),
                          'total': int(stt.get('projects_total') or 0), 'error': perr},
             'version': str(stt['version']), 'updated_at': _fmt_ts(stt.get('activated_at')),
             'source_file': stt.get('file_name') or '', 'activated_by': stt.get('activated_by') or '',
             'edited_at': _fmt_ts(stt.get('edited_at')), 'edited_by': stt.get('edited_by') or ''}
 
 
-def _map_load(db, details=False):
-    """v1.16: данные графика «Количество текущих проектов ТБ» из карты проверок (см. docstring модуля)."""
+def _staff_quarter(db, day):
+    """Последний начавшийся период; будущая численность не подставляется."""
+    periods = []
+    for r in db.query('SELECT DISTINCT quarter AS name FROM rating_staff'):
+        key = _season_key(r['name'])
+        if key is not None:
+            year, season = divmod(key, 4)
+            try:
+                start = date(year - 1, 12, 1) if season == 0 else date(year, season * 3, 1)
+            except ValueError:
+                continue
+            periods.append((start, r['name']))
+    past = [p for p in periods if p[0] <= day]
+    return max(past)[1] if past else ''
+
+
+def _map_load(db, details=False, as_of=None, direction='all'):
+    import audit_map_import as amap
+    day = amap.load_date(as_of)
+    dir_filter = str(direction or 'all').lower()
+    if dir_filter not in ('all', 'corp', 'retail'):
+        dir_filter = 'all'
+    metadata = {'load_as_of': day.isoformat(), 'load_max_date': amap.samara_today().isoformat(), 'load_direction': dir_filter}
     try:
-        import audit_map_import as amap
-        c = amap.calc_load(db)
+        c = amap.calc_load(db, day, direction=dir_filter)
         banks = list(amap.tb_banks.ABBRS)
     except Exception as e:
         print('[rating] map load: %s: %s' % (type(e).__name__, e))
-        return {'rows': [], 'source': 'map', 'error': 'Не удалось посчитать нагрузку по карте проверок'}
-    q = db.query_one('SELECT name FROM rating_quarters ORDER BY pos LIMIT 1')
-    staff = {}
-    if q:
-        staff = {r['bank']: r['value'] for r in db.query('SELECT bank, value FROM rating_staff WHERE quarter=?', (q['name'],))}
+        return dict(metadata, rows=[], source='map', error='Не удалось посчитать нагрузку по карте проверок')
+    quarter = _staff_quarter(db, day)
+    staff = {r['bank']: r['value'] for r in db.query(
+        'SELECT bank, value FROM rating_staff WHERE quarter=?', (quarter,))}
     banks += sorted(b for b in c['total'] if b not in banks)
+    capacity = {}
+    dirs = ('retail', 'corp') if dir_filter == 'all' else (dir_filter,)
+    for dep in db.query('SELECT * FROM departments ORDER BY id'):
+        abbr = amap.tb_banks.dep_abbr(dep)
+        terms = []
+        missing = False
+        for direction_item in dirs:
+            count, coef = dep.get('headcount_' + direction_item), dep.get('expert_coef_' + direction_item)
+            if isinstance(count, (int, float)) and count >= 0:
+                if count == 0:
+                    continue
+                if isinstance(coef, (int, float)) and coef >= 0:
+                    terms.append(count * coef)
+                else:
+                    missing = True
+        if abbr and abbr not in capacity:
+            capacity[abbr] = sum(terms) if terms and not missing else None
     rows = []
-    for i, b in enumerate(banks):
-        tot, lead = c['total'].get(b, 0.0), c['lead'].get(b, 0.0)
-        n = staff.get(b)
-        norm = tot / n if isinstance(n, (int, float)) and n > 0 else None
-        rows.append({'pos': i, 'bank': b, 'lead': round(lead, 6), 'member': round(tot - lead, 6), 'norm': norm})
-    out = {'rows': rows, 'source': 'map', 'tasks': c['tasks'], 'quarter': q['name'] if q else ''}
+    for i, bank in enumerate(banks):
+        total, lead = c['total'].get(bank, 0.0), c['lead'].get(bank, 0.0)
+        n = staff.get(bank)
+        norm = total / n if isinstance(n, (int, float)) and n > 0 else None
+        rows.append({'pos': i, 'bank': bank, 'lead': round(lead, 6),
+                     'member': round(total - lead, 6), 'norm': norm, 'capacity': capacity.get(bank)})
+    out = dict(metadata, rows=rows, capacity=capacity, source='map', tasks=c['tasks'], quarter=quarter, direction=dir_filter)
     if details:
         out.update(items=c.get('items') or [], staff=staff, coef=dict(amap.LOAD_COEF))
     return out
@@ -1096,7 +1737,7 @@ def _sync_sig(want):
 
 def sync_tasks(db, user=None, only_if_changed=False):
     """Строки «Таблицы текущих проектов» по проверкам карты (audit_map_import.rating_rows):
-      проверка в «Реализации»/«Завершено» с баллами и обязательными полями -> своя строка (обновляется);
+      полностью завершённая проверка (карта «Завершено», трекер done) с баллами и обязательными полями -> своя строка;
       строка ищется по связи rating_task_links, иначе по названию проекта (строка из Excel связывается, не дублируется),
       иначе добавляется в конец таблицы. Проверка вышла из этих статусов или удалена -> строка, добавленная трекером,
       удаляется (строка из Excel только отвязывается). Изменения — через _edit: версия рейтинга растёт, рейтинг
@@ -1141,6 +1782,8 @@ def sync_tasks(db, user=None, only_if_changed=False):
                 link_del.append(tid)
                 ln = None
             if not w['eligible']:
+                if w.get('eval'):
+                    continue  # v1.25: проверка в «Оценка ТБ» ждёт согласования оценок — строку и связь не трогаем
                 if ln:
                     if ln[1]:
                         deleted.append(ln[0])
@@ -1167,15 +1810,14 @@ def sync_tasks(db, user=None, only_if_changed=False):
         warnings = []
 
         def apply(tx):
-            mx = tx.exec('SELECT MAX(row_pos) FROM rating_project_cells').fetchone()[0]
-            base = (mx + 1) if mx is not None else 0
-            ch = _apply_projects(items, new_rows, warnings, deleted)(tx) if (items or new_rows or deleted) else []
+            ch = _apply_projects(items, new_rows, warnings, deleted, actor=user)(tx) if (items or new_rows or deleted) else []
             for tid in link_del:
                 tx.exec('DELETE FROM rating_task_links WHERE task_id=?', (tid,))
             for tid, (rp, cr) in link_set.items():
                 tx.exec('INSERT OR REPLACE INTO rating_task_links (task_id, row_pos, created) VALUES (?,?,?)', (tid, rp, cr))
-            for i, tid in enumerate(new_tids):
-                tx.exec('INSERT OR REPLACE INTO rating_task_links (task_id, row_pos, created) VALUES (?,?,1)', (tid, base + i))
+            added_rows = [x['row'] for x in ch if x.get('change') == 'строка добавлена']
+            for rp, tid in zip(added_rows, new_tids):
+                tx.exec('INSERT OR REPLACE INTO rating_task_links (task_id, row_pos, created) VALUES (?,?,1)', (tid, rp))
             return ch or [{'change': 'связь проверок со строками проектов'}]
         try:
             _ver, changes = _edit(db, user or {'username': 'карта проверок'}, stt['version'], apply)
@@ -1189,6 +1831,84 @@ def sync_tasks(db, user=None, only_if_changed=False):
             print('[rating] sync: кварталы не в рейтинге: %s' % ', '.join(warnings))
         return {'changes': len(changes), 'warnings': warnings}
     return {'skipped': 'conflict'}
+
+
+# ---------------- v1.22: «Оценка ТБ» -> подсветка в таблице проектов; завершённые задачи -> выбор названия ----------------
+EVAL_STAGE_COL = 'stage_оценка_тб_start'
+EVAL_MAP_STATUS = 'оценка'
+EVAL_MAP_STATUSES = (EVAL_MAP_STATUS, 'оценка тб')   # v1.25: «Статус АП» = «Оценка ТБ» (и «Оценка» старых файлов)
+
+
+def _task_hints(db):
+    """Подсказки для «Таблицы текущих проектов» (отдаются только admin/superadmin; v1.22).
+    eval — проверки и прочие задачи, которые ждут оценки ТБ: не отменены (ни в трекере, ни в карте) и
+      либо «Статус АП» карты = «Оценка ТБ» («Оценка» старых файлов), либо наступило начало этапа «Оценка ТБ»
+      (stage_оценка_тб_start <= сегодня, Europe/Samara), либо по плану уже «Оценка ТБ» (этап «Запас»). v1.25: «Завершено»
+      ставит согласование строки суперадмином — завершённые в eval не попадают, только в done. in_table/row_pos — строка проекта уже есть: связь
+      rating_task_links или строка с тем же названием (amap.norm_name). Сначала задачи без строки.
+    done — завершённые задачи (трекер done или карта «Завершено», не отменённые), которых ещё нет в таблице: список
+      выбора в поле «Название проекта» новой строки, сначала завершённые позже. Ручной ввод названия не ограничен.
+    -> {'eval': [...], 'done': [...], 'today': 'ГГГГ-ММ-ДД'}"""
+    import audit_map_import as amap
+    out = {'eval': [], 'done': [], 'today': ''}
+    try:
+        today = amap.samara_today().isoformat()
+        out['today'] = today
+        tcols = _cols(db, 'tasks')
+        from db import TASK_STAGE_COLS
+        want = ('id', 'name', 'status', 'task_kind', 'task_type', 'pocket', 'completed_at', 'deadline', 'map_status',
+                EVAL_STAGE_COL) + tuple(c for c in TASK_STAGE_COLS if c != EVAL_STAGE_COL)
+        sel = ', '.join(('"%s"' % c) if c in tcols else ("'' AS \"%s\"" % c) for c in want)
+        tasks = db.query('SELECT ' + sel + ' FROM tasks')
+        name_col = next((r['pos'] for r in db.query('SELECT pos, name FROM rating_project_columns')
+                         if _norm(r['name']) == 'название проекта'), None)
+        exist = {r['row_pos'] for r in db.query('SELECT DISTINCT row_pos FROM rating_project_cells')}
+        by_name = {}
+        if name_col is not None:
+            for r in db.query('SELECT row_pos, value FROM rating_project_cells WHERE col_pos=? ORDER BY row_pos',
+                              (name_col,)):
+                try:
+                    v = json.loads(r['value'])
+                except (TypeError, ValueError):
+                    v = r['value']
+                k = amap.norm_name('' if v is None else str(v))
+                if k:
+                    by_name.setdefault(k, r['row_pos'])
+        links = {r['task_id']: r['row_pos'] for r in db.query('SELECT task_id, row_pos FROM rating_task_links')
+                 if r['row_pos'] in exist}
+        for t in tasks:
+            name = str(t['name'] or '').strip()
+            if not name:
+                continue
+            status, ms = str(t['status'] or '').strip().lower(), _norm(t['map_status'])
+            if status == 'cancelled' or ms in amap.STATUS_CANCEL:
+                continue
+            rp = links.get(t['id'])
+            if rp is None:
+                rp = by_name.get(amap.norm_name(name))
+            tt = t['task_type'] or ''
+            item = {'id': t['id'], 'name': name, 'kind': 'other' if (t['task_kind'] or '') == 'other' else 'audit',
+                    'direction': __import__('directions').short(tt),
+                    # карман — в написании справочника таблицы (синонимы rating_values); без нечёткого сопоставления
+                    'pocket': normalize_project_value('Карман', str(t['pocket'] or '').strip())}
+            done = status == 'done' or ms in amap.STATUS_DONE
+            if done and rp is None:
+                out['done'].append(dict(item, completed_at=str(t['completed_at'] or '')[:10]))
+            if done:
+                continue  # v1.25: «Завершено» = оценки согласованы суперадмином — проверка оценки больше не ждёт
+            start, by_status = str(t[EVAL_STAGE_COL] or '')[:10], ms in EVAL_MAP_STATUSES
+            # v1.25: по плану «Оценка ТБ» (наступил этап «Запас» или «Оценка ТБ») — проверка ждёт оценки
+            by_plan = start and start <= today or amap.plan_status(t, today)[0] == amap.STATUS_EVAL
+            dl = str(t['deadline'] or '')[:10]
+            if by_status or by_plan:
+                item.update(row_pos=rp, in_table=rp is not None, stage_start=start,
+                            deadline=dl, reason='map' if by_status else 'stage')
+                out['eval'].append(item)
+        out['eval'].sort(key=lambda x: (x['in_table'], amap.norm_name(x['name'])))
+        out['done'].sort(key=lambda x: x['completed_at'] or '', reverse=True)
+    except Exception as e:
+        print('[rating] task hints: %s: %s' % (type(e).__name__, e))
+    return out
 
 
 def _user_name(user):
@@ -1434,10 +2154,12 @@ def _apply_rating(body):
             return []
         if not changes:
             changes.append({'change': 'порядок кварталов'})
+        saved_approved = _preserve_approved(tx)
         tx.exec('DELETE FROM rating_quarters')
         tx.exec('DELETE FROM rating_scores')
         for qi, q in enumerate(names):
             tx.exec('INSERT INTO rating_quarters (pos, name) VALUES (?,?)', (qi, q))
+        _restore_approved(tx, saved_approved)
         for bi, b in enumerate(expected):
             for qi, q in enumerate(names):
                 tx.exec('INSERT INTO rating_scores (row_pos, bank, quarter_pos, value) VALUES (?,?,?,?)',
@@ -1477,7 +2199,7 @@ MAX_NEW_ROWS = 500
 MAX_DEL_ROWS = 5000
 
 
-def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
+def _apply_projects(items, new_rows=(), warnings=None, deleted=(), strict_choices=False, actor=None):
     """Правки ячеек (items: {row, col, value}), новые строки (new_rows: [{номер столбца: значение}]) и
     удаление строк (deleted: [row_pos]) «Таблицы текущих проектов». Новая строка встаёт в конец таблицы
     (на экране таблица показана от последней строки к первой); полностью пустая — пропускается.
@@ -1488,6 +2210,12 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
         cols = {r[0]: r[1] for r in tx.exec('SELECT pos, name FROM rating_project_columns').fetchall()}
         old = {(r[0], r[1]): json.loads(r[2]) for r in
                tx.exec('SELECT row_pos, col_pos, value FROM rating_project_cells').fetchall()}
+        choices = project_choices(tx) if strict_choices else None
+
+        def edit_value(cp, raw):
+            value = normalize_project_value(cols[cp], _edit_cell(raw))
+            return validate_project_choice(cols[cp], value, choices) if strict_choices else value
+
         rows = {k[0] for k in old}
         changes = []
         dels = []
@@ -1497,12 +2225,12 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
                 raise ValueError('Строка не найдена — обновите данные')
             if rp not in dels:
                 dels.append(rp)
-        before = set(_points(*_tx_projects(tx), _bank_list(tx))[0]) if dels else set()
+        before = set(_points(*_tx_projects(tx), _bank_list(tx))[0])
         for it in items:
             rp, cp = _int(it.get('row'), 'номер строки'), _int(it.get('col'), 'номер столбца')
             if rp not in rows or cp not in cols:
                 raise ValueError('Строка или столбец не найдены — обновите данные')
-            v = _edit_cell(it.get('value'))
+            v = edit_value(cp, it.get('value'))
             if rp in dels or old.get((rp, cp)) == v:
                 continue
             # пустая ячейка хранится как JSON null: строка не пропадает, даже если очищены все ячейки
@@ -1511,7 +2239,7 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
             changes.append({'row': rp, 'column': cols[cp], 'old': old.get((rp, cp)), 'new': v})
         if new_rows and not cols:
             raise ValueError('В таблице текущих проектов нет столбцов — загрузите лист проектов')
-        nxt = max(rows) + 1 if rows else 0
+        nxt = _next_project_row(tx)
         added = 0
         for nr in new_rows:
             vals = {}
@@ -1519,9 +2247,10 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
                 cp = _int(k, 'номер столбца')
                 if cp not in cols:
                     raise ValueError('Столбец не найден — обновите данные')
-                vals[cp] = _edit_cell(raw)
+                vals[cp] = edit_value(cp, raw)
             if not any(v is not None for v in vals.values()):
                 continue
+            nxt = _next_project_row(tx, 1)
             for cp in sorted(cols):
                 tx.exec('INSERT INTO rating_project_cells (row_pos, col_pos, value) VALUES (?,?,?)',
                         (nxt, cp, json.dumps(vals.get(cp), ensure_ascii=False)))
@@ -1529,7 +2258,9 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
                             'values': {cols[cp]: v for cp, v in sorted(vals.items()) if v is not None}})
             nxt += 1
             added += 1
+        _next_project_row(tx)
         for rp in dels:
+            tx.exec('DELETE FROM rating_task_links WHERE row_pos=?', (rp,))
             tx.exec('DELETE FROM rating_project_cells WHERE row_pos=?', (rp,))
             changes.append({'row': rp, 'change': 'строка удалена',
                             'values': {cols[cp]: old[(rp, cp)] for cp in sorted(cols)
@@ -1542,7 +2273,8 @@ def _apply_projects(items, new_rows=(), warnings=None, deleted=()):
         qch, odd = _sync_quarters(tx)
         if warnings is not None:
             warnings.extend(odd)
-        emptied = before - set(_points(*_tx_projects(tx), _bank_list(tx))[0]) if dels else ()
+        emptied = before - set(_points(*_tx_projects(tx), _bank_list(tx))[0])
+        _record_project_approvals(tx, actor, changes, cols, old)
         return changes + qch + _recalc(tx, emptied)
     return apply
 
@@ -1700,17 +2432,21 @@ def _tpl_load(ws, data):
     численность ТБ последнего квартала, «Загрузка нормативная» — из БД."""
     r0, c0 = LOAD_ANCHOR[0] + 1, LOAD_ANCHOR[1] + 1
     width = max(1, _tpl_extent(ws, r0, c0, False))
+    ws.cell(row=r0, column=c0 + width, value='Нормативная нагрузка')
+    width += 1
     old_h = _tpl_extent(ws, r0 + 1, c0)
     heads = [_norm(ws.cell(row=r0, column=c0 + k).value) for k in range(width)]
     body_ref = [copy.copy(ws.cell(row=r0 + 1, column=c0 + k)._style) for k in range(width)]
     rows = (data.get('load') or {}).get('rows') or []
-    q0 = data['quarters'][0] if data.get('quarters') else None
-    staff = (data.get('staff') or {}).get(q0) or {}
+    q0 = (data.get('load') or {}).get('quarter')
+    staff = (data.get('load') or {}).get('staff') or (data.get('staff') or {}).get(q0) or {}
     _tpl_clear(ws, r0 + 1, r0 + max(old_h, len(rows)), c0, c0 + width - 1)
     for i, r in enumerate(rows, r0 + 1):
         tot = (r['lead'] or 0) + (r['member'] or 0)
         for k, h in enumerate(heads):
-            if h == 'тб':
+            if h == 'нормативная нагрузка':
+                v = r.get('capacity')
+            elif h == 'тб':
                 v = r['bank']
             elif h == _norm(LOAD_FIELDS['lead']):
                 v = r['lead']
@@ -1852,10 +2588,10 @@ def _export_sheet(ws, kind, data, Font, get_column_letter):
     elif kind == 'load':
         ws.title = LOAD_SHEET
         r0, c0 = LOAD_ANCHOR[0] + 1, LOAD_ANCHOR[1] + 1
-        q0 = data['quarters'][0] if data.get('quarters') else None
-        st0 = (data.get('staff') or {}).get(q0) or {}
-        header = ['ТБ', LOAD_FIELDS['lead'], LOAD_FIELDS['member'], 'Нагрузка общ', 'Нормативная численность', LOAD_FIELDS['norm']]
-        body = [[r['bank'], r['lead'], r['member'], (r['lead'] or 0) + (r['member'] or 0), st0.get(r['bank']), r.get('norm')]
+        q0 = (data.get('load') or {}).get('quarter')
+        st0 = (data.get('load') or {}).get('staff') or (data.get('staff') or {}).get(q0) or {}
+        header = ['ТБ', LOAD_FIELDS['lead'], LOAD_FIELDS['member'], 'Нагрузка общ', 'Нормативная численность', LOAD_FIELDS['norm'], 'Нормативная нагрузка']
+        body = [[r['bank'], r['lead'], r['member'], (r['lead'] or 0) + (r['member'] or 0), st0.get(r['bank']), r.get('norm'), r.get('capacity')]
                 for r in (data.get('load') or {}).get('rows') or []]
         fmt[6] = '0.0%'
     else:
@@ -1928,8 +2664,9 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/load/history', methods=['GET'])
     def _rating_load_history():
-        if not _user():
-            return jsonify({'success': False, 'error': 'auth'}), 401
+        _u, err = _viewer()
+        if err:
+            return err
         out = []
         for r in db.query('SELECT id, ts, username, user_name, reason, data FROM rating_load_versions ORDER BY id DESC LIMIT 300'):
             try:
@@ -1945,8 +2682,9 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/load/history/<int:vid>', methods=['GET'])
     def _rating_load_version(vid):
-        if not _user():
-            return jsonify({'success': False, 'error': 'auth'}), 401
+        _u, err = _viewer()
+        if err:
+            return err
         r = db.query_one('SELECT id, ts, username, user_name, reason, data FROM rating_load_versions WHERE id=?', (vid,))
         if not r:
             return jsonify({'success': False, 'error': 'Версия не найдена'}), 404
@@ -1972,44 +2710,127 @@ def register(app, db, hooks):
 
     def _user():
         try:
-            from auth import current_user
+            from auth import current_user, user_has
+            # Сохраняем user_has в замыкании для использования в других функциях
+            _user._has_perm = lambda u, perm: user_has(db, u, perm)
             return current_user(db)
         except Exception:
             return None
+
+    _NO_TAB = 'Нет доступа к вкладке «Рейтинг и загрузка ТБ»'
+
+    def _viewer():
+        """Вход + право tab.rating (у admin/superadmin всегда есть)."""
+        u = _user()
+        if not u:
+            return None, (jsonify({'success': False, 'error': 'auth'}), 401)
+        from auth import user_has
+        if not user_has(db, u, 'tab.rating'):
+            return None, (jsonify({'success': False, 'error': _NO_TAB}), 403)
+        return u, None
 
     def _admin(msg):
         u = _user()
         if not u:
             return None, (jsonify({'success': False, 'error': 'auth'}), 401)
-        if u.get('role') != 'admin':
+        if u.get('role') not in ('admin', 'superadmin'):
             return None, (jsonify({'success': False, 'error': msg}), 403)
         return u, None
 
-    @app.route('/api/plugins/rating/data', methods=['GET'])
-    def _rating_data():
+    @app.route('/api/plugins/rating/approve', methods=['POST'])
+    def _rating_approve():
         u = _user()
         if not u:
             return jsonify({'success': False, 'error': 'auth'}), 401
-        out = {'success': True, 'can_upload': u.get('role') == 'admin', 'can_edit': u.get('role') == 'admin'}
-        stt0 = None
-        # v1.17: изменения, прошедшие мимо событий (объединение проверок и т.п.), — догоняются при открытии вкладки
+        if u.get('role') != 'superadmin':
+            return jsonify({'success': False, 'error': 'Только руководитель может согласовывать оценки'}), 403
+        return jsonify({'success': False, 'error': 'Используйте согласование записей'}), 410
+
+    @app.route('/api/plugins/rating/approvals', methods=['GET'])
+    def _rating_approvals_list():
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') not in ('admin', 'superadmin'):
+            return jsonify({'success': False, 'error': 'Недоступно'}), 403
+        return jsonify({'success': True, **_approvals_payload(db, u)})
+
+    @app.route('/api/plugins/rating/approvals/summary', methods=['GET'])
+    def _rating_approvals_summary():
+        # Lightweight COUNT for the start-up badge: no rows, diffs or snapshots.
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') not in ('admin', 'superadmin'):
+            return jsonify({'success': False, 'error': 'Недоступно'}), 403
+        row = db.query_one("SELECT COUNT(*) AS n FROM rating_approvals WHERE kind='projects' AND status='pending'")
+        return jsonify({'success': True, 'count': int(row['n'] or 0) if row else 0, 'can_approve': u.get('role') == 'superadmin'})
+
+    def _approval_route(operation, superadmin=False):
+        u = _user()
+        if not u:
+            return jsonify({'success': False, 'error': 'auth'}), 401
+        if u.get('role') not in (('superadmin',) if superadmin else ('admin', 'superadmin')):
+            return jsonify({'success': False, 'error': 'Недоступно'}), 403
         try:
-            sync_tasks(db, None, only_if_changed=True)
-            record_load(db, None, 'Пересчёт при открытии вкладки (изменение вне карты проверок)')
-        except Exception as e:
-            print('[rating] v1.17 data: %s: %s' % (type(e).__name__, e))
+            return jsonify(operation(db, u, request.get_json(silent=True) or {}))
+        except EditConflict:
+            return jsonify({'success': False, 'error': EDIT_CONFLICT_MSG, 'code': 'conflict'}), 409
+        except PermissionError as e:
+            return jsonify({'success': False, 'error': str(e)}), 403
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        except Exception:
+            app.logger.exception('rating approval transaction failed')
+            return jsonify({'success': False, 'error': 'Не удалось сохранить изменения'}), 500
+
+    @app.route('/api/plugins/rating/approvals/decide', methods=['POST'])
+    def _rating_approvals_decide():
+        return _approval_route(_decide_project_approvals, superadmin=True)
+
+    @app.route('/api/plugins/rating/approvals/resubmit', methods=['POST'])
+    def _rating_approvals_resubmit():
+        return _approval_route(_resubmit_project_approval)
+
+    @app.route('/api/plugins/rating/data', methods=['GET'])
+    def _rating_data():
+        u, err = _viewer()
+        if err:
+            return err
+        out = {'success': True, 'can_upload': u.get('role') in ('admin', 'superadmin'), 
+               'can_edit': u.get('role') in ('admin', 'superadmin')}
+        stt0 = None
+        try:
+            import audit_map_import as amap
+            as_of = amap.load_date(request.args.get('as_of'))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        dir_arg = request.args.get('direction') or 'all'
+        load = _map_load(db, as_of=as_of, direction=dir_arg)
+        out.update(load=load, load_as_of=load['load_as_of'], load_max_date=load['load_max_date'])
+        if out['can_edit']:  # v1.22: задачи на этапе «Оценка ТБ» и завершённые задачи (и в ответе unchanged)
+            out['task_hints'] = _task_hints(db)
         try:
             refresh = request.args.get('refresh') == '1'
             known = request.args.get('v')
             if known and not refresh:
                 stt = _state(db)  # дешёвая проверка: только номер версии
                 if _has_data(stt) and str(stt['version']) == known:
-                    out.update(unchanged=True, version=known, updated_at=_fmt_ts(stt.get('activated_at')), load=_map_load(db),
+                    out.update(unchanged=True, version=known, updated_at=_fmt_ts(stt.get('activated_at')), load=load,
                                source_file=stt.get('file_name') or '', activated_by=stt.get('activated_by') or '',
                                edited_at=_fmt_ts(stt.get('edited_at')), edited_by=stt.get('edited_by') or '')
+                    if u.get('role') in ('admin', 'superadmin'):
+                        out['approvals'] = _approvals_payload(db, u)
                     return jsonify(out)
             data = _load(db, force=refresh)
-            out.update(quarters=data['quarters'], rows=data['rows'], load=_map_load(db),
+            # v1.19: согласование записей таблицы проектов (вместо согласования кварталов)
+            if u.get('role') in ('guest', 'user'):
+                data = _guest_view(db, data)
+            else:
+                out['approvals'] = _approvals_payload(db, u)
+            data = _direction_view(data, str(dir_arg).lower())
+            out.update(direction=data.get('direction') or 'all', dir_rows=data.get('dir_rows'))
+            out.update(quarters=data['quarters'], rows=data['rows'], load=load,
                        projects=data.get('projects'), version=data['version'], updated_at=data['updated_at'],
                        source_file=data['source_file'], activated_by=data['activated_by'],
                        edited_at=data['edited_at'], edited_by=data['edited_by'],
@@ -2201,7 +3022,7 @@ def register(app, db, hooks):
                 raise ValueError('Некорректный формат новых строк')
             if len(deleted) > MAX_DEL_ROWS:
                 raise ValueError('Слишком много строк для удаления за раз')
-            version, changes = _edit(db, u, body.get('version'), _apply_projects(items, new_rows, warn, deleted))
+            version, changes = _edit(db, u, body.get('version'), _apply_projects(items, new_rows, warn, deleted, strict_choices=True, actor=u))
         except EditConflict:
             return jsonify({'success': False, 'error': EDIT_CONFLICT_MSG, 'code': 'conflict'}), 409
         except ValueError as e:
@@ -2229,14 +3050,27 @@ def register(app, db, hooks):
 
     @app.route('/api/plugins/rating/export', methods=['GET'])
     def _rating_export():
-        if not _user():
-            return jsonify({'success': False, 'error': 'auth'}), 401
+        u, err = _viewer()
+        if err:
+            return err
         parts = [p for p in PARTS if p in (request.args.get('parts') or '').split(',')]
         if not parts:
             return jsonify({'success': False, 'error': 'Выберите, что выгрузить'}), 400
         try:
-            data = dict(_load(db), load=_map_load(db))  # v1.16: нагрузка ТБ — рассчитанная по карте
-            raw = _export_book(parts, data, _export_templates())
+            import audit_map_import as amap
+            as_of = amap.load_date(request.args.get('as_of'))
+        except ValueError as e:
+            return jsonify({'success': False, 'error': str(e)}), 400
+        try:
+            if parts == ['load'] and not _has_data(_state(db)):
+                data = {'quarters': [], 'rows': [], 'banks': [], 'staff': {}}
+            else:
+                data = dict(_load(db))
+            data['load'] = _map_load(db, details=True, as_of=as_of)
+            public = u.get('role') in ('guest', 'user')
+            if public:
+                data = _guest_view(db, data)
+            raw = _export_book(parts, data, () if public else _export_templates())
         except ValueError as e:
             return jsonify({'success': False, 'error': str(e)}), 404
         except Exception as e:
@@ -2248,6 +3082,8 @@ def register(app, db, hooks):
         resp = send_file(io.BytesIO(raw), as_attachment=True, download_name=name, max_age=0,
                          mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         resp.headers['Cache-Control'] = 'no-store'
+        resp.headers['X-Load-As-Of'] = data['load']['load_as_of']
+        resp.headers['X-Load-Max-Date'] = data['load']['load_max_date']
         return resp
 
     def _audit(u, kind, upload_id, details, entity='rating_upload'):
@@ -2265,7 +3101,7 @@ _JS = r"""
 if (window.__trkRatingV1) return;
 window.__trkRatingV1 = true;
 
-var st = { data: null, quarter: '', sel: '', earlierQ: '', model: null, qsKey: '', qdrag: null, version: '', timer: null, editSaving: false, busy: false, again: false, uploading: false, refreshing: false };
+var st = { data: null, quarter: '', sel: '', earlierQ: '', model: null, qsKey: '', qdrag: null, version: '', timer: null, editSaving: false, busy: false, again: false, uploading: false, refreshing: false, dir: 'all', loadDate: '', loadSelection: '', loadMaxDate: '', requestSeq: 0, controller: null, loadError: '' };
 var MAX_UPLOAD = 10 * 1024 * 1024;
 
 function byId(id){ return document.getElementById(id); }
@@ -2281,7 +3117,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
     var s = document.createElement('style');
     s.id = 'trkRatingCss';
     s.textContent = [
-      '#panel-rating .rt-wrap{max-width:1500px;margin:0 auto;padding:4px 0 24px}',
+      '#panel-rating .rt-wrap{max-width:none;margin:0 auto;padding:4px 0 24px}',
       '#panel-rating .rt-cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}',
       '@media (max-width:1100px){#panel-rating .rt-cols{grid-template-columns:1fr}}',
       '#panel-rating .rt-card-title{font-weight:700;color:var(--trk-text);margin-bottom:6px}',
@@ -2290,7 +3126,7 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-ibtn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;padding:0;box-sizing:border-box;border:1px solid var(--trk-input-border);border-radius:8px;background:var(--trk-input-bg);color:var(--trk-text);cursor:pointer}',
       '#panel-rating .rt-ibtn[hidden]{display:none}',
       '#panel-rating .rt-ibtn:hover{background:var(--trk-hover-row)}',
-      '#panel-rating .rt-ibtn:focus-visible{outline:2px solid var(--trk-accent);outline-offset:1px}',
+      '#panel-rating .rt-ibtn:focus-visible{outline:2px solid var(--ui-accent,var(--trk-accent));outline-offset:1px}',
       '#panel-rating .rt-ibtn[disabled]{opacity:.55;cursor:default}',
       '#panel-rating .rt-ibtn.busy svg{animation:rtSpin .8s linear infinite}',
       '@keyframes rtSpin{to{transform:rotate(360deg)}}',
@@ -2413,6 +3249,11 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rt-drop-text{font-weight:600}',
       '#panel-rating .rt-upload-status{font-size:13px;color:var(--trk-meta);min-height:1.2em;word-break:break-word}',
       '#panel-rating .rt-upload-status.err{color:var(--ui-err, #e74c3c)}',
+      '#panel-rating .rl-date{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:10px 0 2px;color:var(--ui-text-2,var(--trk-meta));font-size:12px}',
+      '#panel-rating .rl-date input{box-sizing:border-box;max-width:100%;min-width:0;padding:5px 8px;border:1px solid var(--trk-input-border);border-radius:8px;background:var(--trk-input-bg);color:var(--trk-text);font:inherit}',
+      '#panel-rating .rl-date input:focus-visible{outline:2px solid var(--trk-accent);outline-offset:1px}',
+      '#panel-rating .rl-caption{font-size:12px;color:var(--trk-meta);margin:8px 0 0;overflow-wrap:anywhere}',
+      '#panel-rating .rl-card-title{padding-right:34px}',
       '#panel-rating .rl-src{grid-column:1/-1;margin-top:4px;font-size:11px;color:var(--trk-meta);text-align:center}',
       '#panel-rating .rl-chart{display:grid;grid-template-columns:auto max-content minmax(0,1fr);column-gap:6px}',
       '#panel-rating .rl-ylabel{writing-mode:vertical-rl;transform:rotate(180deg);text-align:center;font-size:12px;color:var(--trk-meta);align-self:end;height:300px}',
@@ -2426,8 +3267,8 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rl-seg.lead{background:var(--ui-forest, #2563eb);color:var(--ui-lime, #fff)}',
       '#panel-rating .rl-seg.member{background:var(--ui-lime, #14b8a6);color:var(--uix-141414, #062b27)}',
       '#panel-rating .rl-stack > .rl-seg:last-child{border-radius:4px 4px 0 0}',
-      '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:5px;font-size:13px;font-weight:800;color:var(--uix-0d0d0d, var(--trk-card-bg));background:var(--ui-accent, var(--trk-text));border-radius:6px;padding:1px 6px;white-space:nowrap}',
-      '#panel-rating .rl-xlabels{grid-column:3;display:flex;justify-content:space-around;gap:6px;padding:4px 6px 0 7px}',
+      '#panel-rating .rl-total{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:6px;font-size:12px;font-weight:800;color:var(--uix-0d0d0d, var(--trk-card-bg));background:var(--ui-accent, var(--trk-text));box-shadow:0 0 0 2px var(--trk-card-bg);border-radius:5px;padding:1px 5px;white-space:nowrap;z-index:4}',
+      '#panel-rating .rl-xlabels{grid-column:3;display:flex;justify-content:space-around;gap:6px;padding:8px 6px 0 7px}',
       '#panel-rating .rl-xlabels span{flex:1 1 0;max-width:64px;min-width:0;text-align:center;font-size:12px;font-weight:600;color:var(--trk-text);white-space:nowrap}',
       '#panel-rating .rl-xaxis-label{grid-column:3;text-align:center;font-size:12px;color:var(--trk-meta);margin-top:4px}',
       '#panel-rating .rl-legend{grid-column:3;display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--trk-text)}',
@@ -2440,7 +3281,22 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating .rl-line polyline{fill:none;stroke:var(--ui-data-2, #f08c00);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}',
       '#panel-rating .rl-legend i.rl-lg-line{height:3px;width:18px;border-radius:2px;vertical-align:3px;background:var(--ui-data-2, #f08c00)}',
       /* кнопки элементов: «Выгрузить в Excel» и карандаш правки (admin) — в правом верхнем углу карточки */
-      '#panel-rating .rt-cols > .rt-card{position:relative}',
+      '#panel-rating .rt-cols > .rt-card{position:relative;min-width:0;box-sizing:border-box}',
+      '#panel-rating .rt-wrap{width:100%;min-width:0;box-sizing:border-box}',
+      '#panel-rating .rt-chart{min-width:0;grid-template-columns:max-content minmax(0,1fr)}',
+      '#panel-rating .rp-scroll{max-width:100%;min-width:0}',
+      '#panel-rating select.rp-inp{width:100%;min-width:0;box-sizing:border-box;background:var(--trk-card-bg);color:var(--trk-text);border:1px solid var(--trk-border);border-radius:4px;padding:4px;font:inherit}',
+      '#panel-rating .rl-cap-dot{position:absolute;left:50%;width:7px;height:7px;transform:translate(-50%,50%);background:var(--ui-data-3,#a855f7);border:2px solid var(--trk-card-bg,#1e293b);border-radius:50%;z-index:3;box-sizing:border-box}',
+      '#panel-rating .rl-line polyline.rl-capacity-line{fill:none;stroke:var(--ui-data-3,#a855f7);stroke-width:3;stroke-linejoin:round;stroke-linecap:round}',
+            '#panel-rating #ratingDirSwitch{display:inline-flex;gap:2px;padding:2px;margin-left:18px;border:1px solid rgba(100,116,139,.2)!important;border-radius:9px!important;overflow:visible;background:rgba(100,116,139,.12)!important;align-self:center}',
+      '#panel-rating #ratingDirSwitch .btn-seg-btn{height:26px;padding:0 12px!important;font-size:12px!important;line-height:26px;border:0!important;border-radius:7px!important;background:transparent!important;color:var(--trk-meta, #64748b)!important;font-weight:500;white-space:nowrap;transition:background .12s,color .12s;cursor:pointer}',
+      '#panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active){background:rgba(100,116,139,.16)!important;color:var(--trk-text)!important}',
+      '#panel-rating #ratingDirSwitch .btn-seg-btn.active{background:#fff!important;color:var(--uix-1c4415, #1d4ed8)!important;font-weight:650;box-shadow:0 1px 2px rgba(15,23,42,.18),0 0 0 1px rgba(15,23,42,.05)}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch, [data-trk-theme="dark"] #panel-rating #ratingDirSwitch, body:not(.trk-theme-light) #panel-rating #ratingDirSwitch{background:rgba(255,255,255,.05)!important;border:1px solid rgba(255,255,255,.14)!important}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch .btn-seg-btn, [data-trk-theme="dark"] #panel-rating #ratingDirSwitch .btn-seg-btn, body:not(.trk-theme-light) #panel-rating #ratingDirSwitch .btn-seg-btn{color:#cbd5e1!important}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active), [data-trk-theme="dark"] #panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active), body:not(.trk-theme-light) #panel-rating #ratingDirSwitch .btn-seg-btn:hover:not(.active){color:#ffffff!important;background:rgba(255,255,255,.1)!important}',
+      'body.trk-theme-dark #panel-rating #ratingDirSwitch .btn-seg-btn.active, [data-trk-theme="dark"] #panel-rating #ratingDirSwitch .btn-seg-btn.active, body:not(.trk-theme-light) #panel-rating #ratingDirSwitch .btn-seg-btn.active{background:rgba(99,102,241,.25)!important;color:#c7d2fe!important;border:1px solid rgba(165,180,252,.35)!important;box-shadow:none!important}',
+      '#panel-rating .rl-legend i.rl-capacity-legend{background:var(--ui-data-3,#a855f7);height:3px;width:18px;vertical-align:3px}',
       '#panel-rating .rt-card-tools{position:absolute;top:12px;right:12px;display:flex;gap:6px;z-index:4}',
       '#panel-rating .rt-cols > .rt-card > .rt-card-title{padding-right:84px}',
       '#panel-rating .rt-ibtn.busy{opacity:.6;cursor:progress}',
@@ -2492,6 +3348,29 @@ function isActive(){ var p = panel(); return !!(p && p.classList.contains('activ
       '#panel-rating tr.rp-gone td .rp-rowdel{opacity:1;text-decoration:none}',
       '#panel-rating .rp-card.rp-editing .rp-table tbody td:first-child{position:relative;padding-left:26px}',
       '#panel-rating .rp-inp:focus{outline:2px solid var(--ui-accent, #2e9e4f);outline-offset:2px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr{display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:1px 7px;border-radius:9px;font-size:11px;font-weight:600;white-space:nowrap;vertical-align:middle}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-pending{background:rgba(230,162,60,.18);color:#8a5a00;border:1px solid rgba(230,162,60,.5)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-rejected{background:rgba(220,70,70,.15);color:#a02020;border:1px solid rgba(220,70,70,.45)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-act{display:inline-flex;gap:3px;margin-left:6px;vertical-align:middle}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn{width:22px;height:22px;padding:0;border:1px solid var(--ui-border, #d0d5dd);border-radius:6px;background:transparent;cursor:pointer;font-size:12px;line-height:1}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn.ok{color:#1a7f37;border-color:rgba(26,127,55,.5)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn.no{color:#b42318;border-color:rgba(180,35,24,.45)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-bar{display:inline-flex;align-items:center;gap:6px;margin-left:8px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-count{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:10px;font-size:12px;font-weight:700;background:rgba(230,162,60,.18);color:#8a5a00;border:1px solid rgba(230,162,60,.55);cursor:pointer}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-count.zero{display:none}',
+      'body.trk-theme-dark :is(#panel-rating,.rt-portal) :is(.rp-apr-pending,.rp-apr-count), [data-trk-theme="dark"] :is(#panel-rating,.rt-portal) :is(.rp-apr-pending,.rp-apr-count){color:#fbbf24;border-color:rgba(251,191,36,.55)}',
+      'body.trk-theme-dark :is(#panel-rating,.rt-portal) .rp-apr-rejected, [data-trk-theme="dark"] :is(#panel-rating,.rt-portal) .rp-apr-rejected{background:rgba(248,113,113,.16);color:#fca5a5;border-color:rgba(248,113,113,.6)}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-btn[data-apr-retry]{color:var(--trk-text, #344054);border-color:currentColor;font-weight:700}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-modal{position:fixed;inset:0;z-index:10050;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.45);padding:16px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-dlg{width:min(760px,100%);max-height:86vh;overflow:auto;background:var(--ui-surface, #fff);color:var(--ui-text, #101828);border-radius:12px;box-shadow:0 18px 50px rgba(15,23,42,.35);padding:16px 18px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-dlg h3{margin:0 0 10px;font-size:16px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-item{border:1px solid var(--ui-border, #d0d5dd);border-radius:9px;padding:9px 11px;margin-bottom:9px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-item .hd{font-size:13px;line-height:1.5;color:inherit;opacity:.88;margin-bottom:5px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-item .lbl{font-weight:700;margin-bottom:4px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-diff{font-size:12px;margin:2px 0}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-diff b{font-weight:700}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-foot{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}',
+      ':is(#panel-rating,.rt-portal) .rp-apr-reason{width:100%;min-height:56px;margin-top:6px;border:1px solid var(--ui-border, #d0d5dd);border-radius:7px;padding:6px 8px;font:inherit;font-size:13px;background:var(--ui-input-bg, #fff);color:inherit}',
       '#panel-rating td.rp-changed{background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
       '#panel-rating tr.rp-new td{background:var(--uix-ra-181-235-123-p16, rgba(46,158,79,.1))}',
       '#panel-rating tr.rp-new td:first-child{position:relative;padding-left:26px}',
@@ -2590,7 +3469,7 @@ var CUT_LONG = 90;                             // прочие столбцы с
 var ZOOM = { min: 0, max: 100 };               // масштаб, %: 100 — обычный шрифт 13 px, 0 — половина (6,5 px)
 function zoomScale(z){ return 0.5 + z / 200; }
 function dict(){ return Object.create(null); }
-var proj = { src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], editing: false, edits: dict(), added: [], deleted: dict(), saving: false,
+var proj = { aprOpen: false, aprSel: dict(), src: null, cols: [], idx: dict(), kinds: [], width: [], cut: [], cutW: [], rows: [], editing: false, edits: dict(), added: [], deleted: dict(), saving: false,
     sort: { name: '', dir: 0 }, filters: dict(), open: dict(), order: [], hidden: dict(), zoom: 100, collapsed: false, menu: null, drag: null };
 
 function norm(s){ return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); }
@@ -2683,7 +3562,20 @@ function visCols(){
 function activeFilters(){
     return Object.keys(proj.filters).filter(function(n){ var f = proj.filters[n]; return f && (f.nonEmpty || f.values); });
 }
+/* v1.21: фильтр направления скрывает только строки другого направления («Р» при «Корпоративном», «К» при
+   «Розничном»). «К/Р», «-», пусто и прочие значения показываются в обоих направлениях целым проектом
+   (в рейтинге они учитываются по 50 %, сервер: _dir_share). Значения направления сервер уже нормализовал. */
+var DIR_OPPOSITE = { corp: 'Р', retail: 'К' };
+function dirCol(){
+    for (var j = 0; j < proj.cols.length; j++) {
+        var n = String(proj.cols[j]).replace(/\s+/g, ' ').trim().toLowerCase();
+        if (n === 'направление' || n === 'direction') return j;
+    }
+    return -1;
+}
 function passes(r){
+    var opp = DIR_OPPOSITE[st.dir], dj = opp ? dirCol() : -1;
+    if (dj >= 0 && String(r.text[dj] == null ? '' : r.text[dj]).replace(/\s+/g, ' ').trim().toUpperCase() === opp) return false;
     var names = Object.keys(proj.filters);
     for (var k = 0; k < names.length; k++) {
         var f = proj.filters[names[k]], t = valKey(r.text[proj.idx[names[k]]]);
@@ -2709,12 +3601,27 @@ function viewRows(){
 }
 function colCls(j){ return 'rp-w' + proj.width[j] + (proj.kinds[j] === 'number' ? ' rp-num' : ''); }
 function cellText(r, j){ return r.text[j]; }
+function projectInput(j, val, attrs){
+    var keys = { 'квартал': 'quarter', 'quarter': 'quarter', 'направление': 'direction', 'direction': 'direction',
+        'вид проекта': 'project_type', 'тип проекта': 'project_type', 'project_type': 'project_type',
+        'карман': 'pocket', 'pocket': 'pocket', 'инициатива ува по тб?': 'initiative',
+        'инициатива ува по тб': 'initiative', 'initiative': 'initiative' };
+    var field = keys[String(proj.cols[j]).replace(/\s+/g, ' ').trim().toLowerCase()], choices = proj.src && proj.src.choices;
+    if (field && choices && choices[field]) {
+        var values = [''].concat(choices[field]);
+        if (val !== '' && values.indexOf(val) < 0) values.push(val);
+        return '<select' + attrs + '>' + values.map(function(v){
+            return '<option value="' + esc(v) + '"' + (v === val ? ' selected' : '') + '>' + esc(v || '—') + '</option>';
+        }).join('') + '</select>';
+    }
+    return '<textarea' + attrs + ' rows="1" spellcheck="false">' + esc(val) + '</textarea>';
+}
 function cellInner(r, j){
     if (proj.editing) {
         var key = r.i + ':' + j, val = key in proj.edits ? proj.edits[key] : r.text[j];
         var attrs = ' class="rp-inp" data-i="' + r.i + '" data-j="' + j + '" aria-label="' + esc(proj.cols[j]) + '"' +
             (proj.deleted[r.i] ? ' disabled' : '');
-        return '<textarea' + attrs + ' rows="1" spellcheck="false">' + esc(val) + '</textarea>';
+        return projectInput(j, val, attrs);
     }
     var t = cellText(r, j), lim = proj.cut[j], lw = proj.cutW[j];
     if (!lim && !lw) return esc(t);
@@ -2751,17 +3658,190 @@ function newRowsHtml(vis){  // новые строки (режим редакт�
             var attrs = ' class="rp-inp" data-n="' + n + '" data-j="' + j + '" aria-label="Новая строка: ' + esc(proj.cols[j]) + '"';
             var del = k ? '' : '<button type="button" class="rp-rowdel" data-n="' + n + '" title="Убрать новую строку" aria-label="Убрать новую строку">✕</button>';
             return '<td data-c="' + j + '" class="' + colCls(j) + '">' + del +
-                '<textarea' + attrs + ' rows="1" spellcheck="false">' + esc(val) + '</textarea></td>';
+                (j === nameColIdx() ? nameInput(val, attrs) : projectInput(j, val, attrs)) + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
+/* v1.22: задачи на этапе «Оценка ТБ» подсвечиваются; название проекта — вручную или из списка завершённых задач */
+function taskHints(){ var h = st.data && st.data.task_hints; return h || { eval: [], done: [] }; }
+function colByName(name){ for (var j = 0; j < proj.cols.length; j++) if (norm(proj.cols[j]) === name) return j; return null; }
+function nameColIdx(){ return colByName('название проекта'); }
+function fmtDay(s){ var m = String(s || '').slice(0, 10).split('-'); return m.length === 3 ? m[2] + '.' + m[1] + '.' + m[0] : String(s || ''); }
+function evalRowMap(){
+    var m = dict();
+    (taskHints().eval || []).forEach(function(x){ if (x.row_pos != null) m[String(x.row_pos)] = x; });
+    return m;
+}
+function evalOfRow(r, em){
+    var pos = (proj.src && proj.src.row_pos) || [], rp = pos[r.i];
+    return rp == null ? null : ((em || evalRowMap())[String(rp)] || null);
+}
+function evalTagHtml(x){
+    return x ? '<span class="rp-eval-tag" title="' + esc((x.kind === 'other' ? 'Задача' : 'Проверка') + ' на этапе «Оценка ТБ»: выставьте баллы банкам') + '">⚑ Оценка ТБ</span>' : '';
+}
+function nameInput(val, attrs){
+    return '<input type="text"' + attrs.replace('class="rp-inp"', 'class="rp-inp rp-name-inp"') + ' list="rpTaskList" autocomplete="off"' +
+        ' placeholder="Название вручную или выбор из завершённых" title="Введите название проекта вручную или выберите из списка завершённых задач" value="' + esc(val) + '">';
+}
+function renderTaskList(){
+    var dl = byId('rpTaskList');
+    if (!dl) return;
+    dl.innerHTML = (taskHints().done || []).map(function(x){
+        var meta = [x.kind === 'other' ? 'Задача' : 'АП', x.completed_at ? 'завершена ' + fmtDay(x.completed_at) : 'завершена', x.direction || ''].filter(Boolean).join(' · ');
+        return '<option value="' + esc(x.name) + '" label="' + esc(meta) + '"></option>';
+    }).join('');
+}
+function taskByName(v){
+    var k = norm(v);
+    if (!k) return null;
+    var h = taskHints(), all = (h.done || []).concat(h.eval || []);
+    for (var i = 0; i < all.length; i++) if (norm(all[i].name) === k) return all[i];
+    return null;
+}
+function fillFromTask(a, x){  // направление и карман — только в пустые поля и только значения из справочника таблицы
+    var out = [], ch = (proj.src && proj.src.choices) || {};
+    [[colByName('направление'), x.direction, 'direction'], [colByName('карман'), x.pocket, 'pocket']].forEach(function(p){
+        if (p[0] == null || !p[1] || String(a[p[0]] == null ? '' : a[p[0]]).trim()) return;
+        if (ch[p[2]] && ch[p[2]].indexOf(p[1]) < 0) return;  // нет в справочнике: сервер не примет, пользователь выберет сам
+        a[p[0]] = p[1]; out.push(p[0]);
+    });
+    return out;
+}
+function autofillFromTask(inp, a){
+    if (+inp.getAttribute('data-j') !== nameColIdx()) return;
+    var x = taskByName(inp.value), tr = inp.closest('tr');
+    if (!x || !tr) return;
+    fillFromTask(a, x).forEach(function(j){
+        var el = tr.querySelector('.rp-inp[data-j="' + j + '"]');
+        if (!el) return;
+        el.value = a[j]; fitInp(el);
+    });
+}
+function renderEvalBar(){
+    var b = byId('rpEvalBar');
+    if (!b) return;
+    var list = taskHints().eval || [];
+    proj.hintSig = JSON.stringify((st.data && st.data.task_hints) || null);
+    if (!list.length) { b.hidden = true; b.innerHTML = ''; return; }
+    var todo = list.filter(function(x){ return !x.in_table; }).length;
+    b.innerHTML = '<div class="rp-eval-title">⚑ На этапе «Оценка ТБ»: ' + list.length + ' — выставьте баллы' +
+        (todo ? '<span class="rp-eval-todo">без строки в таблице: ' + todo + '</span>' : '') + '</div><div class="rp-eval-list">' +
+        list.map(function(x, k){
+            var when = x.reason === 'stage' && x.stage_start ? 'этап с ' + fmtDay(x.stage_start) : 'статус «Оценка»';
+            return '<div class="rp-eval-item' + (x.in_table ? ' rp-eval-done' : '') + '">' +
+                '<span class="rp-eval-kind">' + (x.kind === 'other' ? 'Задача' : 'АП') + '</span>' +
+                '<span class="rp-eval-name" title="' + esc(x.name) + '">' + esc(x.name) + '</span>' +
+                '<span class="rp-eval-when">' + esc(when) + '</span>' +
+                (x.in_table ? '<button type="button" class="rt-tbtn rp-eval-go" data-eval-go="' + k + '" title="Прокрутить таблицу к строке проекта">✓ В таблице ↓</button>'
+                    : '<button type="button" class="rt-tbtn rt-primary rp-eval-add" data-eval-add="' + k + '" title="Добавить строку с этим названием, направлением и карманом">+ Оценить</button>') +
+                '</div>';
+        }).join('') + '</div>';
+    b.hidden = false;
+}
+function syncHints(){
+    if (JSON.stringify((st.data && st.data.task_hints) || null) === proj.hintSig) return;
+    if (!proj.editing && byId('ratingProjectsScroll')) refreshProjects();
+    else { renderEvalBar(); renderTaskList(); }
+}
+function evalAdd(k){
+    var x = (taskHints().eval || [])[k];
+    if (!x) return;
+    if (!proj.editing) toggleProjEdit();
+    if (!proj.editing) return;
+    var nj = nameColIdx(), qj = colByName('квартал'), n = -1;
+    if (nj != null) proj.added.forEach(function(r, i){ if (n < 0 && norm(r[nj]) === norm(x.name)) n = i; });
+    if (n < 0) {  // повторное «+ Оценить» не плодит дубль: фокус на уже добавленную строку
+        addProjRow();
+        var a = proj.added[0];
+        if (!a) return;
+        if (nj != null) a[nj] = x.name;
+        fillFromTask(a, x);
+        refreshProjects(); syncProjEditTools();
+        n = 0;
+    } else if (window.trkNotify) window.trkNotify('Строка для этой задачи уже добавлена — заполните квартал и баллы', 'info');
+    var tr = document.querySelector('#ratingProjects tr.rp-new[data-n="' + n + '"]');
+    if (tr && n) tr.scrollIntoView({ block: 'center' });
+    var f = tr && tr.querySelector('.rp-inp[data-j="' + (qj == null ? nj : qj) + '"]');
+    if (f) f.focus({ preventScroll: true });
+}
+function evalGo(k){
+    var x = (taskHints().eval || [])[k];
+    if (!x || x.row_pos == null) return;
+    if (proj.collapsed) toggleCollapse();
+    var pos = (proj.src && proj.src.row_pos) || [], i = pos.indexOf(x.row_pos);
+    var tr = i < 0 ? null : document.querySelector('#ratingProjects tr[data-i="' + i + '"]');
+    if (!tr) { if (window.trkNotify) window.trkNotify('Строка проекта скрыта фильтрами таблицы', 'error'); return; }
+    tr.scrollIntoView({ block: 'center' });
+    tr.classList.add('rp-eval-flash');
+    setTimeout(function(){ tr.classList.remove('rp-eval-flash'); }, 1600);
+}
+(function(){
+    if (byId('trkRatingEvalCss')) return;
+    var el = document.createElement('style'); el.id = 'trkRatingEvalCss';
+    el.textContent = [
+        '#panel-rating .rp-eval-bar{margin:0 0 8px;padding:8px 10px;border:1px solid #f59e0b;border-left-width:4px;border-radius:6px;background:color-mix(in srgb,#f59e0b 10%,var(--trk-card-bg));color:var(--trk-text)}',
+        '#panel-rating .rp-eval-bar[hidden]{display:none!important}',
+        '#panel-rating .rp-eval-title{display:flex;align-items:center;gap:10px;font-weight:700;margin-bottom:6px}',
+        '#panel-rating .rp-eval-todo{font-weight:600;font-size:12px;padding:1px 8px;border-radius:9px;background:#f59e0b;color:#1f2937}',
+        '#panel-rating .rp-eval-list{display:flex;flex-direction:column;gap:4px;max-height:140px;overflow:auto}',
+        '#panel-rating .rp-eval-item{display:flex;align-items:center;gap:8px;min-width:0}',
+        '#panel-rating .rp-eval-kind{flex:none;min-width:44px;box-sizing:border-box;text-align:center;font-size:11px;font-weight:700;padding:0 6px;border:1px solid #f59e0b;border-radius:9px;background:#f59e0b;color:#1f2937}',
+        '#panel-rating .rp-eval-done .rp-eval-kind{background:transparent;color:var(--trk-text)}',
+        '#panel-rating .rp-eval-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '#panel-rating .rp-eval-when{flex:none;font-size:12px;opacity:.8;white-space:nowrap}',
+        '#panel-rating .rp-eval-item .rt-tbtn{flex:none}',
+        '#panel-rating tr.rp-eval-row > td:not(.rp-changed){background:color-mix(in srgb,#f59e0b 9%,var(--trk-card-bg))}',
+        '#panel-rating tr.rp-eval-row > td:first-child{box-shadow:inset 4px 0 0 #f59e0b}',
+        '#panel-rating .rp-eval-tag{display:table;margin:3px auto 0;padding:0 6px;border-radius:9px;background:#f59e0b;color:#1f2937;font-size:11px;font-weight:700;white-space:nowrap}',
+        '#panel-rating tr.rp-eval-flash > td{box-shadow:inset 0 2px 0 #f59e0b,inset 0 -2px 0 #f59e0b}',
+        '#panel-rating tr.rp-eval-flash > td:first-child{box-shadow:inset 4px 0 0 #f59e0b,inset 0 2px 0 #f59e0b,inset 0 -2px 0 #f59e0b}',
+        '#panel-rating tr.rp-eval-flash > td:last-child{box-shadow:inset -2px 0 0 #f59e0b,inset 0 2px 0 #f59e0b,inset 0 -2px 0 #f59e0b}',
+        '#panel-rating input.rp-name-inp{width:100%;min-width:0;box-sizing:border-box;background:var(--trk-card-bg);color:var(--trk-text);border:1px solid var(--trk-border);border-radius:4px;padding:4px;font:inherit}'
+    ].join('');
+    document.head.appendChild(el);
+})();
+function aprData(){
+    var a = (st.data && st.data.approvals) || null;
+    return a || { pending: [], rejected: [], count: 0, can_approve: false, by_row: {} };
+}
+function aprOfRow(r){
+    var pos = (proj.src && proj.src.row_pos) || [];
+    var rp = pos[r.i];
+    if (rp == null) return null;
+    return (aprData().by_row || {})[String(rp)] || null;
+}
+function aprCellHtml(r){
+    var a = aprOfRow(r);
+    if (!a) return '';
+    if (a.status === 'approved') return '<span class="rp-apr rp-apr-approved">✓ Согласовано</span>';
+    if (a.status === 'pending') {
+        var h = '<span class="rp-apr rp-apr-pending" title="Изменение на согласовании у супер-администратора">⏳ На согласовании</span>';
+        if (aprData().can_approve) {
+            h += '<span class="rp-apr-act"><button type="button" class="rp-apr-btn ok" data-apr-ok="' + a.id + '" title="Согласовать">✓</button>' +
+                 '<button type="button" class="rp-apr-btn no" data-apr-no="' + a.id + '" title="Отклонить">✕</button></span>';
+        }
+        return h;
+    }
+    if (a.status === 'rejected') {
+        var tip = (a.action === 'delete' ? 'Удаление не согласовано' : 'Не согласовано') + (a.decided_by ? ' (' + a.decided_by + ')' : '') +
+            (a.reason ? '. Причина: ' + a.reason : '') + (a.action === 'delete' ? '' : '. В рейтинг не входит. Измените или удалите запись: правка снова уйдёт на согласование');
+        return '<span class="rp-apr rp-apr-rejected" title="' + esc(tip) + '">✕ Не согласовано</span>' +
+            (a.own ? '<span class="rp-apr-act"><button type="button" class="rp-apr-btn" data-apr-retry="' + a.id + '" title="Отправить на согласование снова без изменений">↻</button></span>' : '');
+    }
+    return '';
+}
+function aprPendingForRow(r){
+    var pos = (proj.src && proj.src.row_pos) || [];
+    return pos[r.i];
+}
 function projBody(list, vis){
+    var em = evalRowMap();
     return list.map(function(r){
-        var gone = proj.editing && !!proj.deleted[r.i];
-        return '<tr data-i="' + r.i + '"' + (gone ? ' class="rp-gone"' : '') + '>' + vis.map(function(j, k){
+        var gone = proj.editing && !!proj.deleted[r.i], ev = evalOfRow(r, em);
+        return '<tr data-i="' + r.i + '"' + ((gone || ev) ? ' class="' + (gone ? 'rp-gone' : '') + (ev ? ' rp-eval-row' : '') + '"' : '') + '>' + vis.map(function(j, k){
             var del = proj.editing && !k ? '<button type="button" class="rp-rowdel rp-rowdel-old" data-i="' + r.i + '"' +
                 (gone ? ' title="Вернуть строку" aria-label="Вернуть строку">↺' : ' title="Удалить строку" aria-label="Удалить строку">✕') + '</button>' : '';
-            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.editing && (r.i + ':' + j) in proj.edits ? ' rp-changed' : '') + '">' + del + cellInner(r, j) + '</td>';
+            return '<td data-c="' + j + '" class="' + colCls(j) + (proj.editing && (r.i + ':' + j) in proj.edits ? ' rp-changed' : '') + '">' + (k === 0 ? aprCellHtml(r) : '') + del + cellInner(r, j) + (k === 0 ? evalTagHtml(ev) : '') + '</td>';
         }).join('') + '</tr>';
     }).join('');
 }
@@ -2796,8 +3876,141 @@ function renderProjTools(){
         '☰ Колонки <span class="rp-badge" id="rpColsBadge"></span></button>' +
         '<div class="rp-zoom"><label for="rpZoom">Масштаб</label>' +
         '<input type="range" id="rpZoom" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="10" value="' + proj.zoom + '">' +
-        '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>';
+        '<span class="rp-znum"><input type="number" id="rpZoomNum" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="1" inputmode="numeric" value="' + proj.zoom + '" aria-label="Масштаб таблицы, %">%</span></div>' +
+        '<span class="rp-apr-bar" id="rpAprBar"></span>';
+    syncAprBar();
 }
+(function(){var el=document.createElement('style');el.textContent=`
+#rpAprModal{position:fixed;inset:0;z-index:12000;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(0,0,0,.5);color:var(--trk-text)}
+#rpAprModal[hidden]{display:none!important}
+.tracker-tab .rating-approval-badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;margin-left:6px;padding:0 6px;box-sizing:border-box;border-radius:9px;background:#d97706;color:#fff;font-size:11px;font-weight:700;line-height:1}.tracker-tab .rating-approval-badge[hidden]{display:none}
+#rpAprModal .rp-apr-head{position:sticky;top:-20px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:-20px -20px 12px;padding:16px 20px 12px;background:var(--trk-modal-bg,var(--trk-card-bg));border-bottom:1px solid var(--trk-card-border)}#rpAprModal .rp-apr-head h3{margin:0}
+#rpAprBar[hidden]{display:none!important}#rpAprModal .rt-tbtn.rp-apr-allbtn,#rpAprBar .rt-tbtn.rp-apr-allbtn{border-color:var(--trk-accent);color:var(--trk-accent);font-weight:700}#rpAprModal .rp-apr-warn{color:#b45309;font-weight:600}#rpAprModal .rp-apr-note{font-size:13px}#rpAprModal .rp-apr-dlg{box-sizing:border-box;width:min(720px,100%);max-height:calc(100dvh - 32px);overflow:auto;background:var(--trk-modal-bg,var(--trk-card-bg));color:var(--trk-text);border:1px solid var(--trk-card-border);border-radius:14px;padding:20px;overflow-wrap:anywhere}
+#rpAprModal .rt-tbtn{font:inherit;font-size:13px;padding:7px 10px;border:1px solid var(--trk-input-border);background:var(--trk-input-bg);color:var(--trk-text);border-radius:8px;cursor:pointer}#rpAprModal .rt-tbtn:disabled{opacity:.5;cursor:wait}
+#rpAprModal .rp-apr-field{display:flex;flex-direction:column;gap:4px;margin:8px 0}#rpAprModal input,#rpAprModal textarea{box-sizing:border-box;width:100%;min-height:34px;background:var(--trk-input-bg);color:var(--trk-text);border:1px solid var(--trk-input-border);border-radius:6px;padding:6px;font:inherit}#rpAprModal textarea{min-height:90px}
+#rpAprModal .rp-apr-act,#rpAprModal .rp-apr-foot,#rpAprBar{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.rp-apr-approved{color:var(--trk-accent);font-size:11px;font-weight:600}#rpAprModal .hd{color:var(--trk-text);font-size:13px;opacity:1}#rpAprModal .rp-apr-diff{font-size:14px;line-height:1.5}#rpAprModal [data-apr-ok]{border-color:var(--trk-accent);font-weight:700}#rpAprModal [data-apr-no]{font-weight:600}
+`;document.head.appendChild(el);})();
+var aprBusy = false, aprFocus = null;
+function aprPlural(n){var m10=n%10,m100=n%100;if(m10===1&&m100!==11)return 'запись';if(m10>=2&&m10<=4&&(m100<10||m100>=20))return 'записи';return 'записей';}
+function aprSetTabBadge(n,canApprove){
+    var tab = document.querySelector('.tracker-tab[data-tab="rating"]'); if (!tab) return;
+    var badge = tab.querySelector('.rating-approval-badge');
+    if (!badge) { badge = document.createElement('span'); badge.className = 'rating-approval-badge'; tab.appendChild(badge); }
+    var show = !!(canApprove && n > 0);
+    badge.textContent = show ? String(n) : '';
+    badge.hidden = !show;
+    if (show) { badge.title = n + ' ' + aprPlural(n) + ' ждут согласования'; tab.setAttribute('data-apr-pending', String(n)); }
+    else { badge.removeAttribute('title'); tab.removeAttribute('data-apr-pending'); }
+}
+function syncAprBar(){
+    var a = aprData(), n = a.count || 0;
+    if (st.data && st.data.approvals) aprSetTabBadge(n, a.can_approve);
+    var b = byId('rpAprBar'); if (!b) return;
+    b.innerHTML = '<button type="button" class="rp-apr-count" id="rpAprCount" title="Открыть список записей на согласовании">⏳ ' + n + ' на согласовании</button>' +
+      (a.can_approve && n ? '<button type="button" class="rt-tbtn rp-apr-allbtn" id="rpAprAllBar" data-apr-all="1">✓ Согласовать все (' + n + ')</button>' : '') +
+      (a.rejected || []).filter(function(x){ return !x.in_table; }).map(function(x){ return '<button type="button" class="rt-tbtn" data-apr-draft="' + x.id + '">✎ Черновик: ' + esc(x.label || 'запись') + '</button>'; }).join('');
+    b.hidden = !(st.data && st.data.can_edit);
+}
+function aprModalHtml(){
+    var a = aprData(), list = a.pending || [], can = !!a.can_approve;
+    var h = '<div class="rp-apr-dlg"><div class="rp-apr-head"><h3 id="rpAprTitle">Записи на согласовании (' + list.length + ')</h3>' +
+        (can && list.length ? '<button class="rt-tbtn rp-apr-allbtn" type="button" id="rpAprAllTop" data-apr-all="1">✓ Согласовать все (' + list.length + ')</button>' : '') + '</div>';
+    if (!list.length) h += '<p>Нет записей, ожидающих согласования.</p>';
+    else if (!can) h += '<p class="rp-apr-note">Записи согласует супер-администратор. Каждая согласованная запись сразу становится видна пользователям и гостям.</p>';
+    list.forEach(function(x){
+      h += '<article class="rp-apr-item" data-apr-item="'+x.id+'"><div class="hd">'+esc(x.author || 'Система')+' · '+esc(x.ts)+' · '+(x.action==='delete'?'удаление':x.action==='add'?'новая запись':'изменение')+'</div><div class="lbl">'+esc(x.label)+'</div>';
+      (x.changes || []).forEach(function(c){h+='<div class="rp-apr-diff"><b>'+esc(c.col)+':</b> '+esc(c.old==null?'не было':String(c.old))+' → '+esc(c.new==null?'—':String(c.new))+'</div>';});
+      if (can) h += '<div class="rp-apr-act"><button class="rt-tbtn" type="button" data-apr-ok="'+x.id+'">✓ Согласовать</button><button class="rt-tbtn" type="button" data-apr-no="'+x.id+'">✕ Отклонить</button></div>';
+      h += '</article>';
+    });
+    return h+'<div class="rp-apr-foot"><button class="rt-tbtn" type="button" data-apr-close="1">Закрыть</button></div></div>';
+}
+function aprCap(t){ return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
+function aprAllIds(){ return (aprData().pending || []).map(function(x){ return x.id; }); }
+function aprAskAll(){
+    var list = aprData().pending || [];
+    if (!list.length || !aprData().can_approve) return;
+    var add = 0, edit = 0, del = 0, parts = [];
+    list.forEach(function(x){ if (x.action === 'add') add++; else if (x.action === 'delete') del++; else edit++; });
+    if (add) parts.push('новых записей: ' + add); if (edit) parts.push('изменений: ' + edit); if (del) parts.push('удалений: ' + del);
+    aprShow('<div class="rp-apr-dlg" id="rpAprAllDlg"><h3 id="rpAprTitle">Согласовать все записи (' + list.length + ')?</h3>' +
+      '<p class="rp-apr-sum">' + esc(aprCap(parts.join(', '))) + '.</p>' +
+      '<p>Каждая запись станет видна пользователям и гостям и войдёт в квартальный и итоговый рейтинг. Авторы получат по одному уведомлению.</p>' +
+      (del ? '<p class="rp-apr-warn">Согласованные удаления уберут записи из публичной таблицы.</p>' : '') +
+      '<div class="rp-apr-foot"><button type="button" class="rt-tbtn rp-apr-allbtn" id="rpAprAllGo" data-apr-all-go="1">✓ Согласовать все (' + list.length + ')</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>');
+}
+function aprBootSummary(){
+    var ts = window.__trkState, u = ts && ts.currentUser;
+    if (!u) return false;
+    if (u.role !== 'superadmin' || document.hidden) return true;
+    fetch('/api/plugins/rating/approvals/summary', {cache: 'no-store', credentials: 'same-origin'})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){
+        if (!j || !j.success) return;
+        aprSetTabBadge(j.count || 0, j.can_approve);
+        if (!j.count) return;
+        var key = 'rpAprNotice:' + (u.id || u.username || '');
+        try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch (e) {}
+        if (window.trkNotify) window.trkNotify('⏳ На согласовании ' + j.count + ' ' + aprPlural(j.count) + ' рейтинга. Откройте вкладку «Рейтинг и загрузка ТБ».', 'info');
+      }).catch(function(){});
+    return true;
+}
+(function(){ var tries = 0, t = setInterval(function(){ tries++; if (aprBootSummary() || tries > 120) { clearInterval(t); setInterval(aprBootSummary, 60000); } }, 500); })();
+function aprShow(html){
+ var m=byId('rpAprModal');if(!m){m=document.createElement('div');m.id='rpAprModal';m.className='rp-apr-modal rt-portal';document.body.appendChild(m);}
+ var panel=byId('panel-rating');if(panel){var cs=getComputedStyle(panel);['--trk-text','--trk-meta','--trk-card-bg','--trk-modal-bg','--trk-card-border','--trk-input-bg','--trk-input-border','--trk-accent','--trk-hover-row'].forEach(function(k){m.style.setProperty(k,cs.getPropertyValue(k));});}
+ if(m.hidden || !m.innerHTML)aprFocus=document.activeElement;
+ m.innerHTML=html;m.hidden=false;m.style.display='flex';m.setAttribute('role','dialog');m.setAttribute('aria-modal','true');m.setAttribute('aria-labelledby','rpAprTitle');
+ (m.querySelector('button,textarea,input') || m).focus();
+}
+function openAprModal(){aprShow(aprModalHtml());}
+function closeAprModal(){if(aprBusy)return;var m=byId('rpAprModal');if(m){m.hidden=true;m.style.display='none';m.innerHTML='';}if(aprFocus && aprFocus.isConnected)aprFocus.focus();}
+function aprSetBusy(on){aprBusy=on;document.querySelectorAll('#rpAprModal button,#rpAprModal input,#rpAprModal textarea,[data-apr-ok],[data-apr-no],[data-apr-retry],[data-apr-all]').forEach(function(e){e.disabled=on;});var m=byId('rpAprModal');if(m)m.setAttribute('aria-busy',String(on));}
+function aprWrite(url,body){
+ if(aprBusy)return;body.version=st.version;aprSetBusy(true);
+ return window.trkApiJson('/api/plugins/rating/approvals/'+url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),label:'Согласование'})
+ .then(function(r){if(!r.success)throw new Error(r.error || 'Ошибка');aprSetBusy(false);closeAprModal();load(true);return r;})
+ .catch(function(e){aprSetBusy(false);var msg=e.message || String(e);if(window.trkNotify)window.trkNotify(msg,'error');if(/HTTP 409/.test(msg)){closeAprModal();load(true);}});
+}
+function aprDecide(ids,decision,reason){
+ var p=aprWrite('decide',{ids:ids,decision:decision,reason:reason || ''});
+ if(p && ids.length>1)p.then(function(r){if(r && r.success && window.trkNotify)window.trkNotify('✅ '+(decision==='approve'?'Согласовано':'Отклонено')+' записей: '+(r.count || ids.length),'success');});
+ return p;
+}
+function aprAskReject(ids){
+ aprShow('<div class="rp-apr-dlg"><h3 id="rpAprTitle">Отклонить запись</h3><p>Запись останется в таблице со статусом «Не согласовано»: автор сможет исправить или удалить её. Публично и в рейтинге останется последняя согласованная версия.</p><label for="rpAprReason">Причина (обязательно)</label><textarea class="rp-apr-reason" id="rpAprReason" maxlength="2000"></textarea><div class="rp-apr-foot"><button type="button" class="rt-tbtn" id="rpAprRejectGo">Отклонить</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>');
+ byId('rpAprRejectGo').onclick=function(){var reason=byId('rpAprReason').value.trim();if(!reason){byId('rpAprReason').focus();return;}aprDecide(ids,'reject',reason);};
+}
+function aprDraft(id){
+ var x=(aprData().rejected || []).filter(function(x){return x.id===+id;})[0];if(!x)return;
+ var h='<div class="rp-apr-dlg"><h3 id="rpAprTitle">Отклонённый черновик</h3><p>'+'Название при отправке: '+esc(x.label)+'<br>Причина отклонения: '+esc(x.reason)+'</p>';
+ Object.keys(x.after || {}).forEach(function(k){var val=x.after[k];h+='<label class="rp-apr-field">'+esc(proj.cols[+k] || k)+'<input class="rp-apr-draft-input" data-rt-draft-id="'+x.id+'" data-col="'+esc(k)+'" value="'+esc(val==null?'':String(val))+'"></label>';});
+ h+='<div class="rp-apr-foot"><button type="button" class="rt-tbtn" data-apr-retry="'+x.id+'">Отправить снова</button><button type="button" class="rt-tbtn" data-apr-close="1">Отмена</button></div></div>';aprShow(h);
+}
+function aprResubmit(id){
+ var x=(aprData().rejected || []).filter(function(x){return x.id===+id;})[0];if(!x)return;
+ var inputs=document.querySelectorAll('#rpAprModal [data-rt-draft-id="'+(+id)+'"]');if(!inputs.length && x.action!=='delete' && !x.in_table){aprDraft(id);return;}  // строка уже в таблице (v1.23): ↻ отправляет её как есть
+ var after=x.action==='delete' ? null : Object.assign({},x.after || {});inputs.forEach(function(e){after[e.dataset.col]=e.value;});return aprWrite('resubmit',{id:+id,after:after});
+}
+document.addEventListener('keydown',function(e){var m=byId('rpAprModal');if(!m || m.hidden)return;if(e.key==='Escape'){e.preventDefault();closeAprModal();}if(e.key==='Tab'){var f=Array.from(m.querySelectorAll('button:not(:disabled),textarea:not(:disabled),input:not(:disabled)'));if(!f.length)return;var i=f.indexOf(document.activeElement);if(e.shiftKey && i<=0){e.preventDefault();f[f.length-1].focus();}else if(!e.shiftKey && i===f.length-1){e.preventDefault();f[0].focus();}}});
+document.addEventListener('click', function(e){
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var draft = t.closest('[data-apr-draft]'); if(draft){aprDraft(draft.getAttribute('data-apr-draft'));return;}
+    var cnt = t.closest('#rpAprCount');
+    if (cnt) { openAprModal(); return; }
+    if (t.closest('[data-apr-close]')) { closeAprModal(); return; }
+    var okb = t.closest('[data-apr-ok]');
+    if (okb) { aprDecide([+okb.getAttribute('data-apr-ok')], 'approve'); return; }
+    var nob = t.closest('[data-apr-no]');
+    if (nob) { aprAskReject([+nob.getAttribute('data-apr-no')]); return; }
+    var all = t.closest('[data-apr-all]');
+    var allGo = t.closest('[data-apr-all-go]');
+    if (allGo) { var ids = aprAllIds(); if (ids.length) aprDecide(ids, 'approve'); return; }
+    if (all) { aprAskAll(); return; }
+    var retry = t.closest('[data-apr-retry]');
+    if (retry) { aprResubmit(retry.getAttribute('data-apr-retry')); return; }
+});
 function updateColsBadge(){
     var b = byId('rpColsBadge');
     if (b) b.textContent = proj.cols.length ? visCols().length + '/' + proj.cols.length : '';
@@ -2829,6 +4042,7 @@ function renderProjects(){
     var box = byId('ratingProjects');
     if (!box) return;
     renderProjTools();
+    syncAprBar();
     syncProjEditTools();
     applyCollapse();
     box.style.setProperty('--rp-z', String(zoomScale(proj.zoom)));
@@ -2845,7 +4059,8 @@ function renderProjects(){
         updateColsBadge();
         return;
     }
-    box.innerHTML = '<div class="rp-head"><div class="rt-meta" id="ratingProjectsMeta"></div></div>' +
+    box.innerHTML = '<div class="rp-eval-bar" id="rpEvalBar" hidden></div><datalist id="rpTaskList"></datalist>' +
+        '<div class="rp-head"><div class="rt-meta" id="ratingProjectsMeta"></div></div>' +
         '<div class="rp-scroll" id="ratingProjectsScroll"><table class="rp-table"><thead></thead><tbody></tbody></table></div>';
     refreshProjects();
 }
@@ -2859,6 +4074,7 @@ function refreshProjects(){
         '<tr><td class="rp-none" colspan="' + vis.length + '">' + (proj.rows.length ? 'Нет строк, подходящих под выбранные фильтры' : 'Строк пока нет') + '</td></tr>');
     if (proj.editing) fitAllInps();
     var m = byId('ratingProjectsMeta'); if (m) m.innerHTML = projMetaHtml(list.length);
+    renderEvalBar(); renderTaskList();
     sc.scrollTop = top; sc.scrollLeft = left;
     updateColsBadge();
     applyCollapse();
@@ -3164,6 +4380,10 @@ document.addEventListener('change', function(e){
     if (t.checked) sel[v.t] = true; else delete sel[v.t];
     setValues(m.name, sel);
 });
+document.addEventListener('change', function(e){
+    var t = e.target;
+    if (t && t.matches && t.matches('#ratingProjects select.rp-inp')) onProjInput(t);
+});
 document.addEventListener('input', function(e){
     var t = e.target;
     if (!t) return;
@@ -3250,6 +4470,56 @@ function stopIndex(m){
     for (var i = 0; i < m.stops.length; i++) if (m.stops[i].key === st.sel) return i;
     return 0;
 }
+function samaraToday(){
+    var parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Samara', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()), d = {};
+    parts.forEach(function(p){ d[p.type] = p.value; });
+    return d.year + '-' + d.month + '-' + d.day;
+}
+function validISO(s){
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var d = new Date(s + 'T00:00:00Z');
+    return isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+function maxLoadDate(){
+    var today = samaraToday();
+    return validISO(st.loadMaxDate) && st.loadMaxDate < today ? st.loadMaxDate : today;
+}
+function defaultLoadDate(){
+    var cap = maxLoadDate(), y = st.model && st.model.year, end = '';
+    if (st.sel === YEAR_KEY && y) end = y + '-11-30';
+    else {
+        var m = /^(Зима|Весна|Лето|Осень)\s+(\d{4})$/i.exec(String(st.quarter).trim());
+        if (m) {
+            y = +m[2];
+            var season = m[1].toLowerCase();
+            if (season === 'зима') end = m[2] + '-02-' + (y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? '29' : '28');
+            else end = m[2] + ({'весна':'-05-31','лето':'-08-31','осень':'-11-30'}[season]);
+        }
+    }
+    return validISO(end) && end < cap ? end : cap;
+}
+function syncLoadDate(){
+    var key = st.sel === YEAR_KEY ? 'year:' + (st.model && st.model.year) : st.quarter;
+    if (!st.loadDate || key !== st.loadSelection) {
+        st.loadSelection = key;
+        st.loadDate = defaultLoadDate();
+        st.loadError = '';
+    }
+    if (st.loadDate > maxLoadDate()) st.loadDate = maxLoadDate();
+    var input = byId('ratingLoadDate');
+    if (input) { input.max = maxLoadDate(); input.value = st.loadDate; }
+}
+function changeLoadDate(input){
+    if (input.value && !validISO(input.value)) { input.value = st.loadDate; return; }
+    var date = input.value || defaultLoadDate();
+    if (date > maxLoadDate()) date = maxLoadDate();
+    input.value = date;
+    if (date === st.loadDate) return;
+    st.loadDate = date;
+    st.loadError = '';
+    load(false);
+}
+function displayLoadDate(date){ return validISO(date) ? date.slice(8,10) + '.' + date.slice(5,7) + '.' + date.slice(0,4) : '—'; }
 function applySel(m){  // st.quarter — квартал, баллы которого рисует график ('' — «Итог за год»)
     if (!m.stops.some(function(s){ return s.key === st.sel; }))  // по умолчанию — последний квартал с баллами
         st.sel = m.latest >= 0 ? m.qs[m.latest] : (m.stops[0] ? m.stops[0].key : '');
@@ -3258,6 +4528,7 @@ function applySel(m){  // st.quarter — квартал, баллы которо
         if (names.indexOf(st.earlierQ) < 0) st.earlierQ = names[0];
         st.quarter = st.earlierQ;
     } else st.quarter = st.sel === YEAR_KEY ? '' : st.sel;
+    syncLoadDate();
 }
 function quarterSlider(m){
     var n = m.stops.length;
@@ -3302,12 +4573,14 @@ function setStop(i){
     if (m.stops[i].key === st.sel) return;
     st.sel = m.stops[i].key;
     applySel(m); syncSlider(); renderBars();
+    load(false);
 }
 function pickEarlier(q){
     var m = st.model;
     if (!m) return;
     st.earlierQ = q; st.sel = EARLIER_KEY;
     applySel(m); syncSlider(); renderBars();
+    load(false);
 }
 function quarterAt(s, y){
     var n = st.model ? st.model.stops.length : 0, a = s.querySelector('.rq-area').getBoundingClientRect();
@@ -3366,7 +4639,8 @@ function renderChart(){
 }
 function isZero(v){ return Math.round(v * 1000) === 0; }  // 0 баллов (до 3 знаков)
 function quarterRanks(qi){
-    var rows = ((st.data && st.data.rows) || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
+    // v1.21: при фильтре направления — баллы направления (dir_rows); ползунок кварталов строится по общим rows
+    var rows = ((st.data && (st.data.dir_rows || st.data.rows)) || []).map(function(r){ return { bank: r.bank, v: r.values[qi] }; })
         .filter(function(r){ return isNum(r.v); })
         .sort(function(a, b){ return b.v - a.v || a.bank.localeCompare(b.bank, 'ru'); });
     // место: одинаковые баллы (до 3 знаков) — всем среднее арифметическое занятых позиций (2-я и 3-я -> 2,5);
@@ -3464,31 +4738,32 @@ function renderLoad(){
     var box = byId('ratingLoadChart');
     if (!box) return;
     var d = st.data;
-    if (!d) { box.innerHTML = '<div class="rt-empty">Загрузка…</div>'; return; }
-    if (d.file_error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(d.file_error) + '</div>'; return; }
+    if (st.loadError) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(st.loadError) + '</div>'; return; }
+    if (!d || d.load_as_of !== st.loadDate) { box.innerHTML = '<div class="rt-empty">Загрузка на ' + esc(displayLoadDate(st.loadDate)) + '…</div>'; return; }
+    // Нагрузка не зависит от загруженной XLSX-таблицы рейтинга.
     var L = d.load || {};
     if (L.error) { box.innerHTML = '<div class="rt-empty rt-error">' + esc(L.error) + '</div>'; return; }
     var rows = (L.rows || []).map(function(r){
         var lead = Number(r.lead) || 0, member = Number(r.member) || 0;
-        return { bank: r.bank, lead: lead, member: member, total: lead + member, norm: isNum(r.norm) ? r.norm : null };
+        return { bank: r.bank, lead: lead, member: member, total: lead + member, capacity: isNum(r.capacity) ? r.capacity : null };
     }).sort(function(a, b){ return b.total - a.total || a.bank.localeCompare(b.bank, 'ru'); });
-    if (!rows.length) { box.innerHTML = '<div class="rt-empty">Нет данных о проверках</div>'; return; }
+    var dirLabel = st.dir === 'corp' ? ' · корпоративное направление' : (st.dir === 'retail' ? ' · розничное направление' : '');
+    var caption = '<div class="rl-caption" id="ratingLoadCaption" role="status">На ' + esc(displayLoadDate(d.load_as_of)) + dirLabel +
+        (L.source === 'map' ? ' · учтено проверок — ' + esc(L.tasks || 0) : '') + '</div>';
+    if (!rows.length) { box.innerHTML = caption + '<div class="rt-empty">Нет данных о проверках</div>'; return; }
     var H = 300;
-    var max = Math.max(0, rows[0].total);
+    var max = Math.max.apply(null, [0].concat(rows.map(function(r){return Math.max(r.total, r.capacity == null ? 0 : r.capacity);})));
+    var hasCapacity = rows.some(function(r){return r.capacity != null;});
     var step = niceStep(max), top = Math.max(step, Math.ceil(max / step) * step);
-    var ticks = []; for (var t = 0; t <= top + step / 1e6; t += step) ticks.push(t);
-    // «Загрузка нормативная» — линия по правой оси, в процентах (1 = 100 %)
-    var hasNorm = rows.some(function(r){ return r.norm != null; });
-    var nMax = 0; rows.forEach(function(r){ if (r.norm != null && r.norm * 100 > nMax) nMax = r.norm * 100; });
-    var nStep = niceStep(nMax), nTop = Math.max(nStep, Math.ceil(nMax / nStep) * nStep);
-    var nTicks = []; if (hasNorm) for (var u = 0; u <= nTop + nStep / 1e6; u += nStep) nTicks.push(u);
+    var ticks = [];
+    for (var v = 0; v <= top + step / 1e6; v += step) ticks.push(v);
     function seg(cls, v, total, label){
         if (!(v > 0)) return '';
         var px = v / top * H;
         return '<div class="rl-seg ' + cls + '" style="height:' + (v / total * 100) + '%" title="' + esc(label + ': ' + fmt2(v)) + '">' +
             (px >= 15 ? fmt2(v) : '') + '</div>';
     }
-    var html = '<div class="rl-chart' + (hasNorm ? ' rl-has-norm' : '') + '">';
+    var html = caption + '<div class="rl-chart">';
     html += '<div class="rl-ylabel">Количество проектов</div>';
     html += '<div class="rl-yticks">' + ticks.map(function(t){
         return '<span class="rl-ytick" style="bottom:' + (t / top * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + '</span>';
@@ -3497,34 +4772,26 @@ function renderLoad(){
         return '<div class="rl-hgrid" style="bottom:' + (t / top * 100) + '%"></div>';
     }).join('');
     rows.forEach(function(r){
-        var dot = r.norm == null ? '' : '<span class="rl-dot" style="bottom:' + (Math.max(0, r.norm * 100) / nTop * 100) + '%" title="' +
-            esc(r.bank + ' — загрузка нормативная: ' + pct(r.norm)) + '"></span>';
         html += '<div class="rl-col"><div class="rl-stack" style="height:' + (Math.max(0, r.total) / top * 100) + '%">' +
             seg('lead', r.lead, r.total, 'Руководитель') + seg('member', r.member, r.total, 'Участник') +
-            '<span class="rl-total" title="' + esc(r.bank + ': ' + fmt2(r.total)) + '">' + fmt2(r.total) + '</span></div>' + dot + '</div>';
+            (r.total > 0 ? '<span class="rl-total" title="' + esc(r.bank + ': ' + fmt2(r.total)) + '">' + fmt2(r.total) + '</span>' : '') + '</div>' +
+            (r.capacity == null ? '' : '<span class="rl-cap-dot" style="bottom:' + (r.capacity / top * 100) + '%" title="' + esc(r.bank + ' — нормативная нагрузка: ' + fmt2(r.capacity) + ' (штат × экспертный коэффициент из справочника банков)') + '"></span>') + '</div>';
     });
-    if (hasNorm) html += '<svg class="rl-line" aria-hidden="true" focusable="false"><polyline points=""/></svg>';
+    if (hasCapacity) html += '<svg class="rl-line" aria-hidden="true" focusable="false"></svg>';
     html += '</div>';
-    if (hasNorm) {
-        html += '<div class="rl-yticks rl-yticks2">' + nTicks.map(function(t){
-            return '<span class="rl-ytick" style="bottom:' + (t / nTop * 100) + '%">' + esc(String(+t.toFixed(6)).replace('.', ',')) + ' %</span>';
-        }).join('') + '</div>';
-        html += '<div class="rl-ylabel rl-ylabel2">Загрузка нормативная, %</div>';
-    }
     html += '<div class="rl-xlabels">' + rows.map(function(r){ return '<span>' + esc(r.bank) + '</span>'; }).join('') + '</div>';
     html += '<div class="rl-xaxis-label">Банк</div>';
     html += '<div class="rl-legend"><span><i style="background:var(--ui-forest, #2563eb)"></i>В качестве руководителя</span>' +
         '<span><i style="background:var(--ui-lime, #14b8a6)"></i>В качестве участника</span>' +
-        (hasNorm ? '<span><i class="rl-lg-line"></i>Загрузка нормативная</span>' : '') + '</div>';
-    if (L.source === 'map') html += '<div class="rl-src" title="Загрузка ТБ × этап по «Статус АП»: Проверка и В работе — 1; Подготовка — 0,7; Реализация — 0,5; остальные статусы не учитываются.' +
-        (L.quarter ? ' Нормативная — на численность за «' + esc(L.quarter) + '».' : '') + '">По карте проверок: учтено проверок — ' + (L.tasks || 0) +
-        '. Этапы: Проверка и В работе ×1, Подготовка ×0,7, Реализация ×0,5' +
+        '<span title="Штатная численность × экспертный коэффициент по направлениям из справочника банков"><i class="rl-capacity-legend"></i>Нормативная нагрузка' + (hasCapacity ? '' : ' — нет данных') + '</span></div>';
+    if (L.source === 'map') html += '<div class="rl-src" title="Нагрузка по этапам, действующим на выбранную дату. Данные карты имеют приоритет; при их отсутствии используются назначения банков и доли участия. Это не восстановление прошлой версии БД.' +
+        '">По этапам на дату · карта или назначения банков' +
         ' <button type="button" class="rl-hist-btn" id="ratingLoadHistOpen" title="Версии графика: кто и когда изменил данные, формулы расчёта">🕘 История</button></div>';
     html += '</div>';
     box.innerHTML = html;
     drawLoadLine();
 }
-/* линия «Загрузка нормативная»: соединяет точки столбцов; координаты берутся из раскладки,
+/* линия «Нормативная нагрузка»: соединяет точки столбцов; координаты берутся из раскладки,
    поэтому перерисовывается при изменении ширины графика */
 var loadRO = null;
 function drawLoadLine(){
@@ -3534,23 +4801,49 @@ function drawLoadLine(){
         loadRO = new ResizeObserver(function(){ requestAnimationFrame(drawLoadLine); });
     }
     if (loadRO && loadRO.__plot !== plot) { loadRO.disconnect(); loadRO.observe(plot); loadRO.__plot = plot; }
-    var pr = plot.getBoundingClientRect(), pts = [];
+    var pr = plot.getBoundingClientRect();
     if (!pr.width) return;
-    plot.querySelectorAll('.rl-dot').forEach(function(dt){
-        var r = dt.getBoundingClientRect();
-        pts.push((r.left + r.width / 2 - pr.left).toFixed(1) + ',' + (r.top + r.height / 2 - pr.top).toFixed(1));
-    });
     svg.setAttribute('viewBox', '0 0 ' + pr.width.toFixed(1) + ' ' + pr.height.toFixed(1));
-    svg.querySelector('polyline').setAttribute('points', pts.join(' '));
+    svg.innerHTML = '';
+    [['.rl-cap-dot','rl-capacity-line']].forEach(function(series){
+        var pts = [];
+        plot.querySelectorAll('.rl-col').forEach(function(col){
+            var dt = col.querySelector(series[0]);
+            if (!dt) return;
+            var r = dt.getBoundingClientRect();
+            pts.push((r.left+r.width/2-pr.left).toFixed(1)+','+(r.top+r.height/2-pr.top).toFixed(1));
+        });
+        if (pts.length > 1) {
+            var line = document.createElementNS('http://www.w3.org/2000/svg','polyline');
+            line.setAttribute('class',series[1]); line.setAttribute('points',pts.join(' '));svg.appendChild(line);
+        }
+    });
 }
 
 var ICON_UPLOAD = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V4"/><path d="M7 9l5-5 5 5"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>';
 var ICON_REFRESH = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
 function renderMeta(){
-    var m = byId('ratingMeta');
-    if (m) m.textContent = st.data && st.data.updated_at ? 'Последнее обновление: ' + st.data.updated_at +
-        (st.data.source_file ? ' · ' + st.data.source_file : '') + (st.data.activated_by ? ' (' + st.data.activated_by + ')' : '') +
-        (st.data.edited_at ? ' · изменено вручную: ' + st.data.edited_at + (st.data.edited_by ? ' (' + st.data.edited_by + ')' : '') : '') : '';
+    var dirBox = byId('ratingDirSwitch');
+    if (dirBox) {
+        dirBox.querySelectorAll('[data-dir]').forEach(function(b){
+            b.classList.toggle('active', (b.getAttribute('data-dir') || 'all') === (st.dir || 'all'));
+        });
+        if (!dirBox.__bound) {
+            dirBox.__bound = true;
+            dirBox.addEventListener('click', function(e){
+                var btn = e.target && e.target.closest ? e.target.closest('[data-dir]') : null;
+                if (!btn) return;
+                var dir = btn.getAttribute('data-dir') || 'all';
+                if (st.dir === dir) return;
+                st.dir = dir;
+                dirBox.querySelectorAll('[data-dir]').forEach(function(b){
+                    b.classList.toggle('active', b === btn);
+                });
+                load(true);
+                refreshProjects();
+            });
+        }
+    }
     renderCardTools();
     var tools = byId('ratingTools');
     if (!tools) return;
@@ -3573,54 +4866,68 @@ function applyData(d, force){
     if (changed) { renderChart(); renderProjects(); }
     renderLoad();  // нагрузка по карте проверок приходит при каждом запросе
     renderMeta();
+    syncHints();
 }
 /* v1.17: карта проверок после правки просит перечитать данные (таблица проектов, график, история) */
 window.trkRatingReload = function(){ if (panel()) load(true); };
-function load(force){
-    if (st.busy) { if (force) st.again = true; return; }
+function load(force){ return requestData(!!force, false); }
+function refreshButton(busy){
+    var b = byId('ratingRefresh');
+    if (b) { b.disabled = busy; b.classList.toggle('busy', busy); if (busy) b.setAttribute('aria-busy', 'true'); else b.removeAttribute('aria-busy'); }
+}
+function requestData(force, refresh){
+    if (!st.loadDate) syncLoadDate();
+    var date = st.loadDate, seq = ++st.requestSeq;
+    if (st.controller) st.controller.abort();
+    var controller = window.AbortController ? new AbortController() : null;
+    st.controller = controller;
     st.busy = true;
+    st.refreshing = !!refresh;
+    st.loadError = '';
+    refreshButton(st.refreshing);
+    renderLoad();
     var known = (!force && st.data && st.version && !st.data.file_error) ? st.version : '';
-    fetch('/api/plugins/rating/data' + (known ? '?v=' + encodeURIComponent(known) : ''), { credentials: 'same-origin', cache: 'no-store' })
-        .then(function(r){ return r.json(); })
+    var url = '/api/plugins/rating/data?as_of=' + encodeURIComponent(date) +
+        (known ? '&v=' + encodeURIComponent(known) : '') + (refresh ? '&refresh=1' : '') + '&direction=' + encodeURIComponent(st.dir || 'all');
+    function current(){ return seq === st.requestSeq && date === st.loadDate; }
+    return fetch(url, { credentials: 'same-origin', cache: 'no-store', signal: controller ? controller.signal : undefined })
+        .then(function(r){ if (!current()) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(function(d){
-            if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка загрузки');
-            if (d.unchanged) {  // версия данных в БД та же: обновляем только служебные поля
-                if (st.data && d.version === st.version) {
-                    ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by', 'no_data'].forEach(function(k){
-                        if (k in d) st.data[k] = d[k]; else delete st.data[k];
-                    });
-                    if (d.load) { st.data.load = d.load; renderLoad(); }
-                    renderMeta();
-                } else st.again = true;
-                return;
-            }
-            applyData(d, force);
+            if (!current() || !d) return;
+            if (!d.success) throw new Error(d.error || 'Ошибка загрузки');
+            if (validISO(d.load_max_date)) st.loadMaxDate = d.load_max_date;
+            if (d.unchanged) {
+            if (st.data && Object.prototype.hasOwnProperty.call(d, "approvals")) {st.data.approvals = d.approvals;syncAprBar();}
+                if (!st.data || d.version !== st.version) { load(true); return; }
+                ['can_upload', 'can_edit', 'updated_at', 'source_file', 'activated_by', 'edited_at', 'edited_by', 'no_data', 'load_as_of', 'load_max_date', 'task_hints'].forEach(function(k){
+                    if (k in d) st.data[k] = d[k]; else delete st.data[k];
+                });
+                if (d.load) st.data.load = d.load;
+                syncLoadDate();
+                renderLoad(); renderMeta(); syncHints();
+            } else applyData(d, force);
+            syncLoadDate();
+            if (st.loadDate !== date) { load(false); return; }
+            if (d.load_as_of !== date) throw new Error('Сервер вернул нагрузку на другую дату. Обновите данные.');
+            if (refresh && window.trkNotify) window.trkNotify(d.file_error ? '❌ ' + d.file_error : '✅ Данные обновлены (загрузка от ' + (d.updated_at || '—') + ')', d.file_error ? 'error' : 'success');
         })
         .catch(function(e){
-            if (!st.data) { st.data = { file_error: e.message || 'Ошибка загрузки', quarters: [], rows: [] }; renderChart(); renderLoad(); renderProjects(); }
+            if (!current() || e.name === 'AbortError') return;
+            st.loadError = e.message || 'Ошибка загрузки';
+            if (!st.data) { st.data = { file_error: st.loadError, quarters: [], rows: [] }; renderChart(); renderProjects(); }
+            renderLoad();
+            if (window.trkNotify) window.trkNotify('❌ ' + st.loadError, 'error');
         })
-        .then(function(){ st.busy = false; if (st.again) { st.again = false; load(true); } });
+        .then(function(){
+            if (seq !== st.requestSeq) return;
+            st.busy = false; st.refreshing = false; st.controller = null;
+            refreshButton(false);
+        });
 }
-/* кнопка «Обновить»: перечитать данные из БД мимо кеша сервера и перерисовать всё */
 function refreshNow(){
     if (st.refreshing) return;
     if (projDirty() && !window.confirm('В таблице проектов есть несохранённые изменения. Обновить данные и отменить их?')) return;
-    st.refreshing = true;
-    var b = byId('ratingRefresh');
-    if (b) { b.disabled = true; b.classList.add('busy'); b.setAttribute('aria-busy', 'true'); }
-    fetch('/api/plugins/rating/data?refresh=1', { credentials: 'same-origin', cache: 'no-store' })
-        .then(function(r){ return r.json(); })
-        .then(function(d){
-            if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка загрузки');
-            applyData(d, true);
-            if (window.trkNotify) window.trkNotify(d.file_error ? '❌ ' + d.file_error : '✅ Данные обновлены (загрузка от ' + (d.updated_at || '—') + ')', d.file_error ? 'error' : 'success');
-        })
-        .catch(function(e){ if (window.trkNotify) window.trkNotify('❌ ' + (e.message || e), 'error'); })
-        .then(function(){
-            st.refreshing = false;
-            var b2 = byId('ratingRefresh');
-            if (b2) { b2.disabled = false; b2.classList.remove('busy'); b2.removeAttribute('aria-busy'); }
-        });
+    return requestData(true, true);
 }
 
 /* ---- кнопки элементов: выгрузка в Excel (всем) и правка (только admin) ---- */
@@ -3782,7 +5089,7 @@ function runExport(){
     st.exporting = true;
     if (btn) btn.disabled = true;
     if (s) { s.textContent = 'Формирование файла…'; s.classList.remove('err'); }
-    fetch('/api/plugins/rating/export?parts=' + encodeURIComponent(parts.join(',')), { credentials: 'same-origin', cache: 'no-store' })
+    fetch('/api/plugins/rating/export?parts=' + encodeURIComponent(parts.join(',')) + '&as_of=' + encodeURIComponent(st.loadDate || defaultLoadDate()), { credentials: 'same-origin', cache: 'no-store' })
         .then(function(r){
             if (!r.ok) return r.json().catch(function(){ return {}; }).then(function(j){ throw new Error(j.error || ('HTTP ' + r.status)); });
             var cd = r.headers.get('Content-Disposition') || '', mm = /filename\*=UTF-8''([^;]+)/i.exec(cd), m2 = /filename="?([^";]+)"?/i.exec(cd);
@@ -4209,7 +5516,7 @@ function onProjInput(inp){
     fitInp(inp);
     if (inp.hasAttribute('data-n')) {  // новая строка
         var a = proj.added[+inp.getAttribute('data-n')];
-        if (a) { a[+inp.getAttribute('data-j')] = inp.value; syncProjEditTools(); }
+        if (a) { a[+inp.getAttribute('data-j')] = inp.value; autofillFromTask(inp, a); syncProjEditTools(); }
         return;
     }
     var i = +inp.getAttribute('data-i'), j = +inp.getAttribute('data-j'), r = proj.rows[i];
@@ -4275,6 +5582,10 @@ document.addEventListener('click', function(e){
     if (t.closest('#ratingEditClose') || t.closest('#ratingEditCancel') || t.id === 'ratingEditModal') { closeEdit(true); return; }
     if (t.closest('#rpEditBtn') || t.closest('#rpEditCancel')) { toggleProjEdit(); return; }
     if (t.closest('#rpEditSave')) { saveProjEdit(); return; }
+    var eva = t.closest('#rpEvalBar [data-eval-add]');
+    if (eva) { evalAdd(+eva.getAttribute('data-eval-add')); return; }
+    var evg = t.closest('#rpEvalBar [data-eval-go]');
+    if (evg) { evalGo(+evg.getAttribute('data-eval-go')); return; }
     if (t.closest('#rpAddRow')) { addProjRow(); return; }
     var rd = t.closest('#ratingProjects .rp-rowdel');
     if (rd) { if (rd.hasAttribute('data-i')) toggleDelRow(+rd.getAttribute('data-i')); else delProjRow(+rd.getAttribute('data-n')); return; }
@@ -4498,11 +5809,14 @@ document.addEventListener('click', function(e){
     if (e.target.closest('#rpCollapse')) { toggleCollapse(); return; }
 });
 document.addEventListener('change', function(e){
+    if (e.target && e.target.id === 'ratingLoadDate') { changeLoadDate(e.target); return; }
     if (e.target && e.target.id === 'ratingEarlier') { pickEarlier(e.target.value); return; }
     if (e.target && e.target.id === 'ratingFileInput' && e.target.files && e.target.files[0]) uploadFile(e.target.files[0]);
 });
 
 function boot(){ if (isActive()) activate(); }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
+
+
 })();
 """

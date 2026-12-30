@@ -204,19 +204,21 @@ function _ensureDrop() {
 
 function _fmtTs(ts) {
     if (!ts) return '';
-    return String(ts).slice(0, 16);
+    // как в остальном интерфейсе: ДД.ММ.ГГГГ ЧЧ:ММ (в БД — ГГГГ-ММ-ДД ЧЧ:ММ:СС)
+    var s = String(ts), m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+    return m ? m[3] + '.' + m[2] + '.' + m[1] + (m[4] ? ' ' + m[4] + ':' + m[5] : '') : s.slice(0, 16);
 }
 
 function _renderList(items) {
     var d = _ensureDrop();
     if (!items.length) {
-        d.innerHTML = '<div class="trk-bell-head">Уведомления</div><div class="trk-bell-empty">Нет уведомлений</div>';
+        d.innerHTML = '<div class="trk-bell-head">Уведомления</div><div class="trk-bell-empty">Нет уведомлений</div>'
+            + '<div class="trk-bell-remind" id="trkBellRemind"></div>';
+        _paintReminders();
         return;
     }
-    var _isAdmin = !!(window.__trkState && window.__trkState.currentUser && window.__trkState.currentUser.role === 'admin');
     var h = '<div class="trk-bell-head">Уведомления'
           + '<button type="button" class="trk-bell-markall" id="trkBellMarkAll">Прочитать все</button>'
-          + (_isAdmin ? '<button type="button" class="trk-bell-markall trk-bell-markall--global" id="trkBellMarkAllGlobal" title="Пометить прочитанными у всех пользователей">Сбросить всем</button>' : '')
           + '</div>';
     items.forEach(function(it) {
         var status = it.status || 'new';
@@ -236,13 +238,14 @@ function _renderList(items) {
             }
         } catch (e) { console.error('[bell-mask]', e); }
         var _kind = it.kind || 'task_done';
-        var _ico = (_kind === 'task_created') ? '🆕' : '✅';
+        var _rating = /^rating_/.test(_kind);
+        var _ico = (_kind === 'task_created') ? '🆕' : (_kind === 'rating_rejected' ? '❌' : (_kind === 'rating_pending' ? '⏳' : (_kind === 'rating_eval' ? '📝' : '✅')));
         var _needConfirm = (_kind === 'task_done' && status === 'new');
         var _badge = '';
         if (status === 'confirmed') _badge = '<div class="trk-bell-badge ok">принято</div>';
         else if (status === 'rejected') _badge = '<div class="trk-bell-badge err">отклонено</div>';
         else if (status === 'info' || _kind === 'task_created') _badge = '<div class="trk-bell-badge">инфо</div>';
-        h += '<div class="trk-bell-item trk-bell-item--' + _esc(_kind) + ' ' + statusCls + '" data-nid="' + it.id + '" data-tid="' + _esc(it.task_id) + '" data-kind="' + _esc(_kind) + '">'
+        h += '<div class="trk-bell-item trk-bell-item--' + _esc(_kind) + (_rating ? ' trk-bell-item--rating' : '') + ' ' + statusCls + '" data-nid="' + it.id + '" data-tid="' + _esc(it.task_id) + '" data-kind="' + _esc(_kind) + '">'
           +   '<span class="trk-bell-ico">' + _ico + '</span>'
           +   '<div class="trk-bell-body">'
           +     '<div class="trk-bell-name">' + _esc(_msgText) + '</div>'
@@ -251,19 +254,27 @@ function _renderList(items) {
           +         '<button type="button" class="trk-bell-act ok" data-act="accept">✓ Принять</button>'
           +         '<button type="button" class="trk-bell-act err" data-act="reject">✗ Отклонить</button>'
           +       '</div>' : _badge)
+          +     (_rating ? '<a class="trk-bell-link" href="/?tab=rating" data-bell-rating="1">Перейти в «Рейтинг и загрузка ТБ» →</a>' : '')
           +   '</div>'
           + '</div>';
     });
-    d.innerHTML = h;
+    d.innerHTML = h + '<div class="trk-bell-remind" id="trkBellRemind"></div>';
 
     d.querySelectorAll('.trk-bell-item').forEach(function(el) {
         var nid = parseInt(el.getAttribute('data-nid'), 10);
         var tid = el.getAttribute('data-tid');
         var nameEl = el.querySelector('.trk-bell-name');
+        var isRating = /^rating_/.test(el.getAttribute('data-kind') || '');
         if (nameEl) nameEl.addEventListener('click', function() {
+            if (isRating) { _openRatingTab(); return; }
             if (typeof window.trkOpenTaskById === 'function' && tid) {
                 window.trkOpenTaskById(tid);
             }
+        });
+        var link = el.querySelector('[data-bell-rating]');
+        if (link) link.addEventListener('click', function(e) {
+            // на странице трекера вкладка открывается без перезагрузки; иначе — переход по ссылке /?tab=rating
+            if (_openRatingTab()) e.preventDefault();
         });
         el.querySelectorAll('.trk-bell-act').forEach(function(btn) {
             btn.addEventListener('click', function(e) {
@@ -293,23 +304,27 @@ function _renderList(items) {
             body: JSON.stringify({}),
         }).then(function() { refresh(); });
     });
-    var markAllGlobal = d.querySelector('#trkBellMarkAllGlobal');
-    if (markAllGlobal) markAllGlobal.addEventListener('click', function() {
-        if (!confirm('Пометить ПРОЧИТАННЫМИ все уведомления у ВСЕХ пользователей?')) return;
-        fetch('/api/notifications/read_all', {
-            method: 'POST',
-            headers: Object.assign({'Content-Type': 'application/json'}, window.REESTR_CSRF ? {'X-CSRF-Token': window.REESTR_CSRF} : {}),
-            credentials: 'same-origin',
-            body: JSON.stringify({}),
-        }).then(function(r) { return r.json(); }).then(function(res) {
-            if (res && res.success) {
-                if (typeof notify === 'function') notify('✅ Сброшено: ' + (res.cleared || 0));
-                refresh();
-            } else if (typeof notify === 'function') {
-                notify('❌ ' + ((res && res.error) || 'Ошибка'), 'error');
-            }
-        }).catch(function(){});
-    });
+    _paintReminders();
+}
+
+/* Notifications about rating approvals lead to the «Рейтинг и загрузка ТБ» tab. */
+function _openRatingTab() {
+    var btn = document.querySelector('.tracker-tab[data-tab="rating"]');
+    if (!btn) { location.href = '/?tab=rating'; return false; }
+    var d = document.getElementById('trkBellDrop');
+    if (d) d.style.display = 'none';
+    btn.click();
+    var p = document.getElementById('panel-rating');
+    if (p && p.scrollIntoView) p.scrollIntoView({block: 'start'});
+    return true;
+}
+
+/* Reminders plugin shares this dropdown: it fills only #trkBellRemind, so a reminders
+   refresh never replaces the notifications list (and vice versa). */
+function _paintReminders() {
+    if (typeof window.__trkRemindRender === 'function') {
+        try { window.__trkRemindRender(); } catch (e) { console.error('[bell-remind]', e); }
+    }
 }
 
 function refresh() {
@@ -1225,6 +1240,8 @@ window.trkApplyTaskLockState = function(task){
         el.disabled = !isPlanning;
         if (lockHint) el.title = lockHint; else el.removeAttribute('title');
     });
+    // p59: кнопка направления повторяет блокировку скрытого select #task_type
+    if (window.trkSyncDirBtn) window.trkSyncDirBtn();
     setTimeout(function(){
         document.querySelectorAll('#taskStagesList input').forEach(function(el){ el.disabled = !isPlanning; });
     }, 100);
@@ -1246,6 +1263,7 @@ function _fillTaskModal(task){
     _s('task_folder', task.folder || '');
     _s('task_curator', task.curator || '');
     _s('task_status', task.status || 'planning');
+    _s('task_other_status', window.trkOtherStatus ? window.trkOtherStatus(task) : (task.map_status || 'План'));
     _s('task_start_date', task.start_date || '');
     _s('task_deadline', task.deadline || '');
     
@@ -1819,6 +1837,11 @@ function _apply(){
     if (colsSel && String(colsSel.value) !== String(st.tskGridCols)) {
         colsSel.value = String(st.tskGridCols);
     }
+    /* Повторные отложенные _wire (400/1200/2500 мс) не должны перерисовывать таблицу,
+       если вид не изменился: иначе пропадает открытая на правку ячейка нагрузки ТБ. */
+    var key = st.tskView + '|' + st.tskGridCols;
+    if (key === _apply._key) return;
+    _apply._key = key;
     if (typeof window.__trkRenderTasksFull === 'function') {
         try { window.__trkRenderTasksFull(); } catch(e){}
     }

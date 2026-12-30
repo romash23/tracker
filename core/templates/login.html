@@ -14,7 +14,7 @@
                 <option value="">— выберите сотрудника —</option>
                 {% for u in users %}
                 <option value="{{ u.username }}" data-role="{{ u.role }}">
-                    {{ u.display_name or u.username }}{% if u.role == 'admin' %} · администратор{% elif u.role == 'guest' %} · только просмотр{% endif %}
+                    {{ u.display_name or u.username }}{% if u.role == 'superadmin' %} · супер-администратор{% elif u.role == 'admin' %} · администратор{% elif u.role == 'guest' %} · только просмотр{% endif %}
                 </option>
                 {% endfor %}
             </select>

@@ -31,7 +31,8 @@
   function doText(t) {
     var v = t.nodeValue; if (!v) return;
     RE.lastIndex = 0; if (!RE.test(v)) return;
-    if (skip(t.parentNode)) return;
+    // Узел мог быть уже отсоединён (textContent переписан до срабатывания observer).
+    if (!t.parentNode || skip(t.parentNode)) return;
     RE.lastIndex = 0;
     var f = document.createDocumentFragment(), last = 0, mm;
     while ((mm = RE.exec(v))) {
