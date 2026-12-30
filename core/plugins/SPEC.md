@@ -26,7 +26,6 @@
 | `stats_teams.py` | Командная статистика и её API/UI. |
 | `svod.py` | Сводные расчёты и API `/api/plugins/svod/weekly`, `/data`, `/export`; содержит `weekly_compute`, XLSX/HTML helpers. Читает task-level overrides и extensions из Gantt-контура. |
 | `task_audit.py` | Аудит изменений задач; подписан на `on_task_save`, пишет историю/служебные данные. |
-| `updater.py` | Проверка/доставка обновлений и patch state; взаимодействует с `client_version.json`, `config.net_update` и patcher. Обычные обновления копий идут релизом из сетевой папки (`core/self_update.py`, см. core/SPEC.md); `updater` остаётся для JSON-патчей. |
 | `week_achievements.py` | Недельные достижения/виджет и связанные hook/API. |
 | `weekly_report.py` | Актуальный недельный отчёт v2: HTML/JS-страница и API weekly data; динамически использует чистые функции из `svod.py` без повторной регистрации routes. |
 | `weekly_report.json` | Метаданные/конфигурация weekly report, не исполняемый модуль. |

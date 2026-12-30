@@ -1068,10 +1068,9 @@ window.fetch = function(url, opts) {
             if (inp) inp.value = d.path || '';
             var note = document.getElementById('netUpdatePathNote');
             if (note) {
-                var base = 'Абсолютный путь к папке с JSON-файлами патчей. Изменения вступают в силу без перезапуска сервера.';
-                if (typeof d.enabled === 'boolean') {
-                    note.textContent = base + (d.enabled ? ' Сейчас: включено.' : ' Сейчас: ОТКЛЮЧЕНО.');
-                }
+                note.textContent = 'Папка, куда выкладываются патчи tracker_patch_*.json и полный архив. '
+                    + 'Пусто — папка release рядом с общей БД. Трекер проверяет её раз в час и показывает плашку '
+                    + '«Доступно обновление». Сейчас используется: ' + (d.effective || 'не задана') + '.';
             }
         }).catch(function(e){
             console.error('[net_update_path] load failed:', e);
@@ -1082,8 +1081,8 @@ window.fetch = function(url, opts) {
         var inp = document.getElementById('net_update_path_input');
         if (!inp) return;
         var p = (inp.value || '').trim();
-        if (!p) { _toast('❌ Укажите путь', 'error'); return; }
-        if (!confirm('Сохранить новый путь к обновлениям?\n\nИзменения вступают в силу без перезапуска сервера.')) return;
+        if (!confirm(p ? 'Сохранить папку обновлений?\n\n' + p
+                       : 'Сбросить путь? Будет использоваться папка release рядом с общей БД.')) return;
         var h = {'Content-Type': 'application/json'};
         if (_csrf()) h['X-CSRF-Token'] = _csrf();
         fetch('/api/settings/net_update_path', {
@@ -1100,7 +1099,7 @@ window.fetch = function(url, opts) {
             return r.json();
         }).then(function(d){
             if (!d || !d.success) throw new Error((d && d.error) || 'Ошибка');
-            _toast('✅ Путь сохранён', 'success');
+            _toast('✅ ' + (d.message || 'Путь сохранён'), 'success');
             _load();
         }).catch(function(e){
             _toast('❌ ' + (e.message || 'Ошибка'), 'error');

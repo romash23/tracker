@@ -5,9 +5,5 @@
   "secret_key": "...",
   "db_path": "task_tracker.db",
   "session_lifetime_days": 14,
-  "open_browser": true,
-  "net_update": {
-    "enabled": true,
-    "share_path": "tracker_patches_new"
-  }
+  "open_browser": true
 }

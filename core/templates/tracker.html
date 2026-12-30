@@ -944,12 +944,12 @@ html.trk-task-editor #taskEditorStatus { position: fixed; inset: 20px; color: va
 {% block scripts %}
 <script>window.REESTR_PERMS = {{ perms|tojson }}; window.TRK_ACTIVE_TAB = {{ (active_tab or 'calendar')|tojson }};</script>
 {# Трекер: static/tracker/*.js, порядок загрузки важен (патчи оборачивают функции предыдущих файлов). #}
-{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs', 'date_ru', 'responsibles'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
+{% for _f in ['boot', 'core', 'ui', 'task_card', 'tabs', 'date_ru', 'responsibles', 'updates'] %}<script src="{{ url_for('static', filename='tracker/' ~ _f ~ '.js') }}?v={{ static_version }}"></script>
 {% endfor %}
 {% set LP = loaded_plugins or [] %}
 <script>window.REESTR_PLUGINS = {{ LP|tojson }};</script>
 {# Скрипты плагинов подключаются, только если плагин загружен — иначе 404 #}
-{% for _pl in ['updater', 'task_audit', 'my_week', 'pulse', 'gantt'] %}{% if _pl in LP %}
+{% for _pl in ['task_audit', 'my_week', 'pulse', 'gantt'] %}{% if _pl in LP %}
 <script src="/plugins-assets/{{ _pl }}.js"></script>{% endif %}{% endfor %}
 {# «Загрузка сотрудников» (capacity) и «Статистика по командам» (stats_teams) убраны из меню «Статистика»; страницы плагинов остались #}
 {% for _pl in ['svod', 'week_achievements', 'excel_export', 'reminders', 'pockets', 'rating'] %}{% if _pl in LP %}

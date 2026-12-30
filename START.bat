@@ -30,9 +30,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-rem Обновление из сетевой папки: core\self_update.py сверяет версию с release.json на шаре
-rem и при новой версии копирует один архив с полосой прогресса. Ошибки не мешают запуску.
-if exist "%CORE%\self_update.py" "%PY%" "%CORE%\self_update.py"
+rem Обновления ставятся кнопкой в трекере (патчи), автоустановки при запуске нет.
+rem После установки сервер выходит с кодом 75, и этот файл запускает его заново.
+set "TRACKER_RESTART_CODE=75"
 
 rem pushd вместо cd: на сетевой папке (\\server\share) временно подключает её как диск
 pushd "%CORE%"
@@ -66,7 +66,16 @@ echo   Порт: 5431
 echo   Ctrl+C для остановки сервера
 echo.
 
+:run
+rem Полный архив: только если его заказали кнопкой «Установить полный архив» в трекере.
+if exist "%ROOT%_update\install_full.flag" "%PY%" "%CORE%\self_update.py" --flag
 "%PY%" "%CORE%\run.py"
+if "%ERRORLEVEL%"=="75" (
+    echo.
+    echo Обновление установлено, перезапуск трекера...
+    echo.
+    goto run
+)
 popd
 
 echo.

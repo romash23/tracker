@@ -8,7 +8,7 @@ r"""build_release.py — собрать релиз трекера и вылож�
     --share ПАПКА   папка релизов; по умолчанию как у core/self_update.py:
                     auto_update.share_path из core/config.json, иначе
                     <папка общей БД>\release
-    --version V     номер версии; по умолчанию ГГГГ.ММ.ДД.ЧЧММ (растёт сам)
+    --version X.Y.Z номер версии, обязателен: 2.0.0, 2.1.0 … (патчи 2.0.1 … — make_patch.py)
     --notes ТЕКСТ   короткое описание, показывается при обновлении
     --keep N        сколько архивов хранить на шаре (по умолчанию 3)
     --out ПАПКА     только собрать архив в эту папку, на шару не выкладывать
@@ -148,6 +148,14 @@ def collect():
     return res, source
 
 
+def _file_sha(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for b in iter(lambda: fh.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
 def build_zip(files, version, notes, dst_dir):
     meta = {
         'version': version,
@@ -155,6 +163,9 @@ def build_zip(files, version, notes, dst_dir):
         'commit': git_commit(),
         'notes': notes or '',
         'files': sorted(files + [su.RELEASE_REL]),
+        # sha256 каждого файла: по ним core/patches.py проверяет, что патч
+        # ложится на эту версию, и собирает ручной патч в контуре.
+        'sha256': {f: _file_sha(ROOT / f) for f in files},
     }
     Path(dst_dir).mkdir(parents=True, exist_ok=True)
     zpath = Path(dst_dir) / ('tracker_%s.zip' % version)
@@ -195,9 +206,9 @@ def main():
     ap.add_argument('--yes', action='store_true')
     a = ap.parse_args()
 
-    version = a.version or datetime.now().strftime('%Y.%m.%d.%H%M')
-    if not re.fullmatch(r'[0-9][0-9A-Za-z._-]*', version):
-        raise SystemExit('[!] Номер версии должен содержать цифры: %s' % version)
+    version = (a.version or '').strip()
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version):
+        raise SystemExit('[!] Укажите номер версии X.Y.Z: --version 2.0.0 (сейчас: %s)' % (version or 'не задан'))
     share = None
     if not a.out:
         share = Path(a.share) if a.share else su.resolve_share(su.load_config())

@@ -73,7 +73,7 @@ def page(app, uid):
 
 def test_access_card_lists_every_real_tab():
     assert TAB_KEYS == ['tab.tasks', 'plugin.gantt.use', 'tab.calendar', 'tab.heatmap', 'tab.vacations',
-                        'tab.dicts', 'tab.stats', 'tab.summary', 'tab.rating', 'tab.updater', 'tab.settings']
+                        'tab.dicts', 'tab.stats', 'tab.summary', 'tab.rating', 'tab.settings']
     labels = dict(next(g for g in PERMISSION_GROUPS if g['title'] == 'Вкладки')['items'])
     assert labels['tab.rating'] == '🏆 Рейтинг и загрузка ТБ'
     assert labels['tab.vacations'] == '🌞 Сотрудники: отсутствия'

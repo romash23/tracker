@@ -1231,7 +1231,7 @@ def create_app():
     db = TrackerDB(cfg['db_path'])
 
     # Защита общей БД от устаревших копий (core/SPEC.md, «Обновление из сетевой папки»).
-    # Версия копии — core/release.json (пишет self_update.py / build_release.py). Копия
+    # Версия копии — core/release.json (пишут build_release.py и патчи core/patches.py). Копия
     # с самой новой версией поднимает в БД settings['app.min_version']; копия старее
     # этой отметки не сохраняет изменения (409 outdated_client) и показывает баннер.
     # Без release.json (запуск из git) проверка не действует.
@@ -1244,7 +1244,8 @@ def create_app():
                 db.set_setting('app.min_version', _release_version)
             elif _vtuple(_release_version) < _vtuple(_min_v):
                 print(f'[!] Общая база уже работает с версией {_min_v}, у вас {_release_version}. '
-                      'Изменения сохраняться не будут: закройте трекер и запустите START.bat заново.')
+                      'Чтобы внести изменения, обновите Трекер до актуальной версии: '
+                      'кнопка «Обновить» на странице трекера.')
         except Exception as _e:
             print(f'[release] не удалось проверить версию в БД: {_e}')
     def _outdated_min_version():
@@ -1639,6 +1640,9 @@ def create_app():
     _GUEST_POST_OK = {
         '/api/plugins/gantt/export',
         '/api/notifications/read',
+        # своя копия трекера: обновление ставит и гость, общую БД оно не трогает
+        '/api/app/updates/install',
+        '/api/app/updates/full',
     }
 
     @app.before_request
@@ -1661,18 +1665,25 @@ def create_app():
                 if _gu and _gu.get('role') == GUEST_ROLE and request.path not in _GUEST_POST_OK:
                     return jsonify({'success': False, 'error': 'Гость может только просматривать данные',
                                     'code': 'guest_readonly'}), 403
-            if request.path.startswith('/api/') and request.path not in _GUEST_POST_OK:
+            if (request.path.startswith('/api/') and request.path not in _GUEST_POST_OK
+                    and not request.path.startswith('/api/app/updates')):
                 _mv = _outdated_min_version()
                 if _mv:
                     return jsonify({'success': False, 'code': 'outdated_client', 'min_version': _mv,
                                     'version': _release_version,
-                                    'error': f'Вышла новая версия трекера ({_mv}), изменения не сохранены. '
-                                             'Закройте окно трекера и запустите START.bat заново: '
-                                             'обновление установится автоматически.'}), 409
+                                    'error': f'Чтобы внести изменения, обновите Трекер до актуальной версии '
+                                             f'({_mv}, у вас {_release_version}): кнопка «Обновить» '
+                                             f'на плашке вверху страницы.'}), 409
         return None
 
     # Одно окно браузера (core/SPEC.md): пинг вкладок этого компьютера, его ждёт run.py после старта.
     single_tab.register(app)
+
+    # Обновления (core/SPEC.md, «Обновления»): раз в час уведомление о патче, установка кнопкой,
+    # откат; автоустановки нет. Перезапуск после установки — через START.bat (код 75).
+    import updates_web
+    updates_web.register(app, db, root=BASE_DIR.parent, release_version=_release_version,
+                         audit=lambda u, act, eid, det: _audit(db, u, act, 'app_update', eid, det))
 
     # п.4: справочник «Ответственные» (сотрудники ЦА + ТБ), окно «👤 Ответственные» карты, ⚠ нет в справочнике
     def _resp_changed(u, res, changed):
@@ -1721,11 +1732,13 @@ def create_app():
                         j = body.find('>', i) if i >= 0 else -1
                         if j > 0:
                             banner = ('<div id="trkOutdated" role="alert" style="position:sticky;top:0;'
-                                      'z-index:100000;padding:10px 16px;background:#f26a35;color:#fff;'
+                                      'z-index:100000;padding:10px 16px;background:#b34210;color:#fff;'
                                       'font:600 14px/1.4 Inter,Segoe UI,sans-serif;text-align:center">'
-                                      'Вышла новая версия трекера (%s), у вас %s. Изменения не сохраняются: '
-                                      'закройте окно трекера и запустите START.bat заново, обновление '
-                                      'установится автоматически.</div>' % (_mv, _release_version))
+                                      'Чтобы внести изменения, обновите Трекер до актуальной версии '
+                                      '(%s, у вас %s). <button type="button" id="trkOutdatedBtn" '
+                                      'style="margin-left:10px;padding:4px 14px;border:0;border-radius:8px;'
+                                      'background:#fff;color:#b4400f;font:700 13px/1.4 inherit;'
+                                      'cursor:pointer">Обновить</button></div>' % (_mv, _release_version))
                             resp.set_data(body[:j + 1] + banner + body[j + 1:])
         except Exception:
             pass
@@ -5909,25 +5922,24 @@ def create_app():
             'new_path': str(p),
         })
 
+    # Папка обновлений (патчи tracker_patch_*.json и полный архив): config.json → auto_update.share_path,
+    # пусто — <папка общей БД>\release (self_update.resolve_share). Старый ключ net_update не используется.
     @app.route('/api/settings/net_update_path', methods=['GET'])
     @login_required
     @permission_required('tab.settings')
     def api_get_net_update_path():
+        import self_update as _su
         try:
             cfg_local = json.loads(CONFIG_PATH.read_text(encoding='utf-8'))
         except Exception:
             cfg_local = {}
-        nu = cfg_local.get('net_update')
-        if not isinstance(nu, dict):
-            nu = {}
-        # Читаем оба варианта: старый 'sharepath' и новый 'share_path'
-        path = (nu.get('share_path') or nu.get('sharepath') or '').strip()
-        return jsonify({
-            'success': True,
-            'path': path,
-            'enabled': bool(nu.get('enabled', True)),
-        })
-
+        au = cfg_local.get('auto_update') if isinstance(cfg_local.get('auto_update'), dict) else {}
+        path = str(au.get('share_path') or '').strip()
+        try:
+            eff = _su.resolve_share(cfg_local)
+        except Exception:
+            eff = None
+        return jsonify({'success': True, 'path': path, 'effective': str(eff) if eff else '', 'enabled': True})
 
     @app.route('/api/settings/net_update_path', methods=['POST'])
     @login_required
@@ -5935,32 +5947,23 @@ def create_app():
     def api_set_net_update_path():
         body = request.get_json() or {}
         new_path = str(body.get('path', '')).strip()
-        if not new_path:
-            return jsonify({'success': False, 'error': 'Путь не указан'}), 400
         try:
             try:
                 cfg_local = json.loads(CONFIG_PATH.read_text(encoding='utf-8'))
             except Exception:
                 cfg_local = {}
-            nu = cfg_local.get('net_update')
-            if not isinstance(nu, dict):
-                # Первый раз: создаём секцию и включаем
-                cfg_local['net_update'] = {'enabled': True, 'share_path': new_path}
+            au = cfg_local.get('auto_update')
+            if not isinstance(au, dict):
+                au = cfg_local['auto_update'] = {}
+            if new_path:
+                au['share_path'] = new_path
             else:
-                # Существующая секция: сохраняем enabled как есть
-                nu['share_path'] = new_path
-                nu['sharepath'] = new_path
-            CONFIG_PATH.write_text(
-                json.dumps(cfg_local, ensure_ascii=False, indent=2),
-                encoding='utf-8'
-            )
-            _audit(db, current_user(db), 'update', 'config', 'net_update_path',
-                   {'new_path': new_path})
-            return jsonify({
-                'success': True,
-                'message': 'Путь сохранён',
-                'path': new_path,
-            })
+                au.pop('share_path', None)
+            cfg_local.pop('net_update', None)
+            CONFIG_PATH.write_text(json.dumps(cfg_local, ensure_ascii=False, indent=2), encoding='utf-8')
+            _audit(db, current_user(db), 'update', 'config', 'update_folder', {'new_path': new_path})
+            return jsonify({'success': True, 'message': 'Путь сохранён' if new_path else
+                            'Путь сброшен: папка release рядом с общей БД', 'path': new_path})
         except Exception as e:
             return jsonify({'success': False, 'error': f'Ошибка записи config.json: {e}'}), 500
 

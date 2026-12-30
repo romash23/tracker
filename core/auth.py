@@ -23,7 +23,6 @@ PERMISSION_GROUPS = [
             ('tab.stats',        '📈 Статистика (меню)'),
             ('tab.summary',      '📊 Статистика: Свод'),
             ('tab.rating',       '🏆 Рейтинг и загрузка ТБ'),
-            ('tab.updater',      '⬆ Обновления (просмотр)'),
             ('tab.settings',     '🛠 Админ-панель'),
         ],
     },
@@ -58,7 +57,7 @@ PERMISSION_GROUPS = [
             ('action.team.create',            'Создавать команды'),
             ('action.team.edit',              'Редактировать команды'),
             ('action.team.delete',            'Удалять команды'),
-            ('action.updater.apply',          'Применять обновления'),
+            ('action.updater.apply',          'Откатывать обновления'),
             ('action.mask.use',               'Маскирование ФИО'),
             ('action.rating.approve',         'Согласовывать оценки рейтинга'),
         ],
@@ -86,7 +85,6 @@ DEFAULT_USER_PERMISSIONS = {
     # вкладки, которые раньше были видны всем без права: по умолчанию остаются видны
     'tab.vacations',
     'tab.rating',
-    'tab.updater',
     'block.calendar.other_employees',
     'action.log.create',
     'action.log.edit.own',
@@ -103,7 +101,7 @@ APPROVAL_PERMISSIONS = {'action.rating.approve'}
 
 GUEST_PERMISSIONS = {
     k for k in ALL_PERMISSIONS
-    if not k.startswith('action.') and k not in ('tab.settings', 'tab.updater', 'plugin.my_profile.use')
+    if not k.startswith('action.') and k not in ('tab.settings', 'plugin.my_profile.use')
 }
 
 

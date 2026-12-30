@@ -65,14 +65,14 @@
             <div id="db_info_block" style="font-size:0.85rem;line-height:1.7;"></div>
         </div>
                 <div class="form-group" style="margin-top:18px;">
-            <label>🔄 Путь к сетевой папке обновлений</label>
+            <label>🔄 Папка обновлений</label>
             <div class="db-path-row">
-                <input type="text" id="net_update_path_input" placeholder="\\\\server\\share\\patches или /mnt/patches">
+                <input type="text" id="net_update_path_input" placeholder="пусто — папка release рядом с общей БД">
                 <button class="dict-add-btn" id="netUpdatePathSaveBtn">💾 Сохранить</button>
             </div>
             <div class="db-path-note" id="netUpdatePathNote">
-                Абсолютный путь к папке с JSON-файлами патчей. Используется плагином «Обновления».
-                Изменения вступают в силу без перезапуска сервера.
+                Папка, куда выкладываются патчи tracker_patch_*.json и полный архив. Пусто — папка release
+                рядом с общей БД.
             </div>
         </div>
 		<div class="form-group" style="margin-top:18px;">

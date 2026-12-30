@@ -2656,61 +2656,7 @@
     // PATCH v2: убран setInterval — вызывает перерисовку layout каждые 1.5 сек.
     // Теперь только по событиям: открытие dayModal, смена вида, смена кол-ва колонок.
 
-    function ensureVersionBadge(){
-        if (document.getElementById('trkVersionBadge')) return;
-        var header = document.querySelector('.tracker-header');
-        if (!header) return;
-        var a = document.createElement('a');
-        a.id = 'trkVersionBadge';
-        a.className = 'theme-toggle-btn trk-version-badge';
-        a.href = '/plugins/updater/';
-        a.title = 'Версия программы и обновления';
-        a.innerHTML = '<span class="tvb-ico">📦</span><span class="tvb-ver" id="trkVersionNum">—</span><span class="tvb-dot" id="trkVersionDot" style="display:none;"></span>';
-        var userMenu = header.querySelector('.user-menu');
-        if (userMenu) header.insertBefore(a, userMenu);
-        else header.appendChild(a);
-    }
-
-    function checkVersion(){
-        fetch('/api/plugins/updater/version', {credentials: 'same-origin'})
-            .then(function(r){ return r.json(); })
-            .then(function(d){
-                if (!d || !d.success) return;
-                var vEl = document.getElementById('trkVersionNum');
-                var dot = document.getElementById('trkVersionDot');
-                if (vEl) vEl.textContent = 'v' + (d.version || '?');
-                if (dot) {
-                    if (d.has_update) {
-                        dot.style.display = '';
-                        dot.title = 'Доступно обновление ' + (d.remote_version || '');
-                    } else {
-                        dot.style.display = 'none';
-                    }
-                }
-                var b = document.getElementById('trkVersionBadge');
-                if (b) {
-                    b.classList.toggle('has-update', !!d.has_update);
-                    b.classList.toggle('has-gaps', !!d.has_gaps);
-                    if (d.has_gaps) {
-                        b.title = 'Цепочка патчей разорвана. Версия: ' + (d.version || '?') + '. Пропущено: ' + (d.missing_ids || []).join(', ');
-                    } else {
-                        b.title = 'Версия программы: ' + (d.version || '?');
-                    }
-                }
-            })
-            .catch(function(){});
-    }
-
-    ensureVersionBadge();
-    setTimeout(ensureVersionBadge, 500);
-    setTimeout(ensureVersionBadge, 1500);
-    setTimeout(checkVersion, 900);
-    setInterval(checkVersion, 5 * 60 * 1000);
-
-    document.addEventListener('click', function(e){
-        if (!e.target || !e.target.closest) return;
-        if (e.target.closest('.tracker-tab')) setTimeout(ensureVersionBadge, 200);
-    });
+    // Значок версии и проверка обновлений — tracker/updates.js (core/SPEC.md, «Обновления»).
 
     // PATCH v2: layout применяем по событиям вместо интервала
     document.addEventListener('click', function(e){
