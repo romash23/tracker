@@ -177,6 +177,12 @@ async def main():
    ck(T+'_cmp_title_style',ct and ct['fs']>=15.5 and ct['fs']>ct['liFs'] and int(ct['fw'])>=700 and ct['color']!=ct['body'],ct)
    cr=await pg.evaluate(CONTRAST,'#panel-completed .cmp-plan-title');ck(T+'_cmp_title_contrast',mincr(cr)>=4.5,cr)
    await shot(pg,'completed_'+T,'#panel-completed .cmp-plan')
+   # 2.0.2: плашка «🚧 Вкладка на этапе разработки» светло-зелёная
+   dn=await pg.evaluate("()=>{const e=document.querySelector('#panel-completed .cmp-dev-note');if(!e||!e.offsetParent)return null;const c=getComputedStyle(e);const n=s=>(s.match(/[\\d.]+/g)||[]).map(Number);return {bg:n(c.backgroundColor),bd:n(c.borderTopColor),style:c.borderTopStyle,color:c.color}}")
+   report['measure'][T+'_dev_note']=dn
+   ck(T+'_dev_note_green',bool(dn) and dn['bg'][1]>dn['bg'][0] and dn['bg'][1]>dn['bg'][2] and dn['bd'][1]>dn['bd'][0] and dn['bd'][1]>dn['bd'][2],dn)
+   cr=await pg.evaluate(CONTRAST,'#panel-completed .cmp-dev-note');ck(T+'_dev_note_contrast',mincr(cr)>=4.5,cr)
+   await shot(pg,'devnote_'+T,'#panel-completed .cmp-dev-note')
    await ctx.close()
   await b.close()
 try:

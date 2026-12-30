@@ -298,3 +298,24 @@ def test_make_patch_from_git_and_install(tmp_path):
     assert (client / 'core' / 'run.py').read_bytes() == V0['core/run.py']
     _run(repo, 'core/release/make_patch.py', '--apply', str(f2))
     assert (repo / 'core' / 'run.py').read_bytes() == b'print("contour")\n'
+
+
+def test_crlf_checkout_is_not_a_local_edit(tmp_path):
+    """Git для Windows (core.autocrlf=true) выложил текстовые файлы с CRLF:
+    патч всё равно ставится, файлы получают LF как в версии."""
+    p = P('2.0.0', '2.0.1', V0, v1_files())
+    root = make_copy(tmp_path / 'c', V0, '2.0.0')
+    (root / 'core' / 'app.py').write_bytes(V0['core/app.py'].replace(b'\n', b'\r\n'))
+    (root / 'core' / 'run.py').write_bytes(V0['core/run.py'].replace(b'\n', b'\r\n'))
+    (root / 'core' / 'old.py').write_bytes(V0['core/old.py'].replace(b'\n', b'\r\n'))
+    assert pt.ensure_pristine(root) == 0
+    res = pt.install(root, [p])
+    assert res['to'] == '2.0.1'
+    assert (root / 'core' / 'app.py').read_bytes() == v1_files()['core/app.py']
+    assert not (root / 'core' / 'old.py').exists()
+    # бинарный файл и настоящая правка по-прежнему не прощаются
+    root2 = make_copy(tmp_path / 'd', V0, '2.0.0')
+    (root2 / 'core' / 'app.py').write_bytes((V0['core/app.py'] + b'# edit\n').replace(b'\n', b'\r\n'))
+    with pytest.raises(pt.PatchError):
+        pt.install(root2, [p])
+    assert pt._lf(bytes([13, 10, 0])) == bytes([13, 10, 0])

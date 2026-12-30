@@ -320,9 +320,31 @@ def load_patch(src):
     return p
 
 
+def _lf(b):
+    """Текстовый файл с CRLF → LF (Git для Windows с core.autocrlf=true)."""
+    if b and b'\r\n' in b and b'\0' not in b:
+        return b.replace(b'\r\n', b'\n')
+    return b
+
+
+def _known(cur, shas):
+    """cur, если sha совпала; иначе cur с LF, если совпала она; иначе cur.
+
+    Разница только в концах строк не считается правкой файла.
+    """
+    if cur is None or sha256(cur) in shas:
+        return cur
+    n = _lf(cur)
+    return n if n is not cur and sha256(n) in shas else cur
+
+
 def apply_entry(cur, e):
     """Новое содержимое файла (bytes или None) по записи патча. cur — текущее."""
     op = e['op']
+    if cur is not None and op != 'add':
+        cur = _known(cur, list(e.get('old') or []) + ([e['new']] if e.get('new') else []))
+    elif cur is not None:
+        cur = _known(cur, [e['new']])
     if op == 'delete':
         if cur is None:
             return None
@@ -570,7 +592,7 @@ def ensure_pristine(root, work=None):
         pb = _read(base, rel)
         if pb is not None and sha256(pb) == s:
             continue
-        cur = _read(root, rel)
+        cur = _known(_read(root, rel), [s])
         if cur is not None and sha256(cur) == s:
             _update_pristine(work, {rel: cur})
         else:

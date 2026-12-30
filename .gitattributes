@@ -1,3 +1,7 @@
+# Все текстовые файлы храним и выдаём с LF при любом core.autocrlf: иначе
+# Git для Windows выкладывает CRLF, контрольные суммы расходятся с release.json
+# и патч считает файлы изменёнными.
+* text=auto eol=lf
 # cmd.exe ломает разбор UTF-8 .bat с LF-окончаниями: храним и выдаём .bat/.cmd ровно с CRLF
 *.bat -text
 *.cmd -text
