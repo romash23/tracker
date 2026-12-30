@@ -57,6 +57,10 @@ SENSITIVE_NAME = re.compile(
 )
 SENSITIVE_KEYS = {'password', 'passwd', 'secret', 'secret_key', 'token',
                   'access_token', 'refresh_token', 'api_key', 'private_key', 'client_secret'}
+# Статика (стили, скрипты, картинки, шрифты) секретов не хранит: имя вроде ui_skin_tokens.css
+# (дизайн-токены) не должно выкидываться из релиза и патчей фильтром SENSITIVE_NAME.
+ASSET_SUFFIXES = {'.css', '.js', '.html', '.svg', '.png', '.ico', '.jpg', '.jpeg', '.gif',
+                  '.woff', '.woff2', '.ttf', '.otf'}
 BUILD_EXCLUDE_FILES = {su.RELEASE_REL, 'core/plugins/.plugins_state.json', 'core/.updater.lock'}
 
 
@@ -102,7 +106,8 @@ def build_excluded(rel):
             or rel.lower().startswith(BUILD_EXCLUDE_PREFIX)
             or any(part.startswith('.') and part not in {'.gitignore', '.gitattributes'}
                    for part in path.parts)
-            or any(SENSITIVE_NAME.search(part) for part in path.parts))
+            or any(SENSITIVE_NAME.search(part) for part in path.parts[:-1])
+            or (path.suffix.lower() not in ASSET_SUFFIXES and SENSITIVE_NAME.search(path.name)))
 
 
 def has_credentials(value):

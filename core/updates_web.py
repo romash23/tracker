@@ -122,8 +122,6 @@ def register(app, db, *, root, release_version, audit=None):
         res['restart_pending'] = bool(cur and release_version and P.is_version(release_version)
                                       and cur != release_version)
         if not folder:
-            res['errors'].append('Папка обновлений не задана: укажите её в Админ-панели '
-                                 '(«Папка обновлений») или в config.json → auto_update.share_path.')
             return res, None
         if not cur:
             res['full'] = _full_release(folder, None, None)

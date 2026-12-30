@@ -109,7 +109,7 @@ async def main():
    await shot(pg,'bar_'+T,None)
    await pg.locator('#trkUpdBarOpen').click();await pg.wait_for_selector('#updOv');await pg.wait_for_timeout(500)
    bx=await pg.evaluate(BOX);report['measure'][T+'_modal']={k:v for k,v in bx.items() if k!='text'}
-   ck(T+'_modal_content',bx['open'] and '2.0.0 → 2.0.1' in bx['text'] and all(n in bx['text'] for n in NOTES) and 'следующая проверка через час' in bx['text'],bx.get('text','')[:300])
+   ck(T+'_modal_content',bx['open'] and '2.0.0 → 2.0.1' in bx['text'] and all(n in bx['text'] for n in NOTES) and not any(x in bx['text'] for x in ('стабильная','последняя версия','Папка обновлений','следующая проверка')),bx.get('text','')[:300])
    ck(T+'_modal_user_buttons',any(x.startswith('updInstall:Установить 2.0.1') for x in bx['btns']) and not any(x.startswith(('updUndo','updStable')) for x in bx['btns']),bx['btns'])
    ck(T+'_modal_fits',bx['inview'] and not bx['hovf'],[bx['w'],bx['h']])
    cr=await pg.evaluate(CONTRAST,'#updOv h3, #updOv h4, #updOv li, #updOv .upd-muted, #updOv .upd-step-head, #updOv button');report['measure'][T+'_modal_cr']=cr[:6]
@@ -168,6 +168,15 @@ async def main():
    await pg.keyboard.press('Escape');await pg.wait_for_timeout(200)
    ck(T+'_esc_closes',not (await pg.evaluate(BOX))['open'],None)
    db.set_setting('app.min_version','2.0.0')
+   await ctx.close()
+   # 2.0.1: заголовок «🗓 Планируется» во вкладке «Завершенные» (крупнее, фиолетовый, читаемый)
+   ctx,pg=await open_page(b,T,'up_sa');await wait_check(pg)
+   await pg.locator('.tracker-tab[data-tab="completed"]').click();await pg.wait_for_timeout(600)
+   ct=await pg.evaluate("()=>{const e=document.querySelector('#panel-completed .cmp-plan-title');if(!e||!e.offsetParent)return null;const c=getComputedStyle(e),t=getComputedStyle(e.parentElement.querySelector('li')||e.parentElement);return {fs:parseFloat(c.fontSize),fw:c.fontWeight,color:c.color,body:t.color,liFs:parseFloat(t.fontSize)}}")
+   report['measure'][T+'_cmp_title']=ct
+   ck(T+'_cmp_title_style',ct and ct['fs']>=15.5 and ct['fs']>ct['liFs'] and int(ct['fw'])>=700 and ct['color']!=ct['body'],ct)
+   cr=await pg.evaluate(CONTRAST,'#panel-completed .cmp-plan-title');ck(T+'_cmp_title_contrast',mincr(cr)>=4.5,cr)
+   await shot(pg,'completed_'+T,'#panel-completed .cmp-plan')
    await ctx.close()
   await b.close()
 try:

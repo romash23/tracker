@@ -10869,7 +10869,8 @@ body:not(.trk-theme-light) .kp-table tr.kp-row:hover td { background:var(--uix-r
 
 /* ===== Завершенные: плашка «Планируется» + таблица с демо-баллами ===== */
 .cmp-plan { margin: 0 0 12px; padding: 10px 16px; border: 1px solid rgba(126,87,194,0.45); border-left: 4px solid #7e57c2; border-radius: 10px; background: rgba(126,87,194,0.10); color: var(--trk-text, var(--uix-ededed, #e8e8e8)); font-size: 0.86rem; }
-.cmp-plan-title { font-weight: 700; margin-bottom: 4px; }
+.cmp-plan-title { font-size: 1rem; font-weight: 700; letter-spacing: .01em; margin-bottom: 6px; color: #b39ddb; }
+body.trk-theme-light .cmp-plan-title { color: #5b3fa0; }
 .cmp-plan ul { margin: 0; padding-left: 20px; }
 .cmp-plan li { margin: 2px 0; }
 body.trk-theme-light .cmp-plan { background: #f4effb; color: #3b2a63; }
@@ -12182,14 +12183,11 @@ body:not(.trk-theme-light) #trkUpdBar .upd-bar-x{color:#c7d2fe}
 .upd-box{width:min(620px,100%)}
 .upd-box h4{margin:16px 0 6px;font-size:14px}
 .upd-cur{font-size:14px;margin-bottom:6px}
-.upd-tag{display:inline-block;margin-left:4px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700;background:#fef3c7;color:#92400e}
-.upd-tag-ok{background:#dcfce7;color:#166534}
 .upd-step{border:1px solid rgba(124,58,237,.25);border-radius:10px;padding:8px 12px;margin:6px 0}
 .upd-step-head{font-size:14px}
 .upd-notes{margin:4px 0 0;padding-left:20px;font-size:13px;line-height:1.5}
 .upd-hist{margin:4px 0 0;padding-left:20px;font-size:13px}
 .upd-muted{color:#4b5563;font-size:12.5px}
-.upd-folder{margin-top:14px;overflow-wrap:break-word}.upd-folder .upd-path{overflow-wrap:anywhere}
 .upd-ok,.upd-warn,.upd-err,.upd-busy{border-radius:9px;padding:8px 12px;margin:8px 0;font-size:13px;line-height:1.45}
 .upd-ok{background:#dcfce7;color:#14532d}
 .upd-warn{background:#fef3c7;color:#78350f}
@@ -12206,5 +12204,3 @@ body:not(.trk-theme-light) .upd-ok{background:#14532d;color:#dcfce7}
 body:not(.trk-theme-light) .upd-warn{background:#78350f;color:#fef3c7}
 body:not(.trk-theme-light) .upd-err{background:#7f1d1d;color:#fee2e2}
 body:not(.trk-theme-light) .upd-busy{background:#312e81;color:#e0e7ff}
-body:not(.trk-theme-light) .upd-tag{background:#78350f;color:#fef3c7}
-body:not(.trk-theme-light) .upd-tag-ok{background:#14532d;color:#dcfce7}

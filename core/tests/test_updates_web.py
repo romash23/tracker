@@ -166,7 +166,7 @@ def test_no_folder_reports_error(env):
     app.config['UPDATE_FOLDER'] = ''
     (root / 'core' / 'config.json').write_text('{"db_path": "x.db"}', encoding='utf-8')
     d = client(app, db, 'user').get('/api/app/updates?fresh=1').get_json()
-    assert d['chain'] == [] and d['errors'] and 'Папка обновлений не задана' in d['errors'][0]
+    assert d['chain'] == [] and d['errors'] == [] and d['folder'] == ''
 
 
 def test_self_update_no_autoinstall(monkeypatch, tmp_path):

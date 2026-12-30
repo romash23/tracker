@@ -154,9 +154,7 @@
         var d = U.data;
         if (!d) { box.innerHTML = '<div class="upd-muted">Проверяю папку обновлений…</div>'; return; }
         var h = [];
-        h.push('<div class="upd-cur"><span>Установлена версия</span> <b>' + esc(d.version || 'без номера 2.x') + '</b>'
-            + (d.version ? (d.stable ? ' <span class="upd-tag upd-tag-ok">стабильная</span>' : ' <span class="upd-tag">патч</span>') : '')
-            + '</div>');
+        h.push('<div class="upd-cur"><span>Установлена версия</span> <b>' + esc(d.version || 'без номера 2.x') + '</b></div>');
         if (d.restart_pending) {
             h.push('<div class="upd-warn">Файлы версии ' + esc(d.version) + ' уже установлены, но трекер ещё работает на '
                 + esc(d.running_version) + '. Закройте чёрное окно консоли трекера и запустите START.bat заново.</div>');
@@ -180,8 +178,6 @@
                     + '<ul class="upd-notes">' + (d.problems || []).slice(0, 8).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('')
                     + ((d.problems || []).length > 8 ? '<li>… ещё ' + ((d.problems.length) - 8) + '</li>' : '') + '</ul></div>');
             }
-        } else if (!d.full && d.version && !d.restart_pending) {
-            h.push('<div class="upd-ok">Установлена последняя версия.</div>');
         }
         if (d.full) {
             h.push('<h4>Полный архив ' + esc(d.full.version) + '</h4>'
@@ -201,8 +197,6 @@
                 return '<li><b>' + esc(p.from) + ' → ' + esc(p.to) + '</b> <span class="upd-muted">' + esc(p.installed_at || '') + '</span></li>';
             }).join('') + '</ul>');
         }
-        h.push('<div class="upd-folder upd-muted">Папка обновлений: <span class="upd-path">' + esc(d.folder || 'не задана') + '</span>'
-            + ' · проверено в\u00a0' + esc(String(d.checked_at || '').slice(11, 16)) + ', следующая проверка через час</div>');
         box.innerHTML = h.join('');
 
         var acts = document.getElementById('updActs');
